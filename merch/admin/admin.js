@@ -3640,10 +3640,12 @@
       const custEmail = String(order.customerEmail || order.customer_email || order.email || '').toLowerCase();
       const totalAmt = Number(order.totalAmount ?? order.total_amount ?? 0);
       const isTest = orderNum.includes('TEST') || orderNum.includes('SMOKE') ||
-        custName.includes('test') || custEmail.includes('test') ||
+        (custName.includes('test') && !custName.includes('walk-in')) ||
+        (custEmail.includes('test') && !custEmail.startsWith('walkin-')) ||
         custName.includes('sowmya') || custName.includes('daddanala') ||
         custEmail.includes('sowmya') ||
-        custEmail.endsWith('@example.com') || custEmail.endsWith('@h2houseofhealth.local') ||
+        (custEmail.endsWith('@example.com') && !custEmail.startsWith('walkin-')) ||
+        (custEmail.endsWith('@h2houseofhealth.local') && !custEmail.startsWith('walkin-') && !custEmail.startsWith('customer-')) ||
         (totalAmt > 0 && totalAmt <= 100);
       if (isTest) return false;
 
@@ -3991,6 +3993,9 @@
               <h2 class="admin-section__title">Orders</h2>
               <p class="admin-section__desc">No live order data is connected yet.</p>
             </div>
+            <div>
+              <button class="admin-btn admin-btn--primary" type="button" data-action="open-create-order-modal">➕ Create Order</button>
+            </div>
           </div>
           <div class="admin-section__body">
             ${renderEmptyState('No orders synced', 'Connect the orders API to display order queues, filters, and fulfillment actions.')}
@@ -4018,6 +4023,9 @@
           <div>
             <h2 class="admin-section__title">Orders</h2>
             <p class="admin-section__desc">Track, filter, and advance the fulfillment pipeline with clean placeholder interactions.</p>
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;">
+            <button class="admin-btn admin-btn--primary" type="button" data-action="open-create-order-modal">➕ Create Order</button>
           </div>
         </div>
         <div class="admin-section__body">
@@ -8577,6 +8585,547 @@
     return prods;
   }
 
+  function renderCreateOrderModal() {
+    let orderItems = [];
+    let deliveryType = 'pickup';
+    let paymentMethod = 'cash';
+    let paymentStatus = 'paid';
+    let orderStatus = 'delivered';
+    let discountAmountInr = 0;
+    let shippingChargeInr = 0;
+
+    const availableVariants = [];
+    const sourceProducts = Array.isArray(state.products) ? state.products : [];
+    for (const p of sourceProducts) {
+      if (p.status === 'archived' || p.archived) continue;
+      const vId = Number(p.id);
+      if (!vId) continue;
+      const label = [p.size, p.color].filter(Boolean).join(' / ');
+      const title = `${p.name || p.productName || 'Product'}${label ? ` (${label})` : ''} - [${p.sku || ''}] - ₹${Math.round(p.price || 0)} (Stock: ${p.stock ?? 0})`;
+      availableVariants.push({
+        id: vId,
+        productId: Number(p.parentProductId ?? p.productId ?? p.id),
+        name: p.name || p.productName || 'Product',
+        label,
+        sku: p.sku || '',
+        priceInr: Math.round(p.price || 0),
+        stock: Number(p.stock ?? 0),
+        displayTitle: title,
+      });
+    }
+
+    const customerOptions = (Array.isArray(state.customers) ? state.customers : []).map((c) => {
+      const label = `${c.name || 'Customer'} (${c.phone || c.mobile || c.email || 'No contact'})`;
+      return `<option value="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name || '')}" data-phone="${escapeHtml(c.phone || c.mobile || '')}" data-email="${escapeHtml(c.email || '')}">${escapeHtml(label)}</option>`;
+    }).join('');
+
+    const variantOptions = availableVariants.map((v) => {
+      return `<option value="${v.id}" data-price="${v.priceInr}" data-stock="${v.stock}" ${v.stock <= 0 ? 'disabled' : ''}>${escapeHtml(v.displayTitle)}</option>`;
+    }).join('');
+
+    const modalBodyHtml = `
+      <form class="admin-form" id="adminCreateOrderForm" onsubmit="return false;">
+        <div style="background:#fcf9f6;border:1px solid #ebd9cc;border-radius:10px;padding:14px;margin-bottom:12px;">
+          <h4 style="margin:0 0 10px;font-size:14px;color:#b85d3b;font-weight:700;">1. Customer Information</h4>
+          ${customerOptions ? `
+            <div class="admin-field" style="margin-bottom:10px;">
+              <label class="admin-field__label">Quick-Select Existing Customer</label>
+              <select class="admin-select" id="adminOrderCustomerSelect">
+                <option value="">-- Choose existing customer or enter details below --</option>
+                ${customerOptions}
+              </select>
+            </div>
+          ` : ''}
+          <div class="admin-form__grid">
+            <div class="admin-field">
+              <label class="admin-field__label">Customer Name *</label>
+              <input class="admin-input" type="text" id="adminOrderCustomerName" placeholder="e.g. Ramesh Kumar" required />
+            </div>
+            <div class="admin-field">
+              <label class="admin-field__label">Phone Number *</label>
+              <input class="admin-input" type="tel" id="adminOrderCustomerPhone" placeholder="e.g. 9876543210" required />
+            </div>
+          </div>
+          <div class="admin-field" style="margin-top:10px;">
+            <label class="admin-field__label">Email (Optional, for invoice & receipt)</label>
+            <input class="admin-input" type="email" id="adminOrderCustomerEmail" placeholder="e.g. ramesh@example.com" />
+          </div>
+        </div>
+
+        <div style="background:#fcf9f6;border:1px solid #ebd9cc;border-radius:10px;padding:14px;margin-bottom:12px;">
+          <h4 style="margin:0 0 10px;font-size:14px;color:#b85d3b;font-weight:700;">2. Select Products</h4>
+          <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;">
+            <div class="admin-field" style="flex:1 1 320px;">
+              <label class="admin-field__label">Product / Variant</label>
+              <select class="admin-select" id="adminOrderVariantSelect">
+                <option value="">-- Select product & variant --</option>
+                ${variantOptions}
+              </select>
+            </div>
+            <div class="admin-field" style="width:90px;">
+              <label class="admin-field__label">Quantity</label>
+              <input class="admin-input" type="number" id="adminOrderItemQty" min="1" value="1" />
+            </div>
+            <div class="admin-field" style="width:110px;">
+              <label class="admin-field__label">Price (₹)</label>
+              <input class="admin-input" type="number" id="adminOrderItemPrice" min="0" placeholder="₹" />
+            </div>
+            <button class="admin-btn admin-btn--soft" type="button" id="adminOrderAddItemBtn" style="height:42px;margin-bottom:1px;">+ Add Item</button>
+          </div>
+
+          <div id="adminOrderItemsTableWrapper" style="margin-top:14px;">
+            <p class="admin-table__muted" style="text-align:center;padding:12px 0;margin:0;">No items added yet. Select a product above.</p>
+          </div>
+        </div>
+
+        <div style="background:#fcf9f6;border:1px solid #ebd9cc;border-radius:10px;padding:14px;margin-bottom:12px;">
+          <h4 style="margin:0 0 10px;font-size:14px;color:#b85d3b;font-weight:700;">3. Fulfillment & Delivery</h4>
+          <div style="display:flex;gap:20px;margin-bottom:12px;flex-wrap:wrap;">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;">
+              <input type="radio" name="adminOrderDeliveryType" value="pickup" checked />
+              <span>In-Store Walk-in / Pickup (Clinic Handover)</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;">
+              <input type="radio" name="adminOrderDeliveryType" value="delivery" />
+              <span>Courier Delivery</span>
+            </label>
+          </div>
+
+          <div id="adminOrderShippingAddressFields" style="display:none;padding-top:10px;border-top:1px dashed #e2cfc2;">
+            <div class="admin-field" style="margin-bottom:10px;">
+              <label class="admin-field__label">Street Address / Door No.</label>
+              <input class="admin-input" type="text" id="adminOrderAddressLine1" placeholder="Flat / House / Street" />
+            </div>
+            <div class="admin-form__grid">
+              <div class="admin-field">
+                <label class="admin-field__label">City</label>
+                <input class="admin-input" type="text" id="adminOrderCity" placeholder="City" value="Hyderabad" />
+              </div>
+              <div class="admin-field">
+                <label class="admin-field__label">State</label>
+                <input class="admin-input" type="text" id="adminOrderState" placeholder="State" value="Telangana" />
+              </div>
+            </div>
+            <div class="admin-field" style="margin-top:10px;">
+              <label class="admin-field__label">Pincode</label>
+              <input class="admin-input" type="text" id="adminOrderPincode" placeholder="e.g. 500033" />
+            </div>
+          </div>
+        </div>
+
+        <div style="background:#fcf9f6;border:1px solid #ebd9cc;border-radius:10px;padding:14px;margin-bottom:12px;">
+          <h4 style="margin:0 0 10px;font-size:14px;color:#b85d3b;font-weight:700;">4. Payment & Order Status</h4>
+          <div class="admin-form__grid">
+            <div class="admin-field">
+              <label class="admin-field__label">Payment Method *</label>
+              <select class="admin-select" id="adminOrderPaymentMethod">
+                <option value="cash" selected>💵 Cash (Paid in Cash)</option>
+                <option value="upi">📱 UPI / QR Code (GPay/PhonePe)</option>
+                <option value="card">💳 Card (POS Swipe)</option>
+                <option value="bank_transfer">🏦 Bank Transfer / NEFT</option>
+                <option value="cod">📦 Cash on Delivery (COD)</option>
+              </select>
+            </div>
+            <div class="admin-field">
+              <label class="admin-field__label">Payment Status</label>
+              <select class="admin-select" id="adminOrderPaymentStatus">
+                <option value="paid" selected>Paid</option>
+                <option value="pending">Pending</option>
+                <option value="cod_pending">COD Pending</option>
+              </select>
+            </div>
+          </div>
+          <div class="admin-form__grid" style="margin-top:10px;">
+            <div class="admin-field">
+              <label class="admin-field__label">Fulfillment Status</label>
+              <select class="admin-select" id="adminOrderFulfillmentStatus">
+                <option value="delivered" selected>Delivered (Handed Over)</option>
+                <option value="processing">Processing (Preparing)</option>
+                <option value="shipped">Shipped (With Courier)</option>
+              </select>
+            </div>
+            <div class="admin-field">
+              <label class="admin-field__label">Discount Amount (₹)</label>
+              <input class="admin-input" type="number" id="adminOrderDiscount" min="0" value="0" />
+            </div>
+          </div>
+          <div class="admin-form__grid" style="margin-top:10px;">
+            <div class="admin-field">
+              <label class="admin-field__label">Shipping Fee (₹)</label>
+              <input class="admin-input" type="number" id="adminOrderShippingFee" min="0" value="0" />
+            </div>
+            <div class="admin-field">
+              <label class="admin-field__label">Admin Notes</label>
+              <input class="admin-input" type="text" id="adminOrderNotes" placeholder="Optional notes for clinic records" />
+            </div>
+          </div>
+        </div>
+
+        <div style="background:#f5eee6;border:1px solid #dfc9ba;border-radius:10px;padding:16px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <span style="color:#63524b;">Subtotal:</span>
+            <strong id="adminOrderSummarySubtotal">₹0</strong>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <span style="color:#63524b;">Discount:</span>
+            <strong id="adminOrderSummaryDiscount" style="color:#b85d3b;">- ₹0</strong>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <span style="color:#63524b;">Shipping:</span>
+            <strong id="adminOrderSummaryShipping">₹0</strong>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <span style="color:#63524b;font-size:12px;">GST (18% included):</span>
+            <span id="adminOrderSummaryGst" style="font-size:12px;color:#8a7469;">₹0</span>
+          </div>
+          <div style="border-top:1px solid #d4bcb0;padding-top:10px;margin-top:8px;display:flex;justify-content:space-between;align-items:center;">
+            <span style="font-size:16px;font-weight:700;color:#2b201a;">Grand Total:</span>
+            <span id="adminOrderSummaryGrandTotal" style="font-size:22px;font-weight:800;color:#b85d3b;">₹0</span>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:20px;margin-top:14px;flex-wrap:wrap;">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
+            <input type="checkbox" id="adminOrderSendEmail" checked />
+            <span>Send confirmation email (if email entered)</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
+            <input type="checkbox" id="adminOrderSendWhatsApp" checked />
+            <span>Send WhatsApp confirmation (if phone entered)</span>
+          </label>
+        </div>
+      </form>
+    `;
+
+    openModal({
+      title: 'Create Merch Order',
+      subtitle: 'Admin Walk-in & Phone Order Creator',
+      body: modalBodyHtml,
+      footer: `
+        <button class="admin-btn admin-btn--ghost" type="button" data-action="close-modal">Cancel</button>
+        <button class="admin-btn admin-btn--primary" type="button" id="adminOrderSubmitBtn">✓ Create Order & Confirm Payment</button>
+      `,
+      size: 'lg',
+    });
+
+    const form = document.getElementById('adminCreateOrderForm');
+    if (!form) return;
+
+    const customerSelect = document.getElementById('adminOrderCustomerSelect');
+    const nameInput = document.getElementById('adminOrderCustomerName');
+    const phoneInput = document.getElementById('adminOrderCustomerPhone');
+    const emailInput = document.getElementById('adminOrderCustomerEmail');
+    const variantSelect = document.getElementById('adminOrderVariantSelect');
+    const itemQtyInput = document.getElementById('adminOrderItemQty');
+    const itemPriceInput = document.getElementById('adminOrderItemPrice');
+    const addItemBtn = document.getElementById('adminOrderAddItemBtn');
+    const itemsTableWrapper = document.getElementById('adminOrderItemsTableWrapper');
+    const shippingAddressFields = document.getElementById('adminOrderShippingAddressFields');
+    const paymentMethodSelect = document.getElementById('adminOrderPaymentMethod');
+    const paymentStatusSelect = document.getElementById('adminOrderPaymentStatus');
+    const fulfillmentStatusSelect = document.getElementById('adminOrderFulfillmentStatus');
+    const discountInput = document.getElementById('adminOrderDiscount');
+    const shippingFeeInput = document.getElementById('adminOrderShippingFee');
+    const submitBtn = document.getElementById('adminOrderSubmitBtn');
+
+    function updateCalculations() {
+      const subtotal = orderItems.reduce((acc, item) => acc + (item.unitPriceInr * item.quantity), 0);
+      const discount = Math.max(0, Number(discountInput?.value || 0));
+      const shipping = Math.max(0, Number(shippingFeeInput?.value || 0));
+      const discountedSubtotal = Math.max(0, subtotal - discount);
+      const gstAmount = Math.max(0, discountedSubtotal - Math.round(discountedSubtotal / 1.18));
+      const grandTotal = discountedSubtotal + shipping;
+
+      const subtotalEl = document.getElementById('adminOrderSummarySubtotal');
+      const discountEl = document.getElementById('adminOrderSummaryDiscount');
+      const shippingEl = document.getElementById('adminOrderSummaryShipping');
+      const gstEl = document.getElementById('adminOrderSummaryGst');
+      const grandTotalEl = document.getElementById('adminOrderSummaryGrandTotal');
+
+      if (subtotalEl) subtotalEl.textContent = `₹${subtotal.toLocaleString('en-IN')}`;
+      if (discountEl) discountEl.textContent = `- ₹${discount.toLocaleString('en-IN')}`;
+      if (shippingEl) shippingEl.textContent = `₹${shipping.toLocaleString('en-IN')}`;
+      if (gstEl) gstEl.textContent = `₹${gstAmount.toLocaleString('en-IN')}`;
+      if (grandTotalEl) grandTotalEl.textContent = `₹${grandTotal.toLocaleString('en-IN')}`;
+    }
+
+    function renderItemsTable() {
+      if (!itemsTableWrapper) return;
+      if (!orderItems.length) {
+        itemsTableWrapper.innerHTML = '<p class="admin-table__muted" style="text-align:center;padding:12px 0;margin:0;">No items added yet. Select a product above.</p>';
+        updateCalculations();
+        return;
+      }
+
+      itemsTableWrapper.innerHTML = `
+        <table class="admin-table" style="width:100%;font-size:13px;border-collapse:collapse;margin:0;">
+          <thead>
+            <tr style="border-bottom:1px solid #ebd9cc;">
+              <th style="text-align:left;padding:8px 6px;">Product / Variant</th>
+              <th style="text-align:left;padding:8px 6px;">SKU</th>
+              <th style="text-align:center;width:120px;padding:8px 6px;">Qty</th>
+              <th style="text-align:right;padding:8px 6px;">Price</th>
+              <th style="text-align:right;padding:8px 6px;">Total</th>
+              <th style="text-align:center;width:40px;padding:8px 6px;"></th>
+            </tr>
+          </thead>
+          <tbody>
+            ${orderItems.map((item, idx) => `
+              <tr style="border-bottom:1px solid #f3ece6;">
+                <td style="padding:8px 6px;">
+                  <strong>${escapeHtml(item.productName)}</strong>
+                  ${item.variantLabel ? `<br><small class="admin-table__muted">${escapeHtml(item.variantLabel)}</small>` : ''}
+                </td>
+                <td style="padding:8px 6px;font-family:monospace;font-size:12px;">${escapeHtml(item.sku)}</td>
+                <td style="padding:8px 6px;text-align:center;">
+                  <div style="display:inline-flex;align-items:center;gap:4px;">
+                    <button type="button" class="admin-btn admin-btn--ghost admin-order-qty-dec" data-idx="${idx}" style="padding:2px 8px;font-size:14px;line-height:1;min-height:auto;">-</button>
+                    <span style="min-width:24px;text-align:center;font-weight:700;">${item.quantity}</span>
+                    <button type="button" class="admin-btn admin-btn--ghost admin-order-qty-inc" data-idx="${idx}" style="padding:2px 8px;font-size:14px;line-height:1;min-height:auto;">+</button>
+                  </div>
+                </td>
+                <td style="padding:8px 6px;text-align:right;">₹${item.unitPriceInr.toLocaleString('en-IN')}</td>
+                <td style="padding:8px 6px;text-align:right;font-weight:700;">₹${(item.unitPriceInr * item.quantity).toLocaleString('en-IN')}</td>
+                <td style="padding:8px 6px;text-align:center;">
+                  <button type="button" class="admin-action-link admin-order-item-remove" data-idx="${idx}" style="color:#d9534f;font-weight:700;font-size:16px;cursor:pointer;" title="Remove item">&times;</button>
+                </td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      `;
+
+      itemsTableWrapper.querySelectorAll('.admin-order-qty-dec').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.idx);
+          if (orderItems[idx]) {
+            if (orderItems[idx].quantity > 1) {
+              orderItems[idx].quantity--;
+            } else {
+              orderItems.splice(idx, 1);
+            }
+            renderItemsTable();
+          }
+        });
+      });
+
+      itemsTableWrapper.querySelectorAll('.admin-order-qty-inc').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.idx);
+          if (orderItems[idx]) {
+            if (orderItems[idx].quantity >= orderItems[idx].stock) {
+              toast('Stock Limit', `Only ${orderItems[idx].stock} available in stock.`, 'warning');
+              return;
+            }
+            orderItems[idx].quantity++;
+            renderItemsTable();
+          }
+        });
+      });
+
+      itemsTableWrapper.querySelectorAll('.admin-order-item-remove').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.idx);
+          if (orderItems[idx]) {
+            orderItems.splice(idx, 1);
+            renderItemsTable();
+          }
+        });
+      });
+
+      updateCalculations();
+    }
+
+    if (customerSelect) {
+      customerSelect.addEventListener('change', () => {
+        const selected = customerSelect.selectedOptions[0];
+        if (selected && selected.value) {
+          if (nameInput) nameInput.value = selected.dataset.name || '';
+          if (phoneInput) phoneInput.value = selected.dataset.phone || '';
+          if (emailInput) emailInput.value = selected.dataset.email || '';
+        }
+      });
+    }
+
+    if (variantSelect) {
+      variantSelect.addEventListener('change', () => {
+        const opt = variantSelect.selectedOptions[0];
+        if (opt && opt.value) {
+          const price = Number(opt.dataset.price || 0);
+          if (itemPriceInput) itemPriceInput.value = price;
+        }
+      });
+    }
+
+    if (addItemBtn) {
+      addItemBtn.addEventListener('click', () => {
+        const vId = Number(variantSelect?.value);
+        if (!vId) {
+          toast('Select Product', 'Please choose a product and variant to add.', 'warning');
+          return;
+        }
+        const matched = availableVariants.find((v) => v.id === vId);
+        if (!matched) {
+          toast('Variant Not Found', 'Selected product variant was not found.', 'warning');
+          return;
+        }
+
+        const qty = Math.max(1, Math.floor(Number(itemQtyInput?.value || 1)));
+        const price = (itemPriceInput && itemPriceInput.value !== '')
+          ? Math.max(0, Math.round(Number(itemPriceInput.value)))
+          : matched.priceInr;
+
+        if (matched.stock < qty) {
+          toast('Insufficient Stock', `Only ${matched.stock} units available in stock.`, 'warning');
+          return;
+        }
+
+        const existingIdx = orderItems.findIndex((i) => i.variantId === vId);
+        if (existingIdx >= 0) {
+          const newQty = orderItems[existingIdx].quantity + qty;
+          if (newQty > matched.stock) {
+            toast('Stock Limit Exceeded', `Cannot add ${qty} more. Total requested (${newQty}) exceeds stock (${matched.stock}).`, 'warning');
+            return;
+          }
+          orderItems[existingIdx].quantity = newQty;
+          orderItems[existingIdx].unitPriceInr = price;
+        } else {
+          orderItems.push({
+            variantId: matched.id,
+            productName: matched.name,
+            variantLabel: matched.label,
+            sku: matched.sku,
+            unitPriceInr: price,
+            quantity: qty,
+            stock: matched.stock,
+          });
+        }
+
+        if (itemQtyInput) itemQtyInput.value = '1';
+        renderItemsTable();
+      });
+    }
+
+    const deliveryRadios = form.querySelectorAll('input[name="adminOrderDeliveryType"]');
+    deliveryRadios.forEach((radio) => {
+      radio.addEventListener('change', () => {
+        deliveryType = radio.value;
+        if (deliveryType === 'delivery') {
+          if (shippingAddressFields) shippingAddressFields.style.display = 'block';
+          if (fulfillmentStatusSelect) fulfillmentStatusSelect.value = 'processing';
+          if (shippingFeeInput && Number(shippingFeeInput.value) === 0) shippingFeeInput.value = '100';
+        } else {
+          if (shippingAddressFields) shippingAddressFields.style.display = 'none';
+          if (fulfillmentStatusSelect) fulfillmentStatusSelect.value = 'delivered';
+          if (shippingFeeInput) shippingFeeInput.value = '0';
+        }
+        updateCalculations();
+      });
+    });
+
+    if (paymentMethodSelect) {
+      paymentMethodSelect.addEventListener('change', () => {
+        paymentMethod = paymentMethodSelect.value;
+        if (paymentMethod === 'cod') {
+          if (paymentStatusSelect) paymentStatusSelect.value = 'cod_pending';
+          if (fulfillmentStatusSelect) fulfillmentStatusSelect.value = 'processing';
+        } else {
+          if (paymentStatusSelect) paymentStatusSelect.value = 'paid';
+          if (deliveryType === 'pickup' && fulfillmentStatusSelect) {
+            fulfillmentStatusSelect.value = 'delivered';
+          }
+        }
+      });
+    }
+
+    if (discountInput) discountInput.addEventListener('input', updateCalculations);
+    if (shippingFeeInput) shippingFeeInput.addEventListener('input', updateCalculations);
+
+    if (submitBtn) {
+      submitBtn.addEventListener('click', async () => {
+        const cName = String(nameInput?.value || '').trim();
+        const cPhone = String(phoneInput?.value || '').trim();
+        const cEmail = String(emailInput?.value || '').trim();
+
+        if (!cName || cName.length < 2) {
+          toast('Missing Name', 'Please enter customer name.', 'warning');
+          nameInput?.focus();
+          return;
+        }
+        if (!cPhone || cPhone.length < 7) {
+          toast('Missing Phone', 'Please enter a valid customer phone number.', 'warning');
+          phoneInput?.focus();
+          return;
+        }
+        if (!orderItems.length) {
+          toast('No Items', 'Please add at least one product item to the order.', 'warning');
+          return;
+        }
+
+        let shippingPayload = null;
+        if (deliveryType === 'delivery') {
+          const line1 = String(document.getElementById('adminOrderAddressLine1')?.value || '').trim();
+          const city = String(document.getElementById('adminOrderCity')?.value || '').trim();
+          const stateVal = String(document.getElementById('adminOrderState')?.value || '').trim();
+          const pincode = String(document.getElementById('adminOrderPincode')?.value || '').trim();
+          if (!line1) {
+            toast('Missing Address', 'Please enter delivery street address.', 'warning');
+            document.getElementById('adminOrderAddressLine1')?.focus();
+            return;
+          }
+          shippingPayload = { line1, city, state: stateVal, pincode };
+        }
+
+        const pStatus = paymentStatusSelect ? paymentStatusSelect.value : (paymentMethod === 'cod' ? 'cod_pending' : 'paid');
+        const oStatus = fulfillmentStatusSelect ? fulfillmentStatusSelect.value : (deliveryType === 'pickup' ? 'delivered' : 'processing');
+        const discountVal = Math.max(0, Number(discountInput?.value || 0));
+        const shippingVal = Math.max(0, Number(shippingFeeInput?.value || 0));
+        const sendEmail = Boolean(document.getElementById('adminOrderSendEmail')?.checked);
+        const sendWhatsApp = Boolean(document.getElementById('adminOrderSendWhatsApp')?.checked);
+
+        submitBtn.disabled = true;
+        const originalText = submitBtn.textContent;
+        submitBtn.textContent = 'Creating Order...';
+
+        try {
+          const result = await apiRequest('/api/merch/admin/orders', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              customerName: cName,
+              customerPhone: cPhone,
+              customerEmail: cEmail,
+              deliveryType,
+              shippingAddress: shippingPayload,
+              paymentMethod,
+              paymentStatus: pStatus,
+              orderStatus: oStatus,
+              discountAmountInr: discountVal,
+              shippingChargeInr: shippingVal,
+              sendConfirmationEmail: sendEmail,
+              sendWhatsApp: sendWhatsApp,
+              items: orderItems.map((item) => ({
+                variantId: item.variantId,
+                quantity: item.quantity,
+                unitPriceInr: item.unitPriceInr,
+              })),
+            }),
+          });
+
+          toast('Order Created Successfully', result.message || `Order #${result.orderNumber} placed.`, 'success');
+          closeModal();
+          await loadOrderData();
+          await loadProductData();
+          await loadDashboardStats({ silent: true });
+        } catch (err) {
+          toast('Failed to Create Order', err.message || 'Server error creating order.', 'danger');
+          submitBtn.disabled = false;
+          submitBtn.textContent = originalText;
+        }
+      });
+    }
+  }
+
   async function openStockShortageEmailModal(order) {
     if (!order) return;
     openModal({
@@ -10091,6 +10640,9 @@
       case 'change-password':
         closeProfileDropdown();
         renderChangePasswordModal();
+        return;
+      case 'open-create-order-modal':
+        renderCreateOrderModal();
         return;
       case 'open-product-modal':
         renderEntityFormModal('product');

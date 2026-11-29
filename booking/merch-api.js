@@ -9577,6 +9577,231 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     res.json({ orders, total: orders.length });
   });
 
+  // ─── ADMIN: Create manual / in-store walk-in order ───
+  app.post('/api/merch/admin/orders', requireAdmin, async (req, res) => {
+    try {
+      const incomingName = String(req.body?.customerName || req.body?.name || '').trim();
+      const incomingPhone = String(req.body?.customerPhone || req.body?.phone || '').trim();
+      const incomingEmail = String(req.body?.customerEmail || req.body?.email || '').trim().toLowerCase();
+      const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+
+      if (!incomingName || incomingName.length < 2) {
+        return res.status(400).json({ error: 'Customer name is required (at least 2 characters).' });
+      }
+      if (!incomingPhone || incomingPhone.length < 7) {
+        return res.status(400).json({ error: 'Valid customer phone number is required.' });
+      }
+      if (!rawItems.length) {
+        return res.status(400).json({ error: 'At least one product item is required.' });
+      }
+
+      // Check customer user ID / profile if exists
+      let matchedUserId = null;
+      let matchedCustomerId = null;
+      if (incomingEmail && hasRealEmail(incomingEmail)) {
+        const u = db.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1').get(incomingEmail);
+        if (u) matchedUserId = u.id;
+        const cp = db.prepare('SELECT id FROM merch_customer_profiles WHERE LOWER(email) = LOWER(?) LIMIT 1').get(incomingEmail);
+        if (cp) matchedCustomerId = cp.id;
+      }
+      if (!matchedUserId && incomingPhone) {
+        const u = db.prepare('SELECT id FROM users WHERE mobile = ? LIMIT 1').get(incomingPhone);
+        if (u) matchedUserId = u.id;
+        const cp = db.prepare('SELECT id FROM merch_customer_profiles WHERE mobile = ? LIMIT 1').get(incomingPhone);
+        if (cp) matchedCustomerId = cp.id;
+      }
+
+      const isRealEmail = hasRealEmail(incomingEmail);
+      const dbCustomerEmail = isRealEmail
+        ? incomingEmail
+        : (matchedUserId ? `customer-${matchedUserId}@h2houseofhealth.local` : `walkin-${Date.now()}@h2houseofhealth.local`);
+
+      // Validate items and check stock
+      const validatedItems = [];
+      let subtotalPaise = 0;
+
+      for (const item of rawItems) {
+        const variantId = Number(item.variantId);
+        const qty = Math.max(1, Math.floor(Number(item.quantity || 1)));
+        if (!Number.isInteger(variantId) || variantId <= 0) {
+          return res.status(400).json({ error: `Invalid variant ID: ${item.variantId}` });
+        }
+        const purchase = getMerchPurchaseVariant(variantId);
+        if (!purchase) {
+          return res.status(400).json({ error: `Variant ID ${variantId} not found.` });
+        }
+        if (purchase.stock < qty) {
+          return res.status(409).json({
+            error: `Insufficient stock for ${purchase.variant.product_name} (${purchase.variant.size || ''} ${purchase.variant.color || ''} ${purchase.variant.sku}). Available: ${purchase.stock}, Requested: ${qty}`,
+          });
+        }
+
+        const unitPricePaise = (item.unitPriceInr != null && Number(item.unitPriceInr) >= 0)
+          ? Math.round(Number(item.unitPriceInr) * 100)
+          : Number(purchase.variant.price || 0);
+
+        const lineTotalPaise = unitPricePaise * qty;
+        subtotalPaise += lineTotalPaise;
+
+        validatedItems.push({
+          variantId,
+          productId: Number(purchase.variant.product_id),
+          productName: purchase.variant.product_name,
+          variantLabel: [purchase.variant.size, purchase.variant.color].filter(Boolean).join(' / '),
+          sku: purchase.variant.sku,
+          unitPrice: unitPricePaise,
+          quantity: qty,
+          lineTotal: lineTotalPaise,
+        });
+      }
+
+      // Financials
+      const discountPaise = Math.max(0, Math.round(Number(req.body?.discountAmountInr || 0) * 100));
+      const shippingChargePaise = Math.max(0, Math.round(Number(req.body?.shippingChargeInr || 0) * 100));
+      const discountedSubtotalPaise = Math.max(0, subtotalPaise - discountPaise);
+      const gstAmountPaise = Math.max(0, discountedSubtotalPaise - Math.round(discountedSubtotalPaise / 1.18));
+      const totalAmountPaise = Math.max(0, discountedSubtotalPaise + shippingChargePaise);
+
+      // Delivery & Address
+      const deliveryType = String(req.body?.deliveryType || 'pickup').trim().toLowerCase();
+      const defaultStoreAddress = {
+        line1: '47A, Journalist Colony, Road No:70',
+        city: 'Hyderabad',
+        state: 'Telangana',
+        pincode: '500033',
+        deliveryType: 'In-Store Pickup / Walk-in',
+      };
+      const shippingAddressPayload = deliveryType === 'delivery' && req.body?.shippingAddress && req.body?.shippingAddress?.line1
+        ? {
+            line1: String(req.body.shippingAddress.line1 || '').trim(),
+            line2: String(req.body.shippingAddress.line2 || '').trim(),
+            city: String(req.body.shippingAddress.city || '').trim(),
+            state: String(req.body.shippingAddress.state || '').trim(),
+            pincode: String(req.body.shippingAddress.pincode || '').trim(),
+            deliveryType: 'Courier Delivery',
+          }
+        : defaultStoreAddress;
+
+      // Payment Method & Status
+      let paymentMethod = String(req.body?.paymentMethod || 'cash').trim().toLowerCase();
+      if (!['cash', 'upi', 'card', 'bank_transfer', 'cod', 'other'].includes(paymentMethod)) {
+        paymentMethod = 'cash';
+      }
+
+      let paymentStatus = String(req.body?.paymentStatus || '').trim().toLowerCase();
+      if (!paymentStatus) {
+        paymentStatus = paymentMethod === 'cod' ? 'cod_pending' : 'paid';
+      }
+
+      let orderStatus = String(req.body?.orderStatus || '').trim().toLowerCase();
+      if (!orderStatus) {
+        orderStatus = (deliveryType === 'pickup' && paymentStatus === 'paid') ? 'delivered' : 'processing';
+      }
+
+      const orderNumber = generateOrderNumber();
+
+      // Atomic execution
+      const orderTxn = db.transaction(() => {
+        // 1. Deduct stock
+        for (const item of validatedItems) {
+          decrementMerchPurchaseVariant(item.variantId, item.quantity);
+        }
+
+        // 2. Insert order
+        const orderInsert = db.prepare(`
+          INSERT INTO merch_orders (
+            order_number, customer_name, customer_email, customer_phone,
+            guest_name, guest_email, guest_phone, is_guest,
+            customer_user_id, customer_id, status, subtotal, gst_amount,
+            shipping_charge, discount_amount, coupon_id, coupon_code,
+            total_amount, payment_method, payment_status, stock_deducted,
+            shipping_address, billing_address, currency, exchange_rate,
+            original_inr_amount, charged_amount, created_at, updated_at, delivered_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'INR', 1, ?, ?, datetime('now'), datetime('now'), ?)
+        `).run(
+          orderNumber,
+          incomingName,
+          dbCustomerEmail,
+          incomingPhone,
+          matchedUserId ? null : incomingName,
+          matchedUserId ? null : (isRealEmail ? incomingEmail : null),
+          matchedUserId ? null : incomingPhone,
+          matchedUserId ? 0 : 1,
+          matchedUserId,
+          matchedCustomerId,
+          orderStatus,
+          subtotalPaise,
+          gstAmountPaise,
+          shippingChargePaise,
+          discountPaise,
+          req.body?.couponId ? Number(req.body.couponId) : null,
+          req.body?.couponCode ? String(req.body.couponCode).trim().toUpperCase() : null,
+          totalAmountPaise,
+          paymentMethod,
+          paymentStatus,
+          JSON.stringify(shippingAddressPayload),
+          JSON.stringify(shippingAddressPayload),
+          totalAmountPaise / 100,
+          totalAmountPaise / 100,
+          orderStatus === 'delivered' ? new Date().toISOString() : null
+        );
+
+        const newOrderId = orderInsert.lastInsertRowid;
+
+        // 3. Insert items
+        const itemInsert = db.prepare(`
+          INSERT INTO merch_order_items (
+            order_id, variant_id, product_name, variant_label, sku,
+            unit_price, quantity, line_total, commission_amount_paise
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
+        `);
+
+        for (const item of validatedItems) {
+          itemInsert.run(
+            newOrderId,
+            item.variantId,
+            item.productName,
+            item.variantLabel,
+            item.sku,
+            item.unitPrice,
+            item.quantity,
+            item.lineTotal
+          );
+        }
+
+        return newOrderId;
+      });
+
+      const orderId = orderTxn();
+
+      // Notifications
+      if (isRealEmail && req.body?.sendConfirmationEmail !== false) {
+        sendMerchOrderConfirmationEmail(orderId, req).catch((err) => {
+          console.warn('[Merch Admin Order] Email notification error:', err?.message || err);
+        });
+      }
+      if (incomingPhone && req.body?.sendWhatsApp !== false) {
+        triggerMerchOrderConfirmationNotifications(orderId, req).catch((err) => {
+          console.warn('[Merch Admin Order] WhatsApp notification error:', err?.message || err);
+        });
+      }
+
+      return res.status(201).json({
+        success: true,
+        message: `Order ${orderNumber} created successfully. Payment: ${paymentMethod === 'cash' ? 'Paid in Cash' : paymentMethod.toUpperCase()}.`,
+        orderId,
+        orderNumber,
+        totalAmountInr: totalAmountPaise / 100,
+        paymentMethod,
+        paymentStatus,
+        status: orderStatus,
+      });
+    } catch (err) {
+      console.error('[Merch Admin Order Error]:', err);
+      return res.status(500).json({ error: err.message || 'Failed to create admin order.' });
+    }
+  });
+
   app.get('/api/merch/admin/customers', requireAdmin, (req, res) => {
     const profiles = db
       .prepare(
