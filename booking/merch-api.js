@@ -248,7 +248,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
 
   // Restore product photography for records created by the earlier service-image fallback.
   db.prepare("UPDATE merch_products SET image_url = ? WHERE image_url = '/booking/assets/service-hydrogen-session.jpg'")
-    .run('/cdn/shop/files/WhatsApp_Image_2026-02-06_at_16.09.32_27f7d.jpg?v=1770378113');
+    .run('/cdn/shop/files/products/h2-hydrogen-water-bottle-silver.jpg');
   db.prepare("UPDATE merch_products SET image_url = ? WHERE image_url = '/booking/assets/service-iv-shots.jpg'")
     .run('/cdn/shop/files/WhatsApp_Image_2026-02-06_at_16.09.33874b.jpg?v=1770378138');
 
@@ -256,8 +256,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   // product photography stored in the CDN files directory.
   db.prepare("UPDATE merch_products SET image_url = ? WHERE lower(category) = 'hoodies' AND (image_url IS NULL OR image_url LIKE '%merch%signup%image%')")
     .run('/cdn/shop/files/hero/h2-hoodie-transparent-source.png');
-  db.prepare("UPDATE merch_products SET image_url = ? WHERE lower(category) = 'bottles' AND (image_url IS NULL OR image_url LIKE '%merch%signup%image%')")
-    .run('/cdn/shop/files/WhatsApp_Image_2026-02-06_at_16.09.32_27f7d.jpg?v=1770378113');
+  db.prepare("UPDATE merch_products SET image_url = ? WHERE lower(category) = 'bottles' AND (image_url IS NULL OR image_url LIKE '%merch%signup%image%' OR image_url LIKE '%WhatsApp_Image%')")
+    .run('/cdn/shop/files/products/h2-hydrogen-water-bottle-silver.jpg');
   db.prepare("UPDATE merch_products SET image_url = ? WHERE lower(category) = 'sprays' AND (image_url IS NULL OR image_url LIKE '%merch%signup%image%')")
     .run('/cdn/shop/files/hero/h2-mist-transparent-source.png');
 
@@ -316,8 +316,10 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   if (!hasColumn('merch_variants', 'deleted_previous_is_active')) {
     db.exec('ALTER TABLE merch_variants ADD COLUMN deleted_previous_is_active INTEGER NOT NULL DEFAULT 1');
   }
-  db.prepare("UPDATE merch_variants SET image_url = ? WHERE sku = 'HM-SPR-013-WHT' AND image_url LIKE '/cdn/shop/files/WhatsApp_Image_2026-02-06_at_16.09.33874b.jpg%'")
+  db.prepare("UPDATE merch_variants SET image_url = ? WHERE sku = 'HM-SPR-013-WHT' AND (image_url IS NULL OR image_url LIKE '/cdn/shop/files/WhatsApp_Image_2026-02-06_at_16.09.33874b.jpg%')")
     .run('/cdn/shop/files/hero/h2-mist-transparent-source.png');
+  db.prepare("UPDATE merch_variants SET image_url = ? WHERE (sku = 'HM-BTL-460-SLV' OR (color = 'Silver' AND sku LIKE 'HM-BTL-%')) AND (image_url IS NULL OR image_url LIKE '%WhatsApp_Image%')")
+    .run('/cdn/shop/files/products/h2-hydrogen-water-bottle-silver.jpg');
 
   // Consolidate the legacy two-product hoodie catalog into one product while
   // preserving every variant ID and any offer/order references. Order item
@@ -366,25 +368,25 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     mergeHoodies();
   }
 
-  // Seed the default H2 Bottle & Merch combo if no combo currently exists.
-  const defaultComboSeedKey = 'seed-default-bottle-hoodie-combo-v1';
+  // Seed the default H2 Bottle & Mist combo if no combo currently exists.
+  const defaultComboSeedKey = 'seed-default-bottle-mist-combo-v2';
   if (!db.prepare('SELECT migration_key FROM merch_catalog_migrations WHERE migration_key = ?').get(defaultComboSeedKey)) {
     try {
       const existingCombo = db.prepare('SELECT id FROM merch_products WHERE is_combo = 1 AND deleted_at IS NULL LIMIT 1').get();
       if (!existingCombo) {
         const bottleProduct = db.prepare("SELECT id, name FROM merch_products WHERE (lower(slug) = 'h2-water-bottle' OR lower(category) = 'bottles') AND deleted_at IS NULL LIMIT 1").get();
-        const hoodieProduct = db.prepare("SELECT id, name FROM merch_products WHERE (lower(slug) = 'hoodie' OR lower(category) = 'hoodies') AND deleted_at IS NULL LIMIT 1").get();
-        if (bottleProduct && hoodieProduct) {
+        const mistProduct = db.prepare("SELECT id, name FROM merch_products WHERE (lower(slug) = 'h2-mist-spray' OR lower(category) = 'sprays') AND deleted_at IS NULL LIMIT 1").get();
+        if (bottleProduct && mistProduct) {
           const bottleVariant = db.prepare('SELECT id, sku FROM merch_variants WHERE product_id = ? AND is_active = 1 AND deleted_at IS NULL ORDER BY stock DESC, id ASC LIMIT 1').get(bottleProduct.id);
-          const hoodieVariant = db.prepare('SELECT id, sku FROM merch_variants WHERE product_id = ? AND is_active = 1 AND deleted_at IS NULL ORDER BY id ASC LIMIT 1').get(hoodieProduct.id);
-          if (bottleVariant && hoodieVariant) {
-            const comboName = 'H2 Bottle & Merch Combo';
-            const comboSlug = 'h2-bottle-merch-combo';
-            const comboDesc = 'Exclusive H2 wellness combo featuring the H2 Molecular Hydrogen Water Bottle and premium H2 Merch Hoodie.';
+          const mistVariant = db.prepare('SELECT id, sku FROM merch_variants WHERE product_id = ? AND is_active = 1 AND deleted_at IS NULL ORDER BY stock DESC, id ASC LIMIT 1').get(mistProduct.id);
+          if (bottleVariant && mistVariant) {
+            const comboName = 'H2 Bottle & Mist Combo';
+            const comboSlug = 'h2-bottle-mist-combo';
+            const comboDesc = 'Exclusive H2 wellness combo featuring the H2 Molecular Hydrogen Water Bottle and H2 Hydrogen Mist Spray.';
             const comboPricePaise = 2499000;
-            const comboImage = '/cdn/shop/files/hero/h2-merch-hero-editorial-transparent-clean.png';
+            const comboImage = '/cdn/shop/files/hero/h2-bottle-mist-combo-transparent.png';
             const comboStock = 20;
-            const comboSku = 'COMBO-BTL-HOD-460';
+            const comboSku = 'COMBO-BTL-MST-460';
 
             db.transaction(() => {
               const productResult = db.prepare(`
@@ -394,7 +396,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
                 comboName,
                 comboSlug,
                 comboDesc,
-                JSON.stringify({ 'Combo items': `${bottleProduct.name}, ${hoodieProduct.name}` }),
+                JSON.stringify({ 'Combo items': `${bottleProduct.name}, ${mistProduct.name}` }),
                 'combos',
                 comboPricePaise,
                 comboImage,
@@ -416,7 +418,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
               );
               const insertItem = db.prepare('INSERT INTO merch_combo_items (combo_product_id, component_product_id, component_variant_id, quantity) VALUES (?, ?, ?, 1)');
               insertItem.run(comboProductId, bottleProduct.id, bottleVariant.id);
-              insertItem.run(comboProductId, hoodieProduct.id, hoodieVariant.id);
+              insertItem.run(comboProductId, mistProduct.id, mistVariant.id);
             })();
           }
         }
@@ -425,6 +427,70 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     } catch (seedErr) {
       console.warn('[Merch Combo Seed] Notice:', seedErr.message);
     }
+  }
+
+  // Update existing default combo to bottle + mist with clean transparent composite artwork
+  const updateBottleMistComboKey = 'update-combo-to-bottle-and-mist-v2';
+  if (!db.prepare('SELECT migration_key FROM merch_catalog_migrations WHERE migration_key = ?').get(updateBottleMistComboKey)) {
+    try {
+      const bottleProduct = db.prepare("SELECT id, name FROM merch_products WHERE (lower(slug) = 'h2-water-bottle' OR lower(category) = 'bottles') AND deleted_at IS NULL LIMIT 1").get();
+      const mistProduct = db.prepare("SELECT id, name FROM merch_products WHERE (lower(slug) = 'h2-mist-spray' OR lower(category) = 'sprays') AND deleted_at IS NULL LIMIT 1").get();
+      const comboImage = '/cdn/shop/files/hero/h2-bottle-mist-combo-transparent.png';
+
+      const existingCombos = db.prepare("SELECT id, name, slug FROM merch_products WHERE is_combo = 1 AND (slug = 'h2-bottle-merch-combo' OR slug = 'h2-bottle-mist-combo') AND deleted_at IS NULL").all();
+      for (const combo of existingCombos) {
+        db.transaction(() => {
+          db.prepare(`
+            UPDATE merch_products
+            SET name = 'H2 Bottle & Mist Combo',
+                description = 'Exclusive H2 wellness combo featuring the H2 Molecular Hydrogen Water Bottle and H2 Hydrogen Mist Spray.',
+                image_url = ?,
+                images_json = ?,
+                updated_at = datetime('now')
+            WHERE id = ?
+          `).run(comboImage, JSON.stringify([comboImage]), combo.id);
+
+          db.prepare(`
+            UPDATE merch_variants
+            SET sku = 'COMBO-BTL-MST-460',
+                image_url = ?,
+                images_json = ?
+            WHERE product_id = ?
+          `).run(comboImage, JSON.stringify([comboImage]), combo.id);
+
+          if (bottleProduct && mistProduct) {
+            const bottleVariant = db.prepare('SELECT id FROM merch_variants WHERE product_id = ? AND is_active = 1 AND deleted_at IS NULL ORDER BY stock DESC, id ASC LIMIT 1').get(bottleProduct.id);
+            const mistVariant = db.prepare('SELECT id FROM merch_variants WHERE product_id = ? AND is_active = 1 AND deleted_at IS NULL ORDER BY stock DESC, id ASC LIMIT 1').get(mistProduct.id);
+            if (bottleVariant && mistVariant) {
+              db.prepare('DELETE FROM merch_combo_items WHERE combo_product_id = ?').run(combo.id);
+              const insertItem = db.prepare('INSERT OR IGNORE INTO merch_combo_items (combo_product_id, component_product_id, component_variant_id, quantity) VALUES (?, ?, ?, 1)');
+              insertItem.run(combo.id, bottleProduct.id, bottleVariant.id);
+              insertItem.run(combo.id, mistProduct.id, mistVariant.id);
+            }
+          }
+        })();
+      }
+      db.prepare('INSERT OR IGNORE INTO merch_catalog_migrations (migration_key) VALUES (?)').run(updateBottleMistComboKey);
+    } catch (updateErr) {
+      console.warn('[Merch Combo Update] Notice:', updateErr.message);
+    }
+  }
+
+  // Ensure authoritative color variant images by SKU across all environments
+  try {
+    db.prepare("UPDATE merch_variants SET sku = 'COMBO-BTL-MST-460' WHERE sku = 'COMBO-BTL-HOD-460'").run();
+    db.prepare("UPDATE merch_variants SET image_url = '/cdn/shop/files/products/bottle-gold.png' WHERE sku = 'HM-BTL-460-GLD' OR (color = 'Gold' AND sku LIKE 'HM-BTL-%')").run();
+    db.prepare("UPDATE merch_variants SET image_url = '/cdn/shop/files/products/bottle-blue.png' WHERE sku = 'HM-BTL-460-BLU' OR (color = 'Blue' AND sku LIKE 'HM-BTL-%')").run();
+    db.prepare("UPDATE merch_variants SET image_url = '/cdn/shop/files/products/bottle-black.png' WHERE sku = 'HM-BTL-460-BLK' OR (color = 'Black' AND sku LIKE 'HM-BTL-%')").run();
+    db.prepare("UPDATE merch_variants SET image_url = '/cdn/shop/files/products/h2-hydrogen-water-bottle-silver.jpg' WHERE sku = 'HM-BTL-460-SLV' OR (color = 'Silver' AND sku LIKE 'HM-BTL-%')").run();
+    db.prepare("UPDATE merch_variants SET image_url = '/cdn/shop/files/products/mist-black.png' WHERE sku = 'HM-SPR-013-BLK' OR (color = 'Black' AND sku LIKE 'HM-SPR-%')").run();
+    db.prepare("UPDATE merch_variants SET image_url = '/cdn/shop/files/hero/h2-mist-transparent-source.png' WHERE sku = 'HM-SPR-013-WHT' OR (color = 'White' AND sku LIKE 'HM-SPR-%')").run();
+    db.prepare("UPDATE merch_variants SET image_url = '/cdn/shop/files/hero/h2-hoodie-transparent-source.png' WHERE sku LIKE 'HM-HOD-SND-%' OR color = 'Sand'").run();
+    db.prepare("UPDATE merch_variants SET image_url = '/cdn/shop/files/hero/h2-bottle-mist-combo-transparent.png' WHERE sku = 'COMBO-BTL-MST-460'").run();
+    db.prepare("UPDATE merch_products SET image_url = '/cdn/shop/files/products/h2-hydrogen-water-bottle-silver.jpg' WHERE (slug = 'h2-water-bottle' OR lower(category) = 'bottles') AND (image_url IS NULL OR image_url LIKE '%WhatsApp_Image%')").run();
+    db.prepare("UPDATE merch_products SET image_url = '/cdn/shop/files/hero/h2-bottle-mist-combo-transparent.png' WHERE is_combo = 1 AND (image_url IS NULL OR image_url LIKE '%WhatsApp_Image%' OR image_url LIKE '%h2-merch-hero%')").run();
+  } catch (varImgErr) {
+    console.warn('[Merch Variant Image Migration] Notice:', varImgErr.message);
   }
 
   // Restore the bundled product records if they were removed by the previous
@@ -452,10 +518,10 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       description: 'Portable PEM/SPE electrolysis bottle. Generates hydrogen-rich water in 5 minutes. BPA-free, USB-C rechargeable.',
       category: 'bottles',
       basePrice: 2299000,
-      image: '/cdn/shop/files/WhatsApp_Image_2026-02-06_at_16.09.32_27f7d.jpg?v=1770378113',
+      image: '/cdn/shop/files/products/h2-hydrogen-water-bottle-silver.jpg',
       weight: 380,
       variants: [
-        ['HM-BTL-460-SLV', '460ml', 'Silver', 2299000, 50, '/cdn/shop/files/WhatsApp_Image_2026-02-06_at_16.09.32_27f7d.jpg?v=1770378113'],
+        ['HM-BTL-460-SLV', '460ml', 'Silver', 2299000, 50, '/cdn/shop/files/products/h2-hydrogen-water-bottle-silver.jpg', ['/cdn/shop/files/h2-bottle-product-features-front.png', '/cdn/shop/files/h2-bottle-product-features-frontwithbag.png', '/cdn/shop/files/h2-bottle-product-features-bottom.png', '/cdn/shop/files/h2-bottle-product-features-top.png']],
         ['HM-BTL-460-BLK', '460ml', 'Black', 2299000, 50, '/cdn/shop/files/products/bottle-black.png', ['/cdn/shop/files/products/bottle-black-interior.png', '/cdn/shop/files/products/bottle-black-portable.png', '/cdn/shop/files/products/bottle-black-cap.png']],
         ['HM-BTL-460-GLD', '460ml', 'Gold', 2299000, 50, '/cdn/shop/files/products/bottle-gold.png', ['/cdn/shop/files/products/bottle-gold-interior.png', '/cdn/shop/files/products/bottle-gold-portable.png', '/cdn/shop/files/products/bottle-gold-cap.png']],
         ['HM-BTL-460-BLU', '460ml', 'Blue', 2299000, 50, '/cdn/shop/files/products/bottle-blue.png', ['/cdn/shop/files/products/bottle-blue-interior.png', '/cdn/shop/files/products/bottle-blue-portable.png', '/cdn/shop/files/products/bottle-blue-cap.png']],
@@ -577,7 +643,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
           'Colours Available': 'Black / Silver / Gold / Blue',
         },
         variants: [
-          ['HM-BTL-460-SLV', '460ml', 'Silver', '/cdn/shop/files/WhatsApp_Image_2026-02-06_at_16.09.32_27f7d.jpg?v=1770378113'],
+          ['HM-BTL-460-SLV', '460ml', 'Silver', '/cdn/shop/files/products/h2-hydrogen-water-bottle-silver.jpg', ['/cdn/shop/files/h2-bottle-product-features-front.png', '/cdn/shop/files/h2-bottle-product-features-frontwithbag.png', '/cdn/shop/files/h2-bottle-product-features-bottom.png', '/cdn/shop/files/h2-bottle-product-features-top.png']],
           ['HM-BTL-460-BLK', '460ml', 'Black', '/cdn/shop/files/products/bottle-black.png', ['/cdn/shop/files/products/bottle-black-interior.png', '/cdn/shop/files/products/bottle-black-portable.png', '/cdn/shop/files/products/bottle-black-cap.png']],
           ['HM-BTL-460-GLD', '460ml', 'Gold', '/cdn/shop/files/products/bottle-gold.png', ['/cdn/shop/files/products/bottle-gold-interior.png', '/cdn/shop/files/products/bottle-gold-portable.png', '/cdn/shop/files/products/bottle-gold-cap.png']],
           ['HM-BTL-460-BLU', '460ml', 'Blue', '/cdn/shop/files/products/bottle-blue.png', ['/cdn/shop/files/products/bottle-blue-interior.png', '/cdn/shop/files/products/bottle-blue-portable.png', '/cdn/shop/files/products/bottle-blue-cap.png']],
@@ -956,6 +1022,26 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   }
   if (hasTable('coupons') && !hasColumn('coupons', 'scope_rules_json')) {
     db.exec('ALTER TABLE coupons ADD COLUMN scope_rules_json TEXT');
+  }
+  if (hasTable('coupons') && !hasColumn('coupons', 'tracking_slug')) {
+    db.exec('ALTER TABLE coupons ADD COLUMN tracking_slug TEXT');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_coupons_tracking_slug ON coupons(tracking_slug)');
+  }
+  if (!hasTable('merch_coupon_clicks')) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS merch_coupon_clicks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        coupon_id INTEGER NOT NULL REFERENCES coupons(id) ON DELETE CASCADE,
+        coupon_code TEXT NOT NULL,
+        tracking_slug TEXT NOT NULL,
+        ip_hash TEXT,
+        user_agent TEXT,
+        referer TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_merch_coupon_clicks_coupon_id ON merch_coupon_clicks(coupon_id);
+      CREATE INDEX IF NOT EXISTS idx_merch_coupon_clicks_coupon_ip ON merch_coupon_clicks(coupon_id, ip_hash);
+    `);
   }
 
   if (!hasTable('merch_influencer_commission_payments')) {
@@ -3462,15 +3548,34 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   }
 
   function getMerchProductImage(product = {}) {
-    const storedImages = parseMerchImages(product.images || product.images_json);
-    const stored = String(storedImages[0] || product.imageUrl || product.image_url || '').trim();
-    if (stored && !/\/booking\/|\/merch\/assets\/images\/merch%20signup%20image/i.test(stored)) return stored;
     const category = String(product.category || '').toLowerCase();
     const name = String(product.name || '').toLowerCase();
-    if (category === 'bottles' || name.includes('bottle')) return '/cdn/shop/files/WhatsApp_Image_2026-02-06_at_16.09.32_27f7d.jpg?v=1770378113';
-    if (category === 'sprays' || name.includes('mist') || name.includes('spray')) return '/cdn/shop/files/WhatsApp_Image_2026-02-06_at_16.09.33874b.jpg?v=1770378138';
-    if (category === 'hoodies' || name.includes('hoodie')) return '/cdn/shop/files/WhatsAppImage2026-02-06at16.09.32_12254.jpg?v=1770377146';
-    return stored;
+    const color = String(product.color || '').toLowerCase();
+    const sku = String(product.sku || '').toUpperCase();
+
+    // Check color / SKU variant rules FIRST so a variant cannot be assigned the generic parent product image!
+    if (sku.endsWith('-GLD') || color === 'gold') return '/cdn/shop/files/products/bottle-gold.png';
+    if (sku.endsWith('-BLU') || color === 'blue') return '/cdn/shop/files/products/bottle-blue.png';
+    if (sku.endsWith('-BLK') || color === 'black') {
+      if (sku.includes('SPR') || category === 'sprays' || name.includes('mist')) return '/cdn/shop/files/products/mist-black.png';
+      return '/cdn/shop/files/products/bottle-black.png';
+    }
+    if (sku.endsWith('-SLV') || color === 'silver') return '/cdn/shop/files/products/h2-hydrogen-water-bottle-silver.jpg';
+    if (sku.endsWith('-WHT') || color === 'white') return '/cdn/shop/files/hero/h2-mist-transparent-source.png';
+    if (sku.startsWith('HM-HOD-') || color === 'sand') return '/cdn/shop/files/hero/h2-hoodie-transparent-source.png';
+    if (sku.startsWith('COMBO-') || category === 'combos' || name.includes('combo')) return '/cdn/shop/files/hero/h2-bottle-mist-combo-transparent.png';
+
+    const storedImages = parseMerchImages(product.images || product.images_json);
+    const stored = String(storedImages[0] || product.imageUrl || product.image_url || '').trim();
+    if (stored && !/\/booking\/|\/merch\/assets\/images\/merch%20signup%20image/i.test(stored) && !stored.includes('WhatsApp_Image_2026-02-06_at_16.09.32_27f7d.jpg')) {
+      return stored;
+    }
+
+    if (category === 'bottles' || name.includes('bottle') || sku.includes('BTL')) return '/cdn/shop/files/products/h2-hydrogen-water-bottle-silver.jpg';
+    if (category === 'sprays' || name.includes('mist') || name.includes('spray') || sku.includes('SPR')) return '/cdn/shop/files/hero/h2-mist-transparent-source.png';
+    if (category === 'hoodies' || name.includes('hoodie') || sku.includes('HOD')) return '/cdn/shop/files/hero/h2-hoodie-transparent-source.png';
+    if (category === 'combos' || name.includes('combo')) return '/cdn/shop/files/hero/h2-bottle-mist-combo-transparent.png';
+    return stored || '/cdn/shop/files/products/h2-hydrogen-water-bottle-silver.jpg';
   }
 
   function getVariantActiveOffer(variantId, productId) {
@@ -3706,14 +3811,24 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const comboItems = Number(product.is_combo || 0) === 1
       ? db.prepare(`
           SELECT ci.component_variant_id AS variantId, ci.quantity,
-                 cp.id AS productId, cp.name AS productName, cp.image_url AS imageUrl,
+                 cp.id AS productId, cp.name AS productName, cp.category AS productCategory,
+                 COALESCE(cv.image_url, cp.image_url) AS rawImageUrl,
                  cv.sku, cv.size, cv.color, cv.price, cv.stock, cv.is_active AS isActive
           FROM merch_combo_items ci
           JOIN merch_products cp ON cp.id = ci.component_product_id
           JOIN merch_variants cv ON cv.id = ci.component_variant_id
           WHERE ci.combo_product_id = ?
           ORDER BY ci.id ASC
-        `).all(Number(product.id)).map((item) => ({ ...item, imageUrl: getMerchProductImage(item) }))
+        `).all(Number(product.id)).map((item) => ({
+          ...item,
+          imageUrl: getMerchProductImage({
+            imageUrl: item.rawImageUrl,
+            sku: item.sku,
+            color: item.color,
+            category: item.productCategory,
+            name: item.productName,
+          })
+        }))
       : [];
     const isCombo = Number(product.is_combo || 0) === 1;
     const customComboImage = isCombo && product.image_url && !String(product.image_url).startsWith('/booking/')
@@ -3769,6 +3884,12 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         const vUnalloc = Number(unallocatedMap?.get(vId) || 0);
         const vPhys = Number(variant.stock || 0);
         const vNet = Math.max(0, vPhys - vUnalloc);
+        const resolvedVariantImage = getMerchProductImage({
+          ...variant,
+          category: product.category,
+          name: product.name,
+        });
+        const variantGallery = parseMerchImages(variant.imagesJson);
         return {
           id: vId,
           productId: Number(variant.productId),
@@ -3781,9 +3902,9 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
           netAvailableStock: vNet,
           blockedOrdersCount: vBlocked,
           unallocatedDemand: vUnalloc,
-          image: String(variant.imageUrl || ''),
-          imageUrl: String(variant.imageUrl || ''),
-          images: parseMerchImages(variant.imagesJson),
+          image: resolvedVariantImage,
+          imageUrl: resolvedVariantImage,
+          images: variantGallery.length ? variantGallery : [resolvedVariantImage],
           isActive: Number(variant.isActive ?? 1),
           createdAt: variant.createdAt || null,
           deletedAt: variant.deletedAt || null,
@@ -6373,17 +6494,58 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   });
 
   function requireAdmin(req, res, next) {
-    const token = req.cookies?.booking_portal_token ||
-      (req.headers.authorization || '').replace('Bearer ', '');
-    if (!token) return res.status(401).json({ error: 'Auth required' });
-    try {
-      const payload = jwt.verify(token, JWT_SECRET);
-      if (payload.role !== 'admin') return res.status(403).json({ error: 'Admin only' });
-      req.user = payload;
-      next();
-    } catch {
-      return res.status(401).json({ error: 'Invalid token' });
+    const authHeader = String(req.headers.authorization || '').trim();
+    const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : (authHeader || '');
+    const token = req.cookies?.booking_portal_token || bearerToken;
+
+    if (token) {
+      try {
+        const payload = jwt.verify(token, JWT_SECRET);
+        if (payload.role !== 'admin') return res.status(403).json({ error: 'Admin only' });
+        req.user = payload;
+        return next();
+      } catch {
+        // Token expired or invalid — check refresh session below
+      }
     }
+
+    // Fallback: If access token is expired or missing, check if a valid 30-day admin refresh session exists
+    const refreshToken = String(req.cookies?.booking_portal_refresh || '').trim();
+    if (refreshToken) {
+      try {
+        const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
+        const session = db.prepare(
+          `SELECT id, user_id AS userId, expires_at AS expiresAt, revoked_at AS revokedAt
+           FROM auth_sessions WHERE refresh_token_hash = ?`
+        ).get(tokenHash);
+
+        if (session && !session.revokedAt && new Date(session.expiresAt).getTime() > Date.now()) {
+          const user = db.prepare('SELECT id, name, email, role FROM users WHERE id = ?').get(session.userId);
+          if (user && user.role === 'admin') {
+            const newToken = jwt.sign(
+              { sub: user.id, name: user.name, email: user.email, role: user.role },
+              JWT_SECRET,
+              { expiresIn: '20m', jwtid: session.id, algorithm: 'HS256' }
+            );
+            res.cookie('booking_portal_token', newToken, {
+              httpOnly: true,
+              sameSite: 'lax',
+              secure: false,
+              path: '/',
+              maxAge: 20 * 60 * 1000,
+            });
+            req.user = { sub: user.id, name: user.name, email: user.email, role: user.role };
+            return next();
+          }
+        }
+      } catch (sessionErr) {
+        console.warn('[Merch requireAdmin] Session fallback failed:', sessionErr.message);
+      }
+    }
+
+    return res.status(401).json({ error: 'Auth required' });
   }
 
   // ─── PUBLIC: Get all active products ───
@@ -7169,6 +7331,13 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   }
 
   function getMerchCommissionSnapshot(coupon, items = [], attribution = {}) {
+    if (
+      coupon?.couponType === 'friends_family' ||
+      coupon?.coupon_type === 'friends_family' ||
+      attribution?.attributionType === 'friends_family'
+    ) {
+      return { total: 0, byProduct: new Map() };
+    }
     if (coupon && !coupon.scopeRules && (coupon.scope_rules_json || coupon.scopeRulesJson)) {
       coupon.scopeRules = parseCouponScopeRules(coupon.scope_rules_json || coupon.scopeRulesJson);
     }
@@ -7255,7 +7424,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     };
   }
 
-  // ─── Influencer Tracking Link Routes ───
+  // ─── Influencer & Friends/Family Tracking Link Routes ───
   app.get('/c/:slug', (req, res) => {
     const rawSlug = String(req.params.slug || '').trim();
     if (!rawSlug) {
@@ -7274,47 +7443,118 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       LIMIT 1
     `).get(rawSlug);
 
-    if (!campaign || Number(campaign.isActive) !== 1 || Number(campaign.influencerActive) !== 1 || Number(campaign.couponActive) !== 1) {
+    if (campaign) {
+      if (Number(campaign.isActive) !== 1 || Number(campaign.influencerActive) !== 1 || Number(campaign.couponActive) !== 1) {
+        return res.redirect('/merch/wellness-products/');
+      }
+
+      const expiry = campaign.couponExpiresAt || campaign.couponValidTill;
+      if (expiry && new Date(expiry).getTime() < Date.now()) {
+        return res.redirect('/merch/wellness-products/');
+      }
+
+      try {
+        const ip = String(req.headers['x-forwarded-for']?.split(',')[0] || req.socket?.remoteAddress || '').slice(0, 80);
+        const userAgent = String(req.headers['user-agent'] || '').slice(0, 500);
+        const referer = String(req.headers['referer'] || req.headers['referrer'] || '').slice(0, 500);
+        db.prepare(`
+          INSERT INTO merch_campaign_clicks (campaign_id, influencer_id, ip_address, user_agent, referer, created_at)
+          VALUES (?, ?, ?, ?, ?, datetime('now'))
+        `).run(campaign.id, campaign.influencerId, ip, userAgent, referer);
+      } catch (clickErr) {
+        console.warn('[Campaign Click Error]:', clickErr?.message || clickErr);
+      }
+
+      const parsedVariantIds = parseCampaignVariantIds(campaign);
+      const attribution = {
+        campaignId: campaign.id,
+        slug: campaign.slug,
+        influencerId: campaign.influencerId,
+        influencerName: campaign.influencerName || '',
+        couponCode: campaign.couponCode,
+        targetProductId: campaign.targetProductId || 11,
+        targetVariantId: campaign.targetVariantId || parsedVariantIds[0] || 569,
+        targetVariantIds: parsedVariantIds,
+        timestamp: Date.now(),
+      };
+      res.cookie('h2_campaign_attribution', JSON.stringify(attribution), {
+        maxAge: 30 * 24 * 60 * 60 * 1000,
+        sameSite: 'lax',
+        path: '/',
+        httpOnly: false,
+      });
+
+      return res.redirect(`/merch/wellness-products/?campaign=${encodeURIComponent(campaign.slug)}#checkout`);
+    }
+
+    // Step 2: Check if slug matches a Friends & Family coupon
+    const ffCoupon = db.prepare(`
+      SELECT id, code, tracking_slug, is_active, active, valid_from, valid_till, expires_at,
+             max_redemptions, coupon_type, discount_type, discount_value, description
+      FROM coupons
+      WHERE coupon_type = 'friends_family'
+        AND (LOWER(tracking_slug) = LOWER(?) OR (tracking_slug IS NULL AND LOWER(code) = LOWER(?)))
+      LIMIT 1
+    `).get(rawSlug, rawSlug);
+
+    if (!ffCoupon || (Number(ffCoupon.is_active ?? ffCoupon.active ?? 0) !== 1)) {
       return res.redirect('/merch/wellness-products/');
     }
 
-    const expiry = campaign.couponExpiresAt || campaign.couponValidTill;
-    if (expiry && new Date(expiry).getTime() < Date.now()) {
+    const ffExpiry = ffCoupon.valid_till || ffCoupon.expires_at;
+    if (ffExpiry && new Date(ffExpiry).getTime() < Date.now()) {
+      return res.redirect('/merch/wellness-products/');
+    }
+    if (ffCoupon.valid_from && new Date(ffCoupon.valid_from).getTime() > Date.now()) {
       return res.redirect('/merch/wellness-products/');
     }
 
+    // Check max_redemptions
+    if (Number.isFinite(ffCoupon.max_redemptions) && ffCoupon.max_redemptions > 0) {
+      let totalRedemptions = 0;
+      try {
+        const stats = db.prepare('SELECT COUNT(*) AS total FROM coupon_redemptions WHERE coupon_id = ?').get(ffCoupon.id);
+        totalRedemptions = Number(stats?.total || 0);
+      } catch {}
+      if (totalRedemptions >= ffCoupon.max_redemptions) {
+        return res.redirect('/merch/wellness-products/');
+      }
+    }
+
+    // Record Click in merch_coupon_clicks
+    const effectiveSlug = ffCoupon.tracking_slug || ffCoupon.code;
     try {
-      const ip = String(req.headers['x-forwarded-for']?.split(',')[0] || req.socket?.remoteAddress || '').slice(0, 80);
+      const rawIp = String(req.headers['x-forwarded-for']?.split(',')[0] || req.socket?.remoteAddress || '').trim();
+      const ipHash = rawIp ? crypto.createHash('sha256').update(rawIp + 'h2_clicks_salt_2026').digest('hex') : null;
       const userAgent = String(req.headers['user-agent'] || '').slice(0, 500);
       const referer = String(req.headers['referer'] || req.headers['referrer'] || '').slice(0, 500);
+
       db.prepare(`
-        INSERT INTO merch_campaign_clicks (campaign_id, influencer_id, ip_address, user_agent, referer, created_at)
-        VALUES (?, ?, ?, ?, ?, datetime('now'))
-      `).run(campaign.id, campaign.influencerId, ip, userAgent, referer);
+        INSERT INTO merch_coupon_clicks (coupon_id, coupon_code, tracking_slug, ip_hash, user_agent, referer, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+      `).run(ffCoupon.id, ffCoupon.code, effectiveSlug, ipHash, userAgent, referer);
     } catch (clickErr) {
-      console.warn('[Campaign Click Error]:', clickErr?.message || clickErr);
+      console.warn('[FF Click Error]:', clickErr?.message || clickErr);
     }
 
-    const parsedVariantIds = parseCampaignVariantIds(campaign);
-    const attribution = {
-      campaignId: campaign.id,
-      slug: campaign.slug,
-      influencerId: campaign.influencerId,
-      influencerName: campaign.influencerName || '',
-      couponCode: campaign.couponCode,
-      targetProductId: campaign.targetProductId || 11,
-      targetVariantId: campaign.targetVariantId || parsedVariantIds[0] || 569,
-      targetVariantIds: parsedVariantIds,
+    // Set Attribution Cookie explicitly as friends_family with NO influencer attribution
+    const ffAttribution = {
+      attributionType: 'friends_family',
+      couponCode: ffCoupon.code,
+      couponId: ffCoupon.id,
+      trackingSlug: effectiveSlug,
+      influencerId: null,
+      influencerName: '',
       timestamp: Date.now(),
     };
-    res.cookie('h2_campaign_attribution', JSON.stringify(attribution), {
+    res.cookie('h2_campaign_attribution', JSON.stringify(ffAttribution), {
       maxAge: 30 * 24 * 60 * 60 * 1000,
       sameSite: 'lax',
       path: '/',
       httpOnly: false,
     });
 
-    return res.redirect(`/merch/wellness-products/?campaign=${encodeURIComponent(campaign.slug)}#checkout`);
+    return res.redirect(`/merch/wellness-products/?coupon=${encodeURIComponent(ffCoupon.code)}&ff_slug=${encodeURIComponent(effectiveSlug)}#checkout`);
   });
 
   app.get('/api/merch/campaigns/resolve', (req, res) => {
@@ -7332,22 +7572,49 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       LIMIT 1
     `).get(rawSlug);
 
-    if (!campaign) {
-      return res.status(404).json({ error: 'Campaign not found or inactive' });
+    if (campaign) {
+      const parsedVariantIds = parseCampaignVariantIds(campaign);
+      const allProductVariants = db.prepare('SELECT id, sku, color, size, price FROM merch_variants WHERE product_id = ? AND is_active = 1').all(campaign.targetProductId || 11);
+      const varMap = new Map(allProductVariants.map((v) => [v.id, v]));
+      const targetVariants = parsedVariantIds.map((id) => varMap.get(id)).filter(Boolean);
+      const prodRow = db.prepare('SELECT name FROM merch_products WHERE id = ?').get(campaign.targetProductId || 11);
+
+      campaign.targetVariantIds = parsedVariantIds;
+      campaign.targetVariants = targetVariants;
+      campaign.allProductVariantsCount = allProductVariants.length;
+      campaign.targetProductName = prodRow?.name || 'H2 Water Bottle';
+      campaign.variantScopeMessage = formatVariantScopeMessage(targetVariants, allProductVariants.length, prodRow?.name || 'bottle');
+
+      return res.json({ campaign });
     }
-    const parsedVariantIds = parseCampaignVariantIds(campaign);
-    const allProductVariants = db.prepare('SELECT id, sku, color, size, price FROM merch_variants WHERE product_id = ? AND is_active = 1').all(campaign.targetProductId || 11);
-    const varMap = new Map(allProductVariants.map((v) => [v.id, v]));
-    const targetVariants = parsedVariantIds.map((id) => varMap.get(id)).filter(Boolean);
-    const prodRow = db.prepare('SELECT name FROM merch_products WHERE id = ?').get(campaign.targetProductId || 11);
 
-    campaign.targetVariantIds = parsedVariantIds;
-    campaign.targetVariants = targetVariants;
-    campaign.allProductVariantsCount = allProductVariants.length;
-    campaign.targetProductName = prodRow?.name || 'H2 Water Bottle';
-    campaign.variantScopeMessage = formatVariantScopeMessage(targetVariants, allProductVariants.length, prodRow?.name || 'bottle');
+    // Step 2: Check if slug matches a Friends & Family coupon
+    const ffCoupon = db.prepare(`
+      SELECT id, code, tracking_slug, description, discount_type, discount_value, is_active, active
+      FROM coupons
+      WHERE coupon_type = 'friends_family'
+        AND (LOWER(tracking_slug) = LOWER(?) OR (tracking_slug IS NULL AND LOWER(code) = LOWER(?)))
+        AND (is_active = 1 OR active = 1)
+      LIMIT 1
+    `).get(rawSlug, rawSlug);
 
-    res.json({ campaign });
+    if (ffCoupon) {
+      return res.json({
+        campaign: {
+          id: null,
+          slug: ffCoupon.tracking_slug || ffCoupon.code,
+          name: ffCoupon.description || 'Friends & Family Offer',
+          couponCode: ffCoupon.code,
+          attributionType: 'friends_family',
+          influencerId: null,
+          influencerName: '',
+          discountType: ffCoupon.discount_type,
+          discountValue: ffCoupon.discount_value,
+        }
+      });
+    }
+
+    return res.status(404).json({ error: 'Campaign not found or inactive' });
   });
 
   app.get('/api/merch/products', (req, res) => {
@@ -7593,6 +7860,14 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         campaignAttribution = typeof rawCookie === 'object' ? rawCookie : JSON.parse(rawCookie);
       }
     } catch {}
+
+    const isFF = couponResult?.coupon?.couponType === 'friends_family' ||
+                 couponResult?.coupon?.coupon_type === 'friends_family' ||
+                 campaignAttribution?.attributionType === 'friends_family';
+    if (isFF) {
+      return { campaignId: null, influencerId: null };
+    }
+
     if (!campaignAttribution && req.body?.campaignSlug) {
       const campaignRow = db.prepare('SELECT id, influencer_id, coupon_code, is_active FROM merch_campaigns WHERE LOWER(slug) = LOWER(?)').get(String(req.body.campaignSlug).trim());
       if (campaignRow && Number(campaignRow.is_active) === 1) {
@@ -7793,21 +8068,27 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       couponResult = { coupon: null, couponCode: '', discountAmountPaise: 0, finalAmountPaise: subtotal };
     }
 
-    const { campaignId, influencerId } = resolveOrderCampaignAttribution(req, couponResult);
+    const isFF = couponResult?.coupon?.couponType === 'friends_family' ||
+                 couponResult?.coupon?.coupon_type === 'friends_family' ||
+                 campaignAttributionCookie?.attributionType === 'friends_family';
+    if (isFF) {
+      isInfluencerCampaignActive = false;
+    }
+    const { campaignId, influencerId } = isFF ? { campaignId: null, influencerId: null } : resolveOrderCampaignAttribution(req, couponResult);
     // Orders from the /ryan landing page always get Ryan's pricing and commission, with or without a coupon.
-    const isRyanLanding = String(req.body?.landingPage || '').trim().toLowerCase() === 'ryan';
+    const isRyanLanding = !isFF && String(req.body?.landingPage || '').trim().toLowerCase() === 'ryan';
     const hasScopeRules = Boolean(couponResult?.coupon?.scopeRules?.length > 0);
-    const isRyan = !hasScopeRules && (isRyanLanding || isRyanAttribution({
+    const isRyan = !isFF && !hasScopeRules && (isRyanLanding || isRyanAttribution({
       coupon: couponResult?.coupon,
       influencerId,
       campaignId,
       campaignSlug: campaignSlug || req.body?.campaignSlug,
     }));
-    const finalInfluencerId = hasScopeRules
+    const finalInfluencerId = isFF ? null : (hasScopeRules
       ? (Number(couponResult?.coupon?.influencerId || couponResult?.coupon?.influencer_id || influencerId || 0) || null)
       : (isRyan
         ? (Number(couponResult?.coupon?.influencerId || influencerId || 0) || getActiveRyanInfluencerId() || null)
-        : influencerId);
+        : influencerId));
 
     const hasActiveCoupon = Boolean(couponResult?.coupon && (Number(couponResult.discountAmountPaise || 0) > 0 || isRyan || hasScopeRules));
     const isCouponInfluencer = Boolean(
@@ -8427,6 +8708,14 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       if (campRow?.coupon_code) effectiveCouponCode = normalizeMerchCouponCode(campRow.coupon_code);
     }
 
+    let isInfluencerCampaignActive = Boolean(campaignSlug || campaignAttributionCookie?.influencerId || String(req.body?.landingPage || '').trim().toLowerCase() === 'ryan');
+    if (!isInfluencerCampaignActive && effectiveCouponCode) {
+      const cRow = db.prepare('SELECT influencer_id FROM coupons WHERE LOWER(code) = LOWER(?) LIMIT 1').get(effectiveCouponCode);
+      if (cRow && Number(cRow.influencer_id) > 0) {
+        isInfluencerCampaignActive = true;
+      }
+    }
+
     // Coupon takes priority over bundle and other discounts
     let couponResult = effectiveCouponCode
       ? validateMerchCouponForUser({
@@ -8447,21 +8736,27 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       couponResult = { coupon: null, couponCode: '', discountAmountPaise: 0, finalAmountPaise: subtotal };
     }
 
-    const { campaignId, influencerId } = resolveOrderCampaignAttribution(req, couponResult);
+    const isFF = couponResult?.coupon?.couponType === 'friends_family' ||
+                 couponResult?.coupon?.coupon_type === 'friends_family' ||
+                 campaignAttributionCookie?.attributionType === 'friends_family';
+    if (isFF) {
+      isInfluencerCampaignActive = false;
+    }
+    const { campaignId, influencerId } = isFF ? { campaignId: null, influencerId: null } : resolveOrderCampaignAttribution(req, couponResult);
     // Orders from the /ryan landing page always get Ryan's pricing and commission, with or without a coupon.
-    const isRyanLanding = String(req.body?.landingPage || '').trim().toLowerCase() === 'ryan';
+    const isRyanLanding = !isFF && String(req.body?.landingPage || '').trim().toLowerCase() === 'ryan';
     const hasScopeRules = Boolean(couponResult?.coupon?.scopeRules?.length > 0);
-    const isRyan = !hasScopeRules && (isRyanLanding || isRyanAttribution({
+    const isRyan = !isFF && !hasScopeRules && (isRyanLanding || isRyanAttribution({
       coupon: couponResult?.coupon,
       influencerId,
       campaignId,
       campaignSlug: campaignSlug || req.body?.campaignSlug,
     }));
-    const finalInfluencerId = hasScopeRules
+    const finalInfluencerId = isFF ? null : (hasScopeRules
       ? (Number(couponResult?.coupon?.influencerId || couponResult?.coupon?.influencer_id || influencerId || 0) || null)
       : (isRyan
         ? (Number(couponResult?.coupon?.influencerId || influencerId || 0) || getActiveRyanInfluencerId() || null)
-        : influencerId);
+        : influencerId));
 
     const hasActiveCoupon = Boolean(couponResult?.coupon && (Number(couponResult.discountAmountPaise || 0) > 0 || isRyan || hasScopeRules));
     const isCouponInfluencer = Boolean(
@@ -10740,7 +11035,6 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         reviewedBy: s.reviewed_by || null,
         reviewedAt: s.reviewed_at || null,
         customerCommunicationStatus: s.customer_communication_status || 'pending',
-        customerCommunicatedAt: s.customer_communicated_at || null,
         customerCommunicationSentTo: s.customer_communication_sent_to || null,
         customerCommunicationError: s.customer_communication_error || null,
         customerCommunicationAttempts: Number(s.customer_communication_attempts || 0),
@@ -12978,8 +13272,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     }
     const placeholders = componentVariantIds.map(() => '?').join(', ');
     const components = db.prepare(`
-      SELECT v.id AS variantId, v.product_id AS productId, v.sku, v.is_active AS isActive,
-             p.name, p.image_url AS imageUrl, p.is_combo AS isCombo, p.is_active AS productActive
+      SELECT v.id AS variantId, v.product_id AS productId, v.sku, v.color, v.size, v.is_active AS isActive,
+             p.name, COALESCE(v.image_url, p.image_url) AS imageUrl, p.is_combo AS isCombo, p.is_active AS productActive
       FROM merch_variants v JOIN merch_products p ON p.id = v.product_id
       WHERE v.id IN (${placeholders})
     `).all(...componentVariantIds);
@@ -13046,6 +13340,14 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     } catch (error) {
       return res.status(400).json({ message: error.message || 'Unable to remove products from combos.' });
     }
+  });
+
+  app.get('/api/merch/admin/combos/:id', requireAdmin, (req, res) => {
+    const comboId = Number(req.params.id);
+    const catalog = loadMerchProductCatalog({ includeInactive: true });
+    const combo = catalog.find((item) => Number(item.id) === comboId && item.isCombo);
+    if (!combo) return res.status(404).json({ message: 'Combo not found.' });
+    return res.json({ combo });
   });
 
   app.patch('/api/merch/admin/combos/:id', requireAdmin, (req, res) => {
@@ -13120,9 +13422,9 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const requestedImages = [...new Set((Array.isArray(body.images) ? body.images : (Array.isArray(body.imageUrls) ? body.imageUrls : [body.image]))
       .map(normalizeMerchImageInput).filter(Boolean))];
     const rawImage = String(body.image || '').trim() || (
-      category === 'bottles' ? '/cdn/shop/files/WhatsApp_Image_2026-02-06_at_16.09.32_27f7d.jpg?v=1770378113' :
-      category === 'sprays' ? '/cdn/shop/files/WhatsApp_Image_2026-02-06_at_16.09.33874b.jpg?v=1770378138' :
-      category === 'hoodies' ? '/cdn/shop/files/WhatsAppImage2026-02-06at16.09.32_12254.jpg?v=1770377146' :
+      category === 'bottles' ? '/cdn/shop/files/products/h2-hydrogen-water-bottle-silver.jpg' :
+      category === 'sprays' ? '/cdn/shop/files/hero/h2-mist-transparent-source.png' :
+      category === 'hoodies' ? '/cdn/shop/files/hero/h2-hoodie-transparent-source.png' :
       ''
     );
     const imageUrl = rawImage && !/^(https?:|data:|blob:|\/)/i.test(rawImage)

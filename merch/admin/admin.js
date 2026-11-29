@@ -175,8 +175,9 @@
   }
 
   function getCouponTypeValue(coupon) {
+    const explicitType = String(coupon?.couponType || coupon?.coupon_type || coupon?.couponCategory || coupon?.ownerType || '').trim().toLowerCase();
+    if (explicitType === 'friends_family') return 'friends_family';
     if (Number(coupon?.influencerId || 0) > 0 || coupon?.influencerName || coupon?.influencer) return 'influencer';
-    const explicitType = String(coupon?.couponType || coupon?.coupon_type || coupon?.ownerType || '').trim().toLowerCase();
     if (explicitType === 'public' || explicitType === 'general') return 'general';
     if (explicitType === 'private') return 'private';
     if (explicitType === 'influencer') return 'influencer';
@@ -185,6 +186,7 @@
 
   function getCouponTypeLabel(coupon) {
     const typeValue = getCouponTypeValue(coupon);
+    if (typeValue === 'friends_family') return 'Friends & Family Coupon';
     if (typeValue === 'influencer') return 'Influencer Coupon';
     if (typeValue === 'private') return 'Private Coupon';
     return 'General Coupon';
@@ -411,6 +413,7 @@
     { value: 'seasonal', label: 'Seasonal Coupon' },
     { value: 'festival', label: 'Festival Coupon' },
     { value: 'first_purchase', label: 'First Purchase Coupon' },
+    { value: 'friends_family', label: 'Friends & Family Coupon' },
     { value: 'influencer', label: 'Influencer Coupon' },
     { value: 'private', label: 'Private Coupon' },
   ];
@@ -420,6 +423,14 @@
       codePrefix: 'MERCH',
       campaignName: 'Public Merch Coupon',
       description: 'Public merch offer for all eligible customers.',
+      discount: 100,
+      usageCount: 100,
+      expiryDays: 30,
+    },
+    friends_family: {
+      codePrefix: 'FAMILY',
+      campaignName: 'Friends & Family Offer',
+      description: 'Exclusive Friends & Family discount link.',
       discount: 100,
       usageCount: 100,
       expiryDays: 30,
@@ -475,8 +486,10 @@
   function getCouponCategoryValue(coupon) {
     const explicitCategory = String(coupon?.couponCategory || coupon?.category || '').trim().toLowerCase();
     if (COUPON_CATEGORY_DEFAULTS[explicitCategory]) return explicitCategory;
+    const explicitType = String(coupon?.couponType || coupon?.coupon_type || '').trim().toLowerCase();
+    if (explicitType === 'friends_family') return 'friends_family';
     if (Number(coupon?.influencerId || 0) > 0 || coupon?.influencerName || coupon?.influencer) return 'influencer';
-    if (String(coupon?.couponType || coupon?.coupon_type || '').trim().toLowerCase() === 'private') return 'private';
+    if (explicitType === 'private') return 'private';
     const campaignName = String(coupon?.festivalName || '').trim().toLowerCase();
     if (campaignName.includes('first')) return 'first_purchase';
     if (campaignName.includes('festival')) return 'festival';
@@ -1931,20 +1944,57 @@
     toast('Export ready', `${rows.length} coupon${rows.length === 1 ? '' : 's'} downloaded.`, 'success');
   }
 
+  let authRefreshPromise = null;
+
   async function apiRequest(path, options = {}) {
-    let token = '';
-    try {
-      token = localStorage.getItem('booking_portal_auth_token') || '';
-    } catch {}
-    const headers = { ...(options.headers || {}) };
-    if (token && !headers.Authorization && !headers.authorization) {
-      headers.Authorization = `Bearer ${token}`;
+    const makeRequest = (overrideToken = null) => {
+      let token = overrideToken;
+      if (!token) {
+        try {
+          token = localStorage.getItem('booking_portal_auth_token') || '';
+        } catch {}
+      }
+      const headers = { ...(options.headers || {}) };
+      if (token && !headers.Authorization && !headers.authorization) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      return fetch(buildApiUrl(path), {
+        credentials: 'include',
+        ...options,
+        headers,
+      });
+    };
+
+    let response = await makeRequest();
+
+    // Auto-refresh expired admin session if 401 is received (20-min JWT expiry)
+    if (response.status === 401 && !String(path).startsWith('/api/auth/')) {
+      if (!authRefreshPromise) {
+        authRefreshPromise = fetch(buildApiUrl('/api/auth/refresh'), {
+          method: 'POST',
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        }).then(async (refreshResponse) => {
+          if (!refreshResponse.ok) throw new Error('Authentication refresh failed');
+          const refreshData = await refreshResponse.json();
+          if (refreshData?.token) {
+            try {
+              localStorage.setItem('booking_portal_auth_token', refreshData.token);
+            } catch {}
+          }
+          return refreshData;
+        }).finally(() => {
+          authRefreshPromise = null;
+        });
+      }
+
+      try {
+        const refreshData = await authRefreshPromise;
+        response = await makeRequest(refreshData?.token);
+      } catch (refreshErr) {
+        // Refresh failed (user truly logged out / refresh session expired)
+      }
     }
-    const response = await fetch(buildApiUrl(path), {
-      credentials: 'include',
-      ...options,
-      headers,
-    });
 
     let data = null;
     let rawResponse = '';
@@ -2011,13 +2061,45 @@
 
   // The merch API is the single source of truth for products and variants.
   // Keep the initial state empty so Offers never renders stale fallback catalog data.
+  function getVariantSpecificImage(variant, product = null) {
+    const rawImage = String(variant?.imageUrl || variant?.image || product?.imageUrl || product?.image || '').trim();
+    const sku = String(variant?.sku || product?.sku || '').toUpperCase();
+    const color = String(variant?.color || product?.color || '').toLowerCase();
+    const name = String(variant?.name || variant?.productName || product?.name || product?.productName || '').toLowerCase();
+    const category = String(variant?.category || product?.category || '').toLowerCase();
+
+    // Combos should use their own configured combo image
+    if (variant?.isCombo || product?.isCombo || sku.startsWith('COMBO-') || category === 'combos' || name.includes('combo')) {
+      return rawImage || '/cdn/shop/files/hero/h2-bottle-mist-combo-transparent.png';
+    }
+
+    // Color-specific variant mappings have highest authority so each color variant renders its actual photo
+    if (sku.endsWith('-GLD') || color === 'gold') return '/cdn/shop/files/products/bottle-gold.png';
+    if (sku.endsWith('-BLU') || color === 'blue') return '/cdn/shop/files/products/bottle-blue.png';
+    if (sku.endsWith('-BLK') || color === 'black') {
+      if (sku.startsWith('HM-SPR-') || sku.includes('SPR') || category.includes('spray') || name.includes('mist')) {
+        return '/cdn/shop/files/products/mist-black.png';
+      }
+      return '/cdn/shop/files/products/bottle-black.png';
+    }
+    if (sku.endsWith('-SLV') || color === 'silver') return '/cdn/shop/files/products/h2-hydrogen-water-bottle-silver.jpg';
+    if (sku.endsWith('-WHT') || color === 'white') return '/cdn/shop/files/hero/h2-mist-transparent-source.png';
+    if (sku.startsWith('HM-HOD-') || color === 'sand') return '/cdn/shop/files/hero/h2-hoodie-transparent-source.png';
+
+    if (rawImage && !rawImage.includes('WhatsApp_Image_2026-02-06_at_16.09.32_27f7d.jpg') && !rawImage.includes('service-hydrogen-session')) {
+      return rawImage;
+    }
+
+    return getProductFallbackImage(variant || product);
+  }
+
   function expandProductVariants(products) {
     return products.flatMap((product) => {
       const variants = Array.isArray(product.variants) && product.variants.length
         ? product.variants
         : [{ id: product.id, size: '', color: '', price: product.price, stock: product.stock, sku: product.primarySku || product.sku }];
       return variants.map((variant) => {
-        const variantImage = variant.imageUrl || variant.image || product.imageUrl || product.image || '';
+        const variantImage = getVariantSpecificImage(variant, product);
         return {
           ...product,
           ...variant,
@@ -2213,9 +2295,18 @@
   function getProductFallbackImage(product) {
     const category = String(product?.category || '').toLowerCase();
     const name = String(product?.name || '').toLowerCase();
-    if (category.includes('spray') || category === 'sprays' || name.includes('mist') || name.includes('spray')) return '/cdn/shop/files/WhatsApp_Image_2026-02-06_at_16.09.33874b.jpg?v=1770378138';
-    if (category.includes('bottle') || category === 'bottles' || name.includes('bottle')) return '/cdn/shop/files/WhatsApp_Image_2026-02-06_at_16.09.32_27f7d.jpg?v=1770378113';
-    if (category.includes('hoodie') || name.includes('hoodie')) return '/cdn/shop/files/WhatsAppImage2026-02-06at16.09.32_12254.jpg';
+    const color = String(product?.color || '').toLowerCase();
+    const sku = String(product?.sku || '').toUpperCase();
+    if (sku.endsWith('-GLD') || color === 'gold') return '/cdn/shop/files/products/bottle-gold.png';
+    if (sku.endsWith('-BLU') || color === 'blue') return '/cdn/shop/files/products/bottle-blue.png';
+    if (sku.endsWith('-BLK') || color === 'black') {
+      if (sku.includes('SPR') || category.includes('spray') || name.includes('mist')) return '/cdn/shop/files/products/mist-black.png';
+      return '/cdn/shop/files/products/bottle-black.png';
+    }
+    if (category.includes('spray') || category === 'sprays' || name.includes('mist') || name.includes('spray') || sku.includes('SPR')) return '/cdn/shop/files/hero/h2-mist-transparent-source.png';
+    if (category.includes('bottle') || category === 'bottles' || name.includes('bottle') || sku.includes('BTL')) return '/cdn/shop/files/products/h2-hydrogen-water-bottle-silver.jpg';
+    if (category.includes('hoodie') || name.includes('hoodie') || sku.includes('HOD')) return '/cdn/shop/files/hero/h2-hoodie-transparent-source.png';
+    if (category.includes('combo') || name.includes('combo')) return '/cdn/shop/files/hero/h2-bottle-mist-combo-transparent.png';
     return '/cdn/shop/files/H2_Logo9664.png?v=1767874858&width=120';
   }
 
@@ -4370,6 +4461,7 @@
                 <option value="all" ${state.couponsType === 'all' ? 'selected' : ''}>All types</option>
                 <option value="general" ${state.couponsType === 'general' ? 'selected' : ''}>General</option>
                 <option value="private" ${state.couponsType === 'private' ? 'selected' : ''}>Private</option>
+                <option value="friends_family" ${state.couponsType === 'friends_family' ? 'selected' : ''}>Friends & Family</option>
                 <option value="influencer" ${state.couponsType === 'influencer' ? 'selected' : ''}>Influencer</option>
               </select>
             </div>
@@ -4408,14 +4500,19 @@
                         const ownerLabel =
                           typeValue === 'private'
                             ? coupon.recipientEmail || 'Private'
-                            : getCouponInfluencerLabel(coupon) || (typeValue === 'influencer' ? 'Influencer' : 'General');
+                            : typeValue === 'friends_family'
+                              ? (coupon.trackingSlug ? `/c/${coupon.trackingSlug}` : `/c/${coupon.code}`)
+                              : getCouponInfluencerLabel(coupon) || (typeValue === 'influencer' ? 'Influencer' : 'General');
                         const expiryValue = coupon.validTill || coupon.expiresAt || coupon.expiry || '';
                         const statusValue = Number(coupon.active ?? coupon.isActive ?? 0) === 1 ? 'active' : 'inactive';
                         const usageCount = getCouponRedemptionCount(coupon);
+                        const badgeClass = typeValue === 'friends_family'
+                          ? 'admin-badge--family'
+                          : (typeValue === 'influencer' ? 'admin-badge--influencer' : typeValue === 'private' ? 'admin-badge--private' : 'admin-badge--general');
                         return `
                           <tr data-action="select-coupon" data-id="${coupon.id}" style="cursor:pointer;">
                             <td><strong>${escapeHtml(coupon.code || '-')}</strong></td>
-                            <td><span class="admin-badge ${typeValue === 'influencer' ? 'admin-badge--influencer' : typeValue === 'private' ? 'admin-badge--private' : 'admin-badge--general'}">${escapeHtml(typeLabel)}</span></td>
+                            <td><span class="admin-badge ${badgeClass}">${escapeHtml(typeLabel)}</span></td>
                             <td>${escapeHtml(couponDiscountLabel(coupon))}</td>
                             <td>${escapeHtml(String(usageCount))}</td>
                             <td>${escapeHtml(expiryValue ? dateLabel(expiryValue) : 'No expiry')}</td>
@@ -4473,10 +4570,37 @@
                         Created: ${escapeHtml(selectedCoupon.createdAt ? dateLabel(selectedCoupon.createdAt) : '—')}
                       </p>
                     </div>
+                    ${getCouponTypeValue(selectedCoupon) === 'friends_family' ? `
+                      <div class="admin-list__item" style="background:var(--admin-surface-subtle, #fcfaf8);border:1px solid var(--admin-border, #e5e0da);padding:12px;border-radius:8px;">
+                        <p class="admin-list__item-title" style="margin-bottom:6px;">Shareable Tracking Link</p>
+                        <p class="admin-list__item-sub" style="margin-bottom:8px;">
+                          <span style="font-family:monospace;font-size:12px;word-break:break-all;color:var(--admin-primary,#c8652d);">${escapeHtml(`${window.location.origin}/c/${selectedCoupon.trackingSlug || selectedCoupon.code}`)}</span>
+                        </p>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                          <button class="admin-btn admin-btn--soft admin-btn--sm" type="button" data-action="copy-coupon-link" data-url="${escapeHtml(`${window.location.origin}/c/${selectedCoupon.trackingSlug || selectedCoupon.code}`)}">Copy Link</button>
+                          <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="share-coupon-whatsapp" data-url="${escapeHtml(`${window.location.origin}/c/${selectedCoupon.trackingSlug || selectedCoupon.code}`)}" data-code="${escapeHtml(selectedCoupon.code)}">WhatsApp</button>
+                          <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="share-coupon-email" data-url="${escapeHtml(`${window.location.origin}/c/${selectedCoupon.trackingSlug || selectedCoupon.code}`)}" data-code="${escapeHtml(selectedCoupon.code)}">Email</button>
+                        </div>
+                      </div>
+                      <div class="admin-list__item">
+                        <p class="admin-list__item-title">Link & Conversion Performance</p>
+                        <p class="admin-list__item-sub">
+                          Total link clicks: <strong>${escapeHtml(String(selectedCoupon.totalClicks || 0))}</strong><br>
+                          Unique clicks: <strong>${escapeHtml(String(selectedCoupon.uniqueClicks || 0))}</strong><br>
+                          Orders placed: <strong>${escapeHtml(String(selectedCoupon.ordersPlaced || 0))}</strong><br>
+                          Paid / completed orders: <strong>${escapeHtml(String(selectedCoupon.paidOrders || 0))}</strong><br>
+                          Cancelled orders: <strong>${escapeHtml(String(selectedCoupon.cancelledOrders || 0))}</strong><br>
+                          Refunded orders: <strong>${escapeHtml(String(selectedCoupon.refundedOrders || 0))}</strong><br>
+                          Conversion rate: <strong>${escapeHtml(selectedCoupon.conversionRate || '0.0%')}</strong><br>
+                          Realized revenue: <strong>${escapeHtml(money(selectedCoupon.realizedRevenue || 0))}</strong><br>
+                          Total discount granted: <strong>${escapeHtml(money(selectedCoupon.totalDiscountAmount || 0))}</strong>
+                        </p>
+                      </div>
+                    ` : ''}
                     <div class="admin-list__item">
                       <p class="admin-list__item-title">Owner</p>
                       <p class="admin-list__item-sub">
-                        ${escapeHtml(getCouponTypeValue(selectedCoupon) === 'private' ? (selectedCoupon.recipientEmail ? `${selectedCoupon.recipientEmail}${selectedCoupon.recipientName ? ` (${selectedCoupon.recipientName})` : ''}` : 'Private') : (getCouponInfluencerLabel(selectedCoupon) || (getCouponTypeValue(selectedCoupon) === 'influencer' ? 'Influencer' : 'General')))}
+                        ${escapeHtml(getCouponTypeValue(selectedCoupon) === 'private' ? (selectedCoupon.recipientEmail ? `${selectedCoupon.recipientEmail}${selectedCoupon.recipientName ? ` (${selectedCoupon.recipientName})` : ''}` : 'Private') : (getCouponTypeValue(selectedCoupon) === 'friends_family' ? 'Friends & Family Network' : (getCouponInfluencerLabel(selectedCoupon) || (getCouponTypeValue(selectedCoupon) === 'influencer' ? 'Influencer' : 'General'))))}
                       </p>
                     </div>
                   </div>
@@ -6601,17 +6725,25 @@
 
   function renderComboFormModal(components = [], entity = null) {
     const selectedItems = entity?.comboItems?.length
-      ? entity.comboItems
+      ? entity.comboItems.map((item) => {
+          const source = state.products.find((product) => Number(product.variantId) === Number(item.variantId || item.id)) || item;
+          const merged = { ...source, ...item };
+          return {
+            ...merged,
+            imageUrl: getVariantSpecificImage(merged, source),
+          };
+        })
       : components.map((item) => {
           const source = state.products.find((product) => Number(product.variantId) === Number(item.variantId || item.id)) || item;
+          const merged = { ...source, ...item };
           return {
             variantId: Number(item.variantId || item.id),
             productId: Number(item.productId || item.parentProductId || source.productId || source.parentProductId),
             productName: source.name || item.name,
-            imageUrl: source.image || item.imageUrl || getProductFallbackImage(source),
-            sku: source.sku || item.sku,
-            size: source.size || item.size,
-            color: source.color || item.color,
+            imageUrl: getVariantSpecificImage(merged, source),
+            sku: merged.sku || item.sku,
+            size: merged.size || item.size,
+            color: merged.color || item.color,
             stock: item.stock ?? (entity ? 10 : 10),
           };
         });
@@ -6639,7 +6771,7 @@
           variantId: vId,
           productId: Number(variant.productId || variant.parentProductId || variant.id),
           productName: variant.name || variant.productName,
-          imageUrl: variant.image || variant.imageUrl || getProductFallbackImage(variant),
+          imageUrl: getVariantSpecificImage(variant, variant),
           sku: variant.sku,
           size: variant.size,
           color: variant.color,
@@ -6708,7 +6840,7 @@
                   return `
                     <label class="admin-combo-item ${item.isIncluded ? 'is-selected' : ''}" style="cursor:pointer;display:flex;align-items:center;gap:12px;padding:10px;border:1px solid ${item.isIncluded ? 'var(--admin-primary, #c8652d)' : 'var(--admin-border)'};border-radius:10px;margin-bottom:6px;background:${item.isIncluded ? 'rgba(200, 101, 45, 0.04)' : '#fff'};">
                       <input type="checkbox" name="componentVariantId" value="${escapeHtml(item.variantId)}" ${item.isIncluded ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--admin-primary,#c8652d);cursor:pointer;" />
-                      <img src="${escapeHtml(image)}" alt="" onerror="this.onerror=null;this.src='${escapeHtml(fallback)}';" style="width:42px;height:42px;object-fit:cover;border-radius:7px;background:#f5f1ed;" />
+                      <img src="${escapeHtml(image)}" alt="${escapeHtml(item.productName || item.name || '')}" onerror="this.onerror=null;this.src='${escapeHtml(fallback)}';" style="width:42px;height:42px;object-fit:contain;padding:2px;border-radius:7px;background:#f5f1ed;" />
                       <span style="flex:1;">
                         <strong>${escapeHtml(item.productName || item.name)}</strong>
                         <small style="display:block;color:var(--admin-muted);">${escapeHtml([item.size, item.color].filter(Boolean).join(' / ') || item.sku || 'Default variant')} · SKU: ${escapeHtml(item.sku || '-')}</small>
@@ -6855,6 +6987,30 @@
             </select>
           </label>
           <label class="admin-field" data-coupon-owner-field><span>Owner Email</span><input class="admin-input" name="recipientEmail" type="email" value="${escapeHtml(entity?.recipientEmail || '')}" placeholder="customer@example.com" /></label>
+          <label class="admin-field" data-coupon-slug-field hidden>
+            <span>Tracking Slug (optional)</span>
+            <input class="admin-input" name="trackingSlug" value="${escapeHtml(entity?.trackingSlug || '')}" placeholder="e.g. family500 (auto-generated if empty)" />
+            <small class="admin-field__hint">Shareable link will be: /c/&lt;slug&gt;</small>
+          </label>
+          ${(() => {
+            const isFF = getCouponCategoryValue(entity) === 'friends_family';
+            if (!isFF || !entity) return '';
+            const shareSlug = entity.trackingSlug || entity.code;
+            const fullShareUrl = `${window.location.origin}/c/${encodeURIComponent(shareSlug)}`;
+            return `
+              <div class="admin-field admin-field--wide" style="background:var(--admin-surface-subtle, #fcfaf8);border:1px solid var(--admin-border, #e5e0da);padding:12px;border-radius:8px;">
+                <span style="font-weight:600;display:block;margin-bottom:6px;">Shareable Tracking Link</span>
+                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;">
+                  <input class="admin-input" type="text" readonly value="${escapeHtml(fullShareUrl)}" style="background:#fff;font-family:monospace;" />
+                  <button class="admin-btn admin-btn--soft" type="button" data-action="copy-coupon-link" data-url="${escapeHtml(fullShareUrl)}">Copy Link</button>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button class="admin-btn admin-btn--ghost" type="button" data-action="share-coupon-whatsapp" data-url="${escapeHtml(fullShareUrl)}" data-code="${escapeHtml(entity.code)}">Share via WhatsApp</button>
+                  <button class="admin-btn admin-btn--ghost" type="button" data-action="share-coupon-email" data-url="${escapeHtml(fullShareUrl)}" data-code="${escapeHtml(entity.code)}">Share via Email</button>
+                </div>
+              </div>
+            `;
+          })()}
           ${(() => {
             const categoryOptions = getCouponCategoryOptions(entity);
             return `
@@ -7182,6 +7338,8 @@
     const generateButton = form.querySelector('[data-coupon-generate-code]');
     const influencerField = form.querySelector('[data-coupon-influencer-field]');
     const ownerField = form.querySelector('[data-coupon-owner-field]');
+    const slugField = form.querySelector('[data-coupon-slug-field]');
+    const slugInput = form.querySelector('[name="trackingSlug"]');
     const usageTypeField = form.querySelector('[data-coupon-usage-type-field]');
     const usageTypeSelect = form.querySelector('[name="usageType"]');
     const usageLimitField = form.querySelector('[data-coupon-usage-limit-field]');
@@ -7337,6 +7495,7 @@
       const defaults = getCouponCategoryDefaults(category);
       const isInfluencer = category === 'influencer';
       const isPrivate = category === 'private';
+      const isFriendsFamily = category === 'friends_family';
       const isCommissionBlackout = category !== 'influencer';
 
       if (commissionInput) {
@@ -7355,6 +7514,7 @@
 
       if (influencerField) influencerField.hidden = !isInfluencer;
       if (ownerField) ownerField.hidden = !isPrivate;
+      if (slugField) slugField.hidden = !isFriendsFamily;
       if (usageTypeField) usageTypeField.hidden = !isInfluencer;
       if (generateButton) {
         generateButton.hidden = isInfluencer;
@@ -7362,6 +7522,7 @@
       }
       if (!isInfluencer && influencerSelect) influencerSelect.value = '';
       if (!isPrivate && ownerEmailInput) ownerEmailInput.value = '';
+      if (!isFriendsFamily && slugInput && overwriteDefaults) slugInput.value = '';
 
       const defaultValues = {
         festivalName: defaults.campaignName,
@@ -7607,7 +7768,10 @@
     const couponCategory = String(fd.get('couponCategory') || 'public').trim().toLowerCase();
     const influencerId = Number(fd.get('influencerId') || 0);
     const recipientEmail = String(fd.get('recipientEmail') || '').trim().toLowerCase();
-    const couponType = couponCategory === 'private' ? 'private' : 'public';
+    const trackingSlug = String(fd.get('trackingSlug') || '').trim();
+    const couponType = couponCategory === 'private'
+      ? 'private'
+      : (couponCategory === 'friends_family' ? 'friends_family' : (couponCategory === 'influencer' ? 'influencer' : 'public'));
     const usageType = couponCategory === 'influencer'
       ? String(fd.get('usageType') || 'limited').trim().toLowerCase()
       : '';
@@ -7695,6 +7859,7 @@
       recipientEmail: couponCategory === 'private' ? recipientEmail : '',
       influencerId: couponCategory === 'influencer' ? influencerId : 0,
       festivalName: String(fd.get('festivalName') || '').trim(),
+      trackingSlug: trackingSlug || existing?.trackingSlug || null,
       couponCategory,
     };
   }
@@ -9933,9 +10098,20 @@
       case 'open-combo-modal':
         renderComboFormModal();
         return;
-      case 'edit-combo':
+      case 'edit-combo': {
+        const comboId = Number(product?.productId || product?.parentProductId || product?.id || target?.dataset?.productId || id);
+        try {
+          const freshData = await apiRequest(`/api/merch/admin/combos/${encodeURIComponent(comboId)}`);
+          const comboRecord = freshData?.combo || freshData || product;
+          renderComboFormModal([], comboRecord);
+        } catch (err) {
+          console.warn('Falling back to local combo record:', err.message);
+          renderComboFormModal([], product);
+        }
+        return;
+      }
       case 'edit-product':
-        product?.isCombo ? renderComboFormModal([], product) : renderEntityFormModal('product', product);
+        renderEntityFormModal('product', product);
         return;
       case 'bulk-edit':
         renderBulkProductEditModal();
@@ -10620,6 +10796,29 @@
           copyTextToClipboard(coupon.code || '');
         }
         return;
+      case 'copy-coupon-link': {
+        const linkUrl = target?.dataset?.url || (coupon ? `${window.location.origin}/c/${coupon.trackingSlug || coupon.code}` : '');
+        if (linkUrl) {
+          copyTextToClipboard(linkUrl);
+          toast('Link copied', 'Friends & Family tracking link copied to clipboard.', 'success');
+        }
+        return;
+      }
+      case 'share-coupon-whatsapp': {
+        const linkUrl = target?.dataset?.url || (coupon ? `${window.location.origin}/c/${coupon.trackingSlug || coupon.code}` : '');
+        const code = target?.dataset?.code || coupon?.code || '';
+        const msg = `Here is an exclusive Friends & Family discount for H2 House of Health! Use code ${code} or click here: ${linkUrl}`;
+        window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`, '_blank');
+        return;
+      }
+      case 'share-coupon-email': {
+        const linkUrl = target?.dataset?.url || (coupon ? `${window.location.origin}/c/${coupon.trackingSlug || coupon.code}` : '');
+        const code = target?.dataset?.code || coupon?.code || '';
+        const subject = 'Exclusive Friends & Family Discount – H2 House of Health';
+        const body = `Hi,\n\nHere is an exclusive Friends & Family discount link for H2 House of Health wellness products:\n${linkUrl}\n\nUse coupon code ${code} at checkout to get your discount.\n\nEnjoy!`;
+        window.location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+        return;
+      }
       case 'delete-coupon':
         if (coupon) {
           openConfirmModal({
@@ -11230,6 +11429,7 @@
         perUserLimit: entity.couponType === 'private' && Number.isFinite(entity.usageCount) && entity.usageCount > 0 ? entity.usageCount : 1,
         active: entity.status === 'active' ? 1 : 0,
         portal: 'merch',
+        trackingSlug: entity.trackingSlug || null,
         scopeRules: entity.scopeRules !== undefined ? entity.scopeRules : null,
       };
       const method = existingId ? 'PUT' : 'POST';
