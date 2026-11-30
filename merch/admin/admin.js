@@ -3642,8 +3642,6 @@
       const isTest = orderNum.includes('TEST') || orderNum.includes('SMOKE') ||
         (custName.includes('test') && !custName.includes('walk-in')) ||
         (custEmail.includes('test') && !custEmail.startsWith('walkin-')) ||
-        custName.includes('sowmya') || custName.includes('daddanala') ||
-        custEmail.includes('sowmya') ||
         (custEmail.endsWith('@example.com') && !custEmail.startsWith('walkin-')) ||
         (custEmail.endsWith('@h2houseofhealth.local') && !custEmail.startsWith('walkin-') && !custEmail.startsWith('customer-')) ||
         (totalAmt > 0 && totalAmt <= 100);
@@ -4276,8 +4274,8 @@
     const filtered = state.customers.filter((customer) => {
       const custName = String(customer.name || customer.fullName || '').toLowerCase();
       const custEmail = String(customer.email || '').toLowerCase();
-      if (custName === 'portal admin' || custName.includes('test') || custName.includes('sowmya') || custName.includes('daddanala')) return false;
-      if (custEmail.includes('test') || custEmail.includes('sowmya') || custEmail.endsWith('@example.com') || custEmail.endsWith('@h2houseofhealth.local')) return false;
+      if (custName === 'portal admin' || custName.includes('test')) return false;
+      if (custEmail.includes('test') || custEmail.endsWith('@example.com') || custEmail.endsWith('@h2houseofhealth.local')) return false;
       if (Number(customer.merchandiseOrders || 0) <= 0 || Number(customer.lifetimeMerchSpend || 0) <= 0) return false;
 
       const matchesQuery = !query || [

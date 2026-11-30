@@ -4272,8 +4272,6 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     if (orderNumber.includes('TEST') || orderNumber.includes('SMOKE')) return true;
     if (customerName.includes('test') || guestName.includes('test')) return true;
     if (customerEmail.includes('test') || guestEmail.includes('test')) return true;
-    if (customerName.includes('sowmya') || guestName.includes('sowmya') || customerName.includes('daddanala') || guestName.includes('daddanala')) return true;
-    if (customerEmail.includes('sowmya') || guestEmail.includes('sowmya')) return true;
     if (customerEmail.endsWith('@example.com') || guestEmail.endsWith('@example.com')) return true;
     if (customerEmail.endsWith('@h2houseofhealth.local') || guestEmail.endsWith('@h2houseofhealth.local')) return true;
     if (totalAmount > 0 && totalAmount <= 100) return true;
@@ -4284,8 +4282,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     if (!customer) return false;
     const name = String(customer.name || customer.fullName || '').trim().toLowerCase();
     const email = String(customer.email || '').trim().toLowerCase();
-    if (name === 'portal admin' || name.includes('test') || name.includes('sowmya') || name.includes('daddanala')) return true;
-    if (email.includes('test') || email.includes('sowmya') || email.endsWith('@example.com') || email.endsWith('@h2houseofhealth.local')) return true;
+    if (name === 'portal admin' || name.includes('test')) return true;
+    if (email.includes('test') || email.endsWith('@example.com') || email.endsWith('@h2houseofhealth.local')) return true;
     return false;
   }
 
