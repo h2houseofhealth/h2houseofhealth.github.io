@@ -1657,6 +1657,11 @@ a {
   color: #2b60af;
 }
 
+.admin-badge--family {
+  background: rgba(34, 139, 94, 0.12);
+  color: #1b7a50;
+}
+
 .admin-actions {
   display: flex;
   flex-wrap: wrap;

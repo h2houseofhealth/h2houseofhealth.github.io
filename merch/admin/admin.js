@@ -175,8 +175,9 @@
   }
 
   function getCouponTypeValue(coupon) {
+    const explicitType = String(coupon?.couponType || coupon?.coupon_type || coupon?.couponCategory || coupon?.ownerType || '').trim().toLowerCase();
+    if (explicitType === 'friends_family') return 'friends_family';
     if (Number(coupon?.influencerId || 0) > 0 || coupon?.influencerName || coupon?.influencer) return 'influencer';
-    const explicitType = String(coupon?.couponType || coupon?.coupon_type || coupon?.ownerType || '').trim().toLowerCase();
     if (explicitType === 'public' || explicitType === 'general') return 'general';
     if (explicitType === 'private') return 'private';
     if (explicitType === 'influencer') return 'influencer';
@@ -185,6 +186,7 @@
 
   function getCouponTypeLabel(coupon) {
     const typeValue = getCouponTypeValue(coupon);
+    if (typeValue === 'friends_family') return 'Friends & Family Coupon';
     if (typeValue === 'influencer') return 'Influencer Coupon';
     if (typeValue === 'private') return 'Private Coupon';
     return 'General Coupon';
@@ -411,6 +413,7 @@
     { value: 'seasonal', label: 'Seasonal Coupon' },
     { value: 'festival', label: 'Festival Coupon' },
     { value: 'first_purchase', label: 'First Purchase Coupon' },
+    { value: 'friends_family', label: 'Friends & Family Coupon' },
     { value: 'influencer', label: 'Influencer Coupon' },
     { value: 'private', label: 'Private Coupon' },
   ];
@@ -420,6 +423,14 @@
       codePrefix: 'MERCH',
       campaignName: 'Public Merch Coupon',
       description: 'Public merch offer for all eligible customers.',
+      discount: 100,
+      usageCount: 100,
+      expiryDays: 30,
+    },
+    friends_family: {
+      codePrefix: 'FAMILY',
+      campaignName: 'Friends & Family Offer',
+      description: 'Exclusive Friends & Family discount link.',
       discount: 100,
       usageCount: 100,
       expiryDays: 30,
@@ -475,8 +486,10 @@
   function getCouponCategoryValue(coupon) {
     const explicitCategory = String(coupon?.couponCategory || coupon?.category || '').trim().toLowerCase();
     if (COUPON_CATEGORY_DEFAULTS[explicitCategory]) return explicitCategory;
+    const explicitType = String(coupon?.couponType || coupon?.coupon_type || '').trim().toLowerCase();
+    if (explicitType === 'friends_family') return 'friends_family';
     if (Number(coupon?.influencerId || 0) > 0 || coupon?.influencerName || coupon?.influencer) return 'influencer';
-    if (String(coupon?.couponType || coupon?.coupon_type || '').trim().toLowerCase() === 'private') return 'private';
+    if (explicitType === 'private') return 'private';
     const campaignName = String(coupon?.festivalName || '').trim().toLowerCase();
     if (campaignName.includes('first')) return 'first_purchase';
     if (campaignName.includes('festival')) return 'festival';
@@ -1337,15 +1350,13 @@
 
   function renderInfluencerActionLinks(influencer) {
     const id = influencer?.id || '';
-    const canEmail = Boolean(String(influencer?.email || '').trim());
-    const emailTitle = canEmail ? '' : ' title="Add an email address before sending a report."';
-    const emailDisabled = canEmail ? '' : ' disabled';
 
     return `
       <button class="admin-action-link" type="button" data-action="edit-influencer" data-id="${id}">Edit Influencer</button>
       <button class="admin-action-link" type="button" data-action="view-influencer-report" data-id="${id}">View Report</button>
       <button class="admin-action-link" type="button" data-action="download-influencer-report" data-id="${id}">Download Report</button>
-      <button class="admin-action-link" type="button" data-action="email-influencer-report" data-id="${id}"${emailTitle}${emailDisabled}>Send to Email</button>
+      <button class="admin-action-link" type="button" data-action="email-influencer-report" data-id="${id}">Send to Email</button>
+      <button class="admin-action-link" type="button" data-action="whatsapp-influencer-report" data-id="${id}">Send via WhatsApp</button>
     `;
   }
 
@@ -1407,7 +1418,16 @@
         title: `${report?.influencer?.name || influencer.name || 'Influencer'} Report`,
         subtitle: 'Individual influencer report',
         body: buildInfluencerReportModalBody(report),
-        footer: '<button class="admin-btn admin-btn--ghost" type="button" data-action="close-modal">Close</button>',
+        footer: `
+          <div style="display:flex;justify-content:space-between;align-items:center;width:100%;flex-wrap:wrap;gap:8px;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report" data-id="${influencer.id}">📥 Download Report</button>
+              <button class="admin-btn admin-btn--soft admin-btn--sm" type="button" data-action="email-influencer-report" data-id="${influencer.id}">✉️ Send to Email</button>
+              <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="whatsapp-influencer-report" data-id="${influencer.id}" style="background:#25D366;border-color:#25D366;color:#fff;">💬 Send via WhatsApp</button>
+            </div>
+            <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="close-modal">Close</button>
+          </div>
+        `,
         size: 'lg',
       });
     } catch (error) {
@@ -1820,37 +1840,120 @@
   }
 
   async function downloadInfluencerReport(influencer, month = '') {
+    return await downloadInfluencerReportCsv(influencer, month);
+  }
+
+  async function downloadInfluencerReportCsv(influencer, month = '') {
     if (!influencer) return;
     try {
-      const result = await fetchInfluencerReport(influencer.id, month);
-      const report = result?.report || result;
+      const query = month ? `?month=${encodeURIComponent(month)}&format=csv` : '?format=csv';
+      let token = '';
+      try {
+        token = localStorage.getItem('booking_portal_auth_token') || '';
+      } catch {}
+      const response = await fetch(`/api/merch/admin/influencers/${encodeURIComponent(influencer.id)}/report/download${query}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!response.ok) {
+        throw new Error(`Failed to download report (${response.status})`);
+      }
+      const csvText = await response.text();
       downloadMerchReportFile(
-        buildInfluencerReportFilename(influencer, 'html'),
-        buildInfluencerReportHtml(report),
-        'text/html;charset=utf-8'
+        buildInfluencerReportFilename(influencer, 'csv'),
+        csvText,
+        'text/csv;charset=utf-8'
       );
-      toast('Download ready', `${influencer.name}'s detailed report has been downloaded.`, 'success');
+      toast('Download ready', `${influencer.name}'s report has been downloaded.`, 'success');
     } catch (error) {
       toast('Download failed', error.message || 'Unable to download the influencer report.', 'warning');
     }
   }
 
-  async function emailInfluencerReport(influencer, month = '') {
+  async function emailInfluencerReport(influencer, month = '', targetBtn = null) {
     if (!influencer) return;
-    if (!String(influencer.email || '').trim()) {
-      toast('Email unavailable', `${influencer.name} does not have an email address on file.`, 'warning');
-      return;
+    let email = String(influencer.email || '').trim();
+    if (!email) {
+      email = window.prompt(`Enter recipient email address for ${influencer.name || 'influencer'}:`, '');
+      if (!email || !email.trim()) {
+        toast('Email required', 'Please enter a valid email address to send the report.', 'warning');
+        return;
+      }
+      email = email.trim();
+    }
+
+    const origText = targetBtn ? targetBtn.textContent : '';
+    if (targetBtn) {
+      targetBtn.disabled = true;
+      targetBtn.textContent = 'Sending...';
     }
 
     try {
-      await apiRequest(`/api/merch/admin/influencers/${encodeURIComponent(influencer.id)}/report/email`, {
+      const res = await apiRequest(`/api/merch/admin/influencers/${encodeURIComponent(influencer.id)}/report/email`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ month: month || null }),
+        body: JSON.stringify({
+          email,
+          month: month || null,
+          startDate: state.reportFrom || null,
+          endDate: state.reportTo || null,
+        }),
       });
-      toast('Report emailed', `A detailed report was sent to ${influencer.email}.`, 'success');
+      toast('Report emailed', res?.message || `A detailed report was sent to ${email}.`, 'success');
     } catch (error) {
       toast('Email failed', error.message || 'Unable to send the influencer report email.', 'danger');
+    } finally {
+      if (targetBtn) {
+        targetBtn.disabled = false;
+        targetBtn.textContent = origText;
+      }
+    }
+  }
+
+  async function whatsappInfluencerReport(influencer, month = '') {
+    if (!influencer) return;
+    let phone = String(influencer.phone || '').trim();
+    if (!phone) {
+      phone = window.prompt(`Enter WhatsApp mobile number for ${influencer.name || 'influencer'} (e.g. 9876543210):`, '');
+      if (!phone || !phone.trim()) {
+        toast('Phone required', 'Please enter a valid phone number to share via WhatsApp.', 'warning');
+        return;
+      }
+      phone = phone.trim();
+    }
+
+    // Pre-open a blank tab in the synchronous click context to defeat browser popup blockers
+    const popup = window.open('about:blank', '_blank');
+
+    try {
+      const result = await apiRequest(`/api/merch/admin/influencers/${encodeURIComponent(influencer.id)}/report/whatsapp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone,
+          month: month || null,
+          startDate: state.reportFrom || null,
+          endDate: state.reportTo || null,
+        }),
+      });
+
+      if (result?.shareUrl) {
+        if (popup && !popup.closed) {
+          popup.location.href = result.shareUrl;
+        } else {
+          window.location.href = result.shareUrl;
+        }
+        toast(
+          'WhatsApp Opened',
+          `Report summary prepared for ${influencer.name} (${result.recipientPhone || phone}). Opening WhatsApp chat...`,
+          'success'
+        );
+      } else {
+        if (popup && !popup.closed) popup.close();
+        toast('WhatsApp ready', result.message || 'WhatsApp message generated.', 'success');
+      }
+    } catch (error) {
+      if (popup && !popup.closed) popup.close();
+      toast('WhatsApp failed', error.message || 'Unable to prepare WhatsApp message.', 'danger');
     }
   }
 
@@ -1931,20 +2034,57 @@
     toast('Export ready', `${rows.length} coupon${rows.length === 1 ? '' : 's'} downloaded.`, 'success');
   }
 
+  let authRefreshPromise = null;
+
   async function apiRequest(path, options = {}) {
-    let token = '';
-    try {
-      token = localStorage.getItem('booking_portal_auth_token') || '';
-    } catch {}
-    const headers = { ...(options.headers || {}) };
-    if (token && !headers.Authorization && !headers.authorization) {
-      headers.Authorization = `Bearer ${token}`;
+    const makeRequest = (overrideToken = null) => {
+      let token = overrideToken;
+      if (!token) {
+        try {
+          token = localStorage.getItem('booking_portal_auth_token') || '';
+        } catch {}
+      }
+      const headers = { ...(options.headers || {}) };
+      if (token && !headers.Authorization && !headers.authorization) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      return fetch(buildApiUrl(path), {
+        credentials: 'include',
+        ...options,
+        headers,
+      });
+    };
+
+    let response = await makeRequest();
+
+    // Auto-refresh expired admin session if 401 is received (20-min JWT expiry)
+    if (response.status === 401 && !String(path).startsWith('/api/auth/')) {
+      if (!authRefreshPromise) {
+        authRefreshPromise = fetch(buildApiUrl('/api/auth/refresh'), {
+          method: 'POST',
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        }).then(async (refreshResponse) => {
+          if (!refreshResponse.ok) throw new Error('Authentication refresh failed');
+          const refreshData = await refreshResponse.json();
+          if (refreshData?.token) {
+            try {
+              localStorage.setItem('booking_portal_auth_token', refreshData.token);
+            } catch {}
+          }
+          return refreshData;
+        }).finally(() => {
+          authRefreshPromise = null;
+        });
+      }
+
+      try {
+        const refreshData = await authRefreshPromise;
+        response = await makeRequest(refreshData?.token);
+      } catch (refreshErr) {
+        // Refresh failed (user truly logged out / refresh session expired)
+      }
     }
-    const response = await fetch(buildApiUrl(path), {
-      credentials: 'include',
-      ...options,
-      headers,
-    });
 
     let data = null;
     let rawResponse = '';
@@ -2011,13 +2151,45 @@
 
   // The merch API is the single source of truth for products and variants.
   // Keep the initial state empty so Offers never renders stale fallback catalog data.
+  function getVariantSpecificImage(variant, product = null) {
+    const rawImage = String(variant?.imageUrl || variant?.image || product?.imageUrl || product?.image || '').trim();
+    const sku = String(variant?.sku || product?.sku || '').toUpperCase();
+    const color = String(variant?.color || product?.color || '').toLowerCase();
+    const name = String(variant?.name || variant?.productName || product?.name || product?.productName || '').toLowerCase();
+    const category = String(variant?.category || product?.category || '').toLowerCase();
+
+    // Combos should use their own configured combo image
+    if (variant?.isCombo || product?.isCombo || sku.startsWith('COMBO-') || category === 'combos' || name.includes('combo')) {
+      return rawImage || '/cdn/shop/files/hero/h2-bottle-mist-combo-transparent.png';
+    }
+
+    // Color-specific variant mappings have highest authority so each color variant renders its actual photo
+    if (sku.endsWith('-GLD') || color === 'gold') return '/cdn/shop/files/products/bottle-gold.png';
+    if (sku.endsWith('-BLU') || color === 'blue') return '/cdn/shop/files/products/bottle-blue.png';
+    if (sku.endsWith('-BLK') || color === 'black') {
+      if (sku.startsWith('HM-SPR-') || sku.includes('SPR') || category.includes('spray') || name.includes('mist')) {
+        return '/cdn/shop/files/products/mist-black.png';
+      }
+      return '/cdn/shop/files/products/bottle-black.png';
+    }
+    if (sku.endsWith('-SLV') || color === 'silver') return '/cdn/shop/files/products/h2-hydrogen-water-bottle-silver.jpg';
+    if (sku.endsWith('-WHT') || color === 'white') return '/cdn/shop/files/hero/h2-mist-transparent-source.png';
+    if (sku.startsWith('HM-HOD-') || color === 'sand') return '/cdn/shop/files/hero/h2-hoodie-transparent-source.png';
+
+    if (rawImage && !rawImage.includes('WhatsApp_Image_2026-02-06_at_16.09.32_27f7d.jpg') && !rawImage.includes('service-hydrogen-session')) {
+      return rawImage;
+    }
+
+    return getProductFallbackImage(variant || product);
+  }
+
   function expandProductVariants(products) {
     return products.flatMap((product) => {
       const variants = Array.isArray(product.variants) && product.variants.length
         ? product.variants
         : [{ id: product.id, size: '', color: '', price: product.price, stock: product.stock, sku: product.primarySku || product.sku }];
       return variants.map((variant) => {
-        const variantImage = variant.imageUrl || variant.image || product.imageUrl || product.image || '';
+        const variantImage = getVariantSpecificImage(variant, product);
         return {
           ...product,
           ...variant,
@@ -2131,6 +2303,7 @@
     reportFrom: daysAgo(29),
     reportTo: toISODate(today),
     reportFormat: 'csv',
+    reportInfluencerId: '',
     settings: {
       storeName: 'House Merch',
       supportEmail: 'support@h2health.in',
@@ -2213,9 +2386,18 @@
   function getProductFallbackImage(product) {
     const category = String(product?.category || '').toLowerCase();
     const name = String(product?.name || '').toLowerCase();
-    if (category.includes('spray') || category === 'sprays' || name.includes('mist') || name.includes('spray')) return '/cdn/shop/files/WhatsApp_Image_2026-02-06_at_16.09.33874b.jpg?v=1770378138';
-    if (category.includes('bottle') || category === 'bottles' || name.includes('bottle')) return '/cdn/shop/files/WhatsApp_Image_2026-02-06_at_16.09.32_27f7d.jpg?v=1770378113';
-    if (category.includes('hoodie') || name.includes('hoodie')) return '/cdn/shop/files/WhatsAppImage2026-02-06at16.09.32_12254.jpg';
+    const color = String(product?.color || '').toLowerCase();
+    const sku = String(product?.sku || '').toUpperCase();
+    if (sku.endsWith('-GLD') || color === 'gold') return '/cdn/shop/files/products/bottle-gold.png';
+    if (sku.endsWith('-BLU') || color === 'blue') return '/cdn/shop/files/products/bottle-blue.png';
+    if (sku.endsWith('-BLK') || color === 'black') {
+      if (sku.includes('SPR') || category.includes('spray') || name.includes('mist')) return '/cdn/shop/files/products/mist-black.png';
+      return '/cdn/shop/files/products/bottle-black.png';
+    }
+    if (category.includes('spray') || category === 'sprays' || name.includes('mist') || name.includes('spray') || sku.includes('SPR')) return '/cdn/shop/files/hero/h2-mist-transparent-source.png';
+    if (category.includes('bottle') || category === 'bottles' || name.includes('bottle') || sku.includes('BTL')) return '/cdn/shop/files/products/h2-hydrogen-water-bottle-silver.jpg';
+    if (category.includes('hoodie') || name.includes('hoodie') || sku.includes('HOD')) return '/cdn/shop/files/hero/h2-hoodie-transparent-source.png';
+    if (category.includes('combo') || name.includes('combo')) return '/cdn/shop/files/hero/h2-bottle-mist-combo-transparent.png';
     return '/cdn/shop/files/H2_Logo9664.png?v=1767874858&width=120';
   }
 
@@ -3549,10 +3731,10 @@
       const custEmail = String(order.customerEmail || order.customer_email || order.email || '').toLowerCase();
       const totalAmt = Number(order.totalAmount ?? order.total_amount ?? 0);
       const isTest = orderNum.includes('TEST') || orderNum.includes('SMOKE') ||
-        custName.includes('test') || custEmail.includes('test') ||
-        custName.includes('sowmya') || custName.includes('daddanala') ||
-        custEmail.includes('sowmya') ||
-        custEmail.endsWith('@example.com') || custEmail.endsWith('@h2houseofhealth.local') ||
+        (custName.includes('test') && !custName.includes('walk-in')) ||
+        (custEmail.includes('test') && !custEmail.startsWith('walkin-')) ||
+        (custEmail.endsWith('@example.com') && !custEmail.startsWith('walkin-')) ||
+        (custEmail.endsWith('@h2houseofhealth.local') && !custEmail.startsWith('walkin-') && !custEmail.startsWith('customer-')) ||
         (totalAmt > 0 && totalAmt <= 100);
       if (isTest) return false;
 
@@ -3900,6 +4082,9 @@
               <h2 class="admin-section__title">Orders</h2>
               <p class="admin-section__desc">No live order data is connected yet.</p>
             </div>
+            <div>
+              <button class="admin-btn admin-btn--primary" type="button" data-action="open-create-order-modal">➕ Create Order</button>
+            </div>
           </div>
           <div class="admin-section__body">
             ${renderEmptyState('No orders synced', 'Connect the orders API to display order queues, filters, and fulfillment actions.')}
@@ -3927,6 +4112,9 @@
           <div>
             <h2 class="admin-section__title">Orders</h2>
             <p class="admin-section__desc">Track, filter, and advance the fulfillment pipeline with clean placeholder interactions.</p>
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;">
+            <button class="admin-btn admin-btn--primary" type="button" data-action="open-create-order-modal">➕ Create Order</button>
           </div>
         </div>
         <div class="admin-section__body">
@@ -4177,8 +4365,8 @@
     const filtered = state.customers.filter((customer) => {
       const custName = String(customer.name || customer.fullName || '').toLowerCase();
       const custEmail = String(customer.email || '').toLowerCase();
-      if (custName === 'portal admin' || custName.includes('test') || custName.includes('sowmya') || custName.includes('daddanala')) return false;
-      if (custEmail.includes('test') || custEmail.includes('sowmya') || custEmail.endsWith('@example.com') || custEmail.endsWith('@h2houseofhealth.local')) return false;
+      if (custName === 'portal admin' || custName.includes('test')) return false;
+      if (custEmail.includes('test') || custEmail.endsWith('@example.com') || custEmail.endsWith('@h2houseofhealth.local')) return false;
       if (Number(customer.merchandiseOrders || 0) <= 0 || Number(customer.lifetimeMerchSpend || 0) <= 0) return false;
 
       const matchesQuery = !query || [
@@ -4370,6 +4558,7 @@
                 <option value="all" ${state.couponsType === 'all' ? 'selected' : ''}>All types</option>
                 <option value="general" ${state.couponsType === 'general' ? 'selected' : ''}>General</option>
                 <option value="private" ${state.couponsType === 'private' ? 'selected' : ''}>Private</option>
+                <option value="friends_family" ${state.couponsType === 'friends_family' ? 'selected' : ''}>Friends & Family</option>
                 <option value="influencer" ${state.couponsType === 'influencer' ? 'selected' : ''}>Influencer</option>
               </select>
             </div>
@@ -4408,14 +4597,19 @@
                         const ownerLabel =
                           typeValue === 'private'
                             ? coupon.recipientEmail || 'Private'
-                            : getCouponInfluencerLabel(coupon) || (typeValue === 'influencer' ? 'Influencer' : 'General');
+                            : typeValue === 'friends_family'
+                              ? (coupon.trackingSlug ? `/c/${coupon.trackingSlug}` : `/c/${coupon.code}`)
+                              : getCouponInfluencerLabel(coupon) || (typeValue === 'influencer' ? 'Influencer' : 'General');
                         const expiryValue = coupon.validTill || coupon.expiresAt || coupon.expiry || '';
                         const statusValue = Number(coupon.active ?? coupon.isActive ?? 0) === 1 ? 'active' : 'inactive';
                         const usageCount = getCouponRedemptionCount(coupon);
+                        const badgeClass = typeValue === 'friends_family'
+                          ? 'admin-badge--family'
+                          : (typeValue === 'influencer' ? 'admin-badge--influencer' : typeValue === 'private' ? 'admin-badge--private' : 'admin-badge--general');
                         return `
                           <tr data-action="select-coupon" data-id="${coupon.id}" style="cursor:pointer;">
                             <td><strong>${escapeHtml(coupon.code || '-')}</strong></td>
-                            <td><span class="admin-badge ${typeValue === 'influencer' ? 'admin-badge--influencer' : typeValue === 'private' ? 'admin-badge--private' : 'admin-badge--general'}">${escapeHtml(typeLabel)}</span></td>
+                            <td><span class="admin-badge ${badgeClass}">${escapeHtml(typeLabel)}</span></td>
                             <td>${escapeHtml(couponDiscountLabel(coupon))}</td>
                             <td>${escapeHtml(String(usageCount))}</td>
                             <td>${escapeHtml(expiryValue ? dateLabel(expiryValue) : 'No expiry')}</td>
@@ -4473,10 +4667,37 @@
                         Created: ${escapeHtml(selectedCoupon.createdAt ? dateLabel(selectedCoupon.createdAt) : '—')}
                       </p>
                     </div>
+                    ${getCouponTypeValue(selectedCoupon) === 'friends_family' ? `
+                      <div class="admin-list__item" style="background:var(--admin-surface-subtle, #fcfaf8);border:1px solid var(--admin-border, #e5e0da);padding:12px;border-radius:8px;">
+                        <p class="admin-list__item-title" style="margin-bottom:6px;">Shareable Tracking Link</p>
+                        <p class="admin-list__item-sub" style="margin-bottom:8px;">
+                          <span style="font-family:monospace;font-size:12px;word-break:break-all;color:var(--admin-primary,#c8652d);">${escapeHtml(`${window.location.origin}/c/${selectedCoupon.trackingSlug || selectedCoupon.code}`)}</span>
+                        </p>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                          <button class="admin-btn admin-btn--soft admin-btn--sm" type="button" data-action="copy-coupon-link" data-url="${escapeHtml(`${window.location.origin}/c/${selectedCoupon.trackingSlug || selectedCoupon.code}`)}">Copy Link</button>
+                          <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="share-coupon-whatsapp" data-url="${escapeHtml(`${window.location.origin}/c/${selectedCoupon.trackingSlug || selectedCoupon.code}`)}" data-code="${escapeHtml(selectedCoupon.code)}">WhatsApp</button>
+                          <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="share-coupon-email" data-url="${escapeHtml(`${window.location.origin}/c/${selectedCoupon.trackingSlug || selectedCoupon.code}`)}" data-code="${escapeHtml(selectedCoupon.code)}">Email</button>
+                        </div>
+                      </div>
+                      <div class="admin-list__item">
+                        <p class="admin-list__item-title">Link & Conversion Performance</p>
+                        <p class="admin-list__item-sub">
+                          Total link clicks: <strong>${escapeHtml(String(selectedCoupon.totalClicks || 0))}</strong><br>
+                          Unique clicks: <strong>${escapeHtml(String(selectedCoupon.uniqueClicks || 0))}</strong><br>
+                          Orders placed: <strong>${escapeHtml(String(selectedCoupon.ordersPlaced || 0))}</strong><br>
+                          Paid / completed orders: <strong>${escapeHtml(String(selectedCoupon.paidOrders || 0))}</strong><br>
+                          Cancelled orders: <strong>${escapeHtml(String(selectedCoupon.cancelledOrders || 0))}</strong><br>
+                          Refunded orders: <strong>${escapeHtml(String(selectedCoupon.refundedOrders || 0))}</strong><br>
+                          Conversion rate: <strong>${escapeHtml(selectedCoupon.conversionRate || '0.0%')}</strong><br>
+                          Realized revenue: <strong>${escapeHtml(money(selectedCoupon.realizedRevenue || 0))}</strong><br>
+                          Total discount granted: <strong>${escapeHtml(money(selectedCoupon.totalDiscountAmount || 0))}</strong>
+                        </p>
+                      </div>
+                    ` : ''}
                     <div class="admin-list__item">
                       <p class="admin-list__item-title">Owner</p>
                       <p class="admin-list__item-sub">
-                        ${escapeHtml(getCouponTypeValue(selectedCoupon) === 'private' ? (selectedCoupon.recipientEmail ? `${selectedCoupon.recipientEmail}${selectedCoupon.recipientName ? ` (${selectedCoupon.recipientName})` : ''}` : 'Private') : (getCouponInfluencerLabel(selectedCoupon) || (getCouponTypeValue(selectedCoupon) === 'influencer' ? 'Influencer' : 'General')))}
+                        ${escapeHtml(getCouponTypeValue(selectedCoupon) === 'private' ? (selectedCoupon.recipientEmail ? `${selectedCoupon.recipientEmail}${selectedCoupon.recipientName ? ` (${selectedCoupon.recipientName})` : ''}` : 'Private') : (getCouponTypeValue(selectedCoupon) === 'friends_family' ? 'Friends & Family Network' : (getCouponInfluencerLabel(selectedCoupon) || (getCouponTypeValue(selectedCoupon) === 'influencer' ? 'Influencer' : 'General'))))}
                       </p>
                     </div>
                   </div>
@@ -5978,6 +6199,21 @@
       .sort((left, right) => getCouponRedemptionCount(right) - getCouponRedemptionCount(left))
       .slice(0, 5);
 
+    const allInfluencerList = (state.influencers && state.influencers.length)
+      ? state.influencers
+      : influencerReports;
+    const selectedReportInfluencerId = Number(state.reportInfluencerId || 0);
+    const selectedReportInfluencer = allInfluencerList.find((inf) => Number(inf.id) === selectedReportInfluencerId) || null;
+    const selectedInfStats = selectedReportInfluencer
+      ? (influencerReports.find((r) => Number(r.id) === Number(selectedReportInfluencer.id)) || selectedReportInfluencer)
+      : null;
+    const selectedInfOrders = selectedReportInfluencer
+      ? (state.orders || []).filter((o) => Number(o.influencerId) === Number(selectedReportInfluencer.id))
+      : [];
+    const displayedMonthlyReports = selectedReportInfluencerId
+      ? monthlyInfluencerReports.filter((r) => Number(r.influencerId || r.id) === selectedReportInfluencerId)
+      : monthlyInfluencerReports;
+
     els.reportsView.innerHTML = `
       <section class="admin-section">
         <div class="admin-section__head">
@@ -6116,47 +6352,128 @@
           </section>
 
           <section class="admin-card" id="influencer-report" style="margin-top:18px;">
-            <div class="admin-card__head">
-              <h3 class="admin-card__title">Influencer Report</h3>
-              <p class="admin-card__sub">Orders, revenue, coupon usage, and commission from stored influencer attribution</p>
+            <div class="admin-card__head" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+              <div>
+                <h3 class="admin-card__title">${selectedReportInfluencer ? `Individual Influencer Report: ${escapeHtml(selectedReportInfluencer.name)}` : 'Influencer Performance Reports'}</h3>
+                <p class="admin-card__sub">${selectedReportInfluencer ? `${escapeHtml(selectedReportInfluencer.handle || 'Creator')} &bull; ${escapeHtml(selectedReportInfluencer.email || 'No email')} &bull; ${escapeHtml(selectedReportInfluencer.phone || 'No phone')}` : 'View individual creator analytics, send reports via Email/WhatsApp, and download CSV/HTML'}</p>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <label style="font-size:12px;font-weight:600;color:var(--admin-muted, #6b7280);">Select Influencer:</label>
+                <select class="admin-select" data-input="reportInfluencerId" style="min-width:210px;">
+                  <option value="">All Influencers (Overview)</option>
+                  ${allInfluencerList.map((inf) => `<option value="${inf.id}" ${Number(inf.id) === selectedReportInfluencerId ? 'selected' : ''}>${escapeHtml(inf.name)} (${escapeHtml(inf.handle || '')})</option>`).join('')}
+                </select>
+                ${selectedReportInfluencer ? '<button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="reset-report-influencer">All Influencers</button>' : ''}
+              </div>
             </div>
-            <div class="admin-card__body admin-table-wrap">
-              ${influencerReports.length ? `
-                <table class="admin-table">
-                  <thead>
-                    <tr>
-                      <th>Influencer</th>
-                      <th>Coupons</th>
-                      <th>Orders</th>
-                      <th>Revenue</th>
-                      <th>Coupon Usage</th>
-                      <th>Commission</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${influencerReports.map((row) => `
+
+            ${selectedReportInfluencer && selectedInfStats ? `
+              <div class="admin-card__body">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:18px;background:rgba(174,84,49,0.06);padding:12px 16px;border-radius:10px;border:1px solid rgba(174,84,49,0.18);">
+                  <div>
+                    <span style="font-size:13px;font-weight:700;color:var(--admin-primary, #ae5431);">Actions for ${escapeHtml(selectedReportInfluencer.name)}</span>
+                  </div>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="view-influencer-report" data-id="${selectedReportInfluencer.id}">👁️ View Full Report</button>
+                    <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report" data-id="${selectedReportInfluencer.id}">📥 Download Report</button>
+                    <button class="admin-btn admin-btn--soft admin-btn--sm" type="button" data-action="email-influencer-report" data-id="${selectedReportInfluencer.id}">✉️ Send via Email</button>
+                    <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="whatsapp-influencer-report" data-id="${selectedReportInfluencer.id}" style="background:#25D366;border-color:#25D366;color:#fff;">💬 Send via WhatsApp</button>
+                  </div>
+                </div>
+
+                <div class="admin-grid admin-grid--stats" style="margin-bottom:18px;">
+                  <article class="admin-stat"><p class="admin-stat__label">Orders Referred</p><p class="admin-stat__value">${formatCount(selectedInfStats.orders || selectedInfStats.totalOrders || 0)}</p></article>
+                  <article class="admin-stat"><p class="admin-stat__label">Sales Generated</p><p class="admin-stat__value">${money(selectedInfStats.revenue || 0)}</p></article>
+                  <article class="admin-stat"><p class="admin-stat__label">Commission Earned</p><p class="admin-stat__value">${money(selectedInfStats.commission || 0)}</p></article>
+                  <article class="admin-stat"><p class="admin-stat__label">Commission Paid</p><p class="admin-stat__value">${money(selectedInfStats.paidCommission || 0)}</p></article>
+                  <article class="admin-stat"><p class="admin-stat__label">Pending Balance</p><p class="admin-stat__value">${money(selectedInfStats.pendingCommission ?? Math.max(0, Number(selectedInfStats.commission || 0) - Number(selectedInfStats.paidCommission || 0)))}</p></article>
+                </div>
+
+                <div style="margin-bottom:18px;">
+                  <h4 style="font-size:13px;font-weight:700;margin:0 0 8px;text-transform:uppercase;letter-spacing:0.5px;color:#6b7280;">Assigned Coupons</h4>
+                  <div class="admin-chip-row">${renderCouponChips(selectedInfStats.coupons || selectedReportInfluencer.coupons || [])}</div>
+                </div>
+
+                <div class="admin-table-wrap">
+                  <h4 style="font-size:13px;font-weight:700;margin:0 0 10px;text-transform:uppercase;letter-spacing:0.5px;color:#6b7280;">Attributed Orders (${selectedInfOrders.length})</h4>
+                  ${selectedInfOrders.length ? `
+                    <table class="admin-table">
+                      <thead>
+                        <tr>
+                          <th>Order</th>
+                          <th>Date</th>
+                          <th>Customer</th>
+                          <th>Coupon</th>
+                          <th>Status</th>
+                          <th>Total</th>
+                          <th>Commission</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${selectedInfOrders.map((ord) => `
+                          <tr>
+                            <td><strong>${escapeHtml(ord.orderNumber || ord.id)}</strong></td>
+                            <td>${escapeHtml(dateLabel(ord.createdAt || ord.orderDate || ''))}</td>
+                            <td>${escapeHtml(ord.customerName || 'Customer')}</td>
+                            <td>${escapeHtml(ord.couponCode || '—')}</td>
+                            <td><span class="admin-badge admin-badge--neutral">${escapeHtml(getStatusLabel(ord.status))}</span></td>
+                            <td><strong>${money(ord.totalAmount || 0)}</strong></td>
+                            <td>${money(ord.commissionAmountPaise || 0)}</td>
+                          </tr>
+                        `).join('')}
+                      </tbody>
+                    </table>
+                  ` : '<p class="admin-table__muted">No attributed orders recorded in the current filter.</p>'}
+                </div>
+              </div>
+            ` : `
+              <div class="admin-card__body admin-table-wrap">
+                ${influencerReports.length ? `
+                  <table class="admin-table">
+                    <thead>
                       <tr>
-                        <td><strong>${escapeHtml(row.name)}</strong><br><span class="admin-table__muted">${escapeHtml(row.handle || '')}</span></td>
-                        <td><div class="admin-chip-row">${renderCouponChips(row.coupons)}</div></td>
-                        <td>${formatCount(row.orders)}</td>
-                        <td><strong>${money(row.revenue)}</strong></td>
-                        <td>${formatCount(row.couponUsage)}</td>
-                        <td>${money(row.commission)}<br><span class="admin-table__muted">Fixed per order</span></td>
+                        <th>Influencer</th>
+                        <th>Coupons</th>
+                        <th>Orders</th>
+                        <th>Revenue</th>
+                        <th>Coupon Usage</th>
+                        <th>Commission</th>
+                        <th>Actions</th>
                       </tr>
-                    `).join('')}
-                  </tbody>
-                </table>
-              ` : renderEmptyState('No influencer attribution yet', 'Assign coupons to influencers and capture merch orders to populate this report.')}
-            </div>
+                    </thead>
+                    <tbody>
+                      ${influencerReports.map((row) => `
+                        <tr>
+                          <td><strong>${escapeHtml(row.name)}</strong><br><span class="admin-table__muted">${escapeHtml(row.handle || '')}</span></td>
+                          <td><div class="admin-chip-row">${renderCouponChips(row.coupons)}</div></td>
+                          <td>${formatCount(row.orders)}</td>
+                          <td><strong>${money(row.revenue)}</strong></td>
+                          <td>${formatCount(row.couponUsage)}</td>
+                          <td>${money(row.commission)}<br><span class="admin-table__muted">Fixed per order</span></td>
+                          <td style="white-space:nowrap;">
+                            <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                              <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="view-influencer-report" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="View individual report details">👁️ View</button>
+                              <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="Download report">📥 Download</button>
+                              <button class="admin-btn admin-btn--soft admin-btn--sm" type="button" data-action="email-influencer-report" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="Send report via Email">✉️ Email</button>
+                              <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="whatsapp-influencer-report" data-id="${row.id}" style="padding:2px 8px;font-size:11px;background:#25D366;border-color:#25D366;color:#fff;" title="Send report via WhatsApp">💬 WhatsApp</button>
+                            </div>
+                          </td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                ` : renderEmptyState('No influencer attribution yet', 'Assign coupons to influencers and capture merch orders to populate this report.')}
+              </div>
+            `}
           </section>
 
           <section class="admin-card" id="monthly-influencer-report" style="margin-top:18px;">
             <div class="admin-card__head">
               <h3 class="admin-card__title">Monthly Influencer Breakdown</h3>
-              <p class="admin-card__sub">Month-wise sales and commission by influencer</p>
+              <p class="admin-card__sub">${selectedReportInfluencer ? `Month-wise breakdown for ${escapeHtml(selectedReportInfluencer.name)}` : 'Month-wise sales and commission by influencer'}</p>
             </div>
             <div class="admin-card__body admin-table-wrap">
-              ${monthlyInfluencerReports.length ? `
+              ${displayedMonthlyReports.length ? `
                 <table class="admin-table">
                   <thead>
                     <tr>
@@ -6170,7 +6487,7 @@
                     </tr>
                   </thead>
                   <tbody>
-                    ${monthlyInfluencerReports.map((row) => `
+                    ${displayedMonthlyReports.map((row) => `
                       <tr>
                         <td><strong>${escapeHtml(row.monthLabel || row.month)}</strong></td>
                         <td>${escapeHtml(row.name || '')}</td>
@@ -6601,17 +6918,25 @@
 
   function renderComboFormModal(components = [], entity = null) {
     const selectedItems = entity?.comboItems?.length
-      ? entity.comboItems
+      ? entity.comboItems.map((item) => {
+          const source = state.products.find((product) => Number(product.variantId) === Number(item.variantId || item.id)) || item;
+          const merged = { ...source, ...item };
+          return {
+            ...merged,
+            imageUrl: getVariantSpecificImage(merged, source),
+          };
+        })
       : components.map((item) => {
           const source = state.products.find((product) => Number(product.variantId) === Number(item.variantId || item.id)) || item;
+          const merged = { ...source, ...item };
           return {
             variantId: Number(item.variantId || item.id),
             productId: Number(item.productId || item.parentProductId || source.productId || source.parentProductId),
             productName: source.name || item.name,
-            imageUrl: source.image || item.imageUrl || getProductFallbackImage(source),
-            sku: source.sku || item.sku,
-            size: source.size || item.size,
-            color: source.color || item.color,
+            imageUrl: getVariantSpecificImage(merged, source),
+            sku: merged.sku || item.sku,
+            size: merged.size || item.size,
+            color: merged.color || item.color,
             stock: item.stock ?? (entity ? 10 : 10),
           };
         });
@@ -6639,7 +6964,7 @@
           variantId: vId,
           productId: Number(variant.productId || variant.parentProductId || variant.id),
           productName: variant.name || variant.productName,
-          imageUrl: variant.image || variant.imageUrl || getProductFallbackImage(variant),
+          imageUrl: getVariantSpecificImage(variant, variant),
           sku: variant.sku,
           size: variant.size,
           color: variant.color,
@@ -6708,7 +7033,7 @@
                   return `
                     <label class="admin-combo-item ${item.isIncluded ? 'is-selected' : ''}" style="cursor:pointer;display:flex;align-items:center;gap:12px;padding:10px;border:1px solid ${item.isIncluded ? 'var(--admin-primary, #c8652d)' : 'var(--admin-border)'};border-radius:10px;margin-bottom:6px;background:${item.isIncluded ? 'rgba(200, 101, 45, 0.04)' : '#fff'};">
                       <input type="checkbox" name="componentVariantId" value="${escapeHtml(item.variantId)}" ${item.isIncluded ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--admin-primary,#c8652d);cursor:pointer;" />
-                      <img src="${escapeHtml(image)}" alt="" onerror="this.onerror=null;this.src='${escapeHtml(fallback)}';" style="width:42px;height:42px;object-fit:cover;border-radius:7px;background:#f5f1ed;" />
+                      <img src="${escapeHtml(image)}" alt="${escapeHtml(item.productName || item.name || '')}" onerror="this.onerror=null;this.src='${escapeHtml(fallback)}';" style="width:42px;height:42px;object-fit:contain;padding:2px;border-radius:7px;background:#f5f1ed;" />
                       <span style="flex:1;">
                         <strong>${escapeHtml(item.productName || item.name)}</strong>
                         <small style="display:block;color:var(--admin-muted);">${escapeHtml([item.size, item.color].filter(Boolean).join(' / ') || item.sku || 'Default variant')} · SKU: ${escapeHtml(item.sku || '-')}</small>
@@ -6855,6 +7180,30 @@
             </select>
           </label>
           <label class="admin-field" data-coupon-owner-field><span>Owner Email</span><input class="admin-input" name="recipientEmail" type="email" value="${escapeHtml(entity?.recipientEmail || '')}" placeholder="customer@example.com" /></label>
+          <label class="admin-field" data-coupon-slug-field hidden>
+            <span>Tracking Slug (optional)</span>
+            <input class="admin-input" name="trackingSlug" value="${escapeHtml(entity?.trackingSlug || '')}" placeholder="e.g. family500 (auto-generated if empty)" />
+            <small class="admin-field__hint">Shareable link will be: /c/&lt;slug&gt;</small>
+          </label>
+          ${(() => {
+            const isFF = getCouponCategoryValue(entity) === 'friends_family';
+            if (!isFF || !entity) return '';
+            const shareSlug = entity.trackingSlug || entity.code;
+            const fullShareUrl = `${window.location.origin}/c/${encodeURIComponent(shareSlug)}`;
+            return `
+              <div class="admin-field admin-field--wide" style="background:var(--admin-surface-subtle, #fcfaf8);border:1px solid var(--admin-border, #e5e0da);padding:12px;border-radius:8px;">
+                <span style="font-weight:600;display:block;margin-bottom:6px;">Shareable Tracking Link</span>
+                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;">
+                  <input class="admin-input" type="text" readonly value="${escapeHtml(fullShareUrl)}" style="background:#fff;font-family:monospace;" />
+                  <button class="admin-btn admin-btn--soft" type="button" data-action="copy-coupon-link" data-url="${escapeHtml(fullShareUrl)}">Copy Link</button>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button class="admin-btn admin-btn--ghost" type="button" data-action="share-coupon-whatsapp" data-url="${escapeHtml(fullShareUrl)}" data-code="${escapeHtml(entity.code)}">Share via WhatsApp</button>
+                  <button class="admin-btn admin-btn--ghost" type="button" data-action="share-coupon-email" data-url="${escapeHtml(fullShareUrl)}" data-code="${escapeHtml(entity.code)}">Share via Email</button>
+                </div>
+              </div>
+            `;
+          })()}
           ${(() => {
             const categoryOptions = getCouponCategoryOptions(entity);
             return `
@@ -7182,6 +7531,8 @@
     const generateButton = form.querySelector('[data-coupon-generate-code]');
     const influencerField = form.querySelector('[data-coupon-influencer-field]');
     const ownerField = form.querySelector('[data-coupon-owner-field]');
+    const slugField = form.querySelector('[data-coupon-slug-field]');
+    const slugInput = form.querySelector('[name="trackingSlug"]');
     const usageTypeField = form.querySelector('[data-coupon-usage-type-field]');
     const usageTypeSelect = form.querySelector('[name="usageType"]');
     const usageLimitField = form.querySelector('[data-coupon-usage-limit-field]');
@@ -7337,6 +7688,7 @@
       const defaults = getCouponCategoryDefaults(category);
       const isInfluencer = category === 'influencer';
       const isPrivate = category === 'private';
+      const isFriendsFamily = category === 'friends_family';
       const isCommissionBlackout = category !== 'influencer';
 
       if (commissionInput) {
@@ -7355,6 +7707,7 @@
 
       if (influencerField) influencerField.hidden = !isInfluencer;
       if (ownerField) ownerField.hidden = !isPrivate;
+      if (slugField) slugField.hidden = !isFriendsFamily;
       if (usageTypeField) usageTypeField.hidden = !isInfluencer;
       if (generateButton) {
         generateButton.hidden = isInfluencer;
@@ -7362,6 +7715,7 @@
       }
       if (!isInfluencer && influencerSelect) influencerSelect.value = '';
       if (!isPrivate && ownerEmailInput) ownerEmailInput.value = '';
+      if (!isFriendsFamily && slugInput && overwriteDefaults) slugInput.value = '';
 
       const defaultValues = {
         festivalName: defaults.campaignName,
@@ -7607,7 +7961,10 @@
     const couponCategory = String(fd.get('couponCategory') || 'public').trim().toLowerCase();
     const influencerId = Number(fd.get('influencerId') || 0);
     const recipientEmail = String(fd.get('recipientEmail') || '').trim().toLowerCase();
-    const couponType = couponCategory === 'private' ? 'private' : 'public';
+    const trackingSlug = String(fd.get('trackingSlug') || '').trim();
+    const couponType = couponCategory === 'private'
+      ? 'private'
+      : (couponCategory === 'friends_family' ? 'friends_family' : (couponCategory === 'influencer' ? 'influencer' : 'public'));
     const usageType = couponCategory === 'influencer'
       ? String(fd.get('usageType') || 'limited').trim().toLowerCase()
       : '';
@@ -7695,6 +8052,7 @@
       recipientEmail: couponCategory === 'private' ? recipientEmail : '',
       influencerId: couponCategory === 'influencer' ? influencerId : 0,
       festivalName: String(fd.get('festivalName') || '').trim(),
+      trackingSlug: trackingSlug || existing?.trackingSlug || null,
       couponCategory,
     };
   }
@@ -8257,6 +8615,32 @@
     });
   }
 
+  function safeRender(viewKey, renderFn, containerEl) {
+    try {
+      renderFn();
+    } catch (renderError) {
+      console.error(`[Merch Admin Error] Error rendering view "${viewKey}":`, renderError);
+      if (containerEl && (containerEl.dataset.view === state.view || containerEl.classList.contains('is-active'))) {
+        const viewTitle = SECTION_TITLES[viewKey] || viewKey;
+        const errMsg = escapeHtml(renderError?.message || String(renderError));
+        containerEl.innerHTML = `
+          <div style="padding: 48px 24px; text-align: center; max-width: 640px; margin: 40px auto; background: #ffffff; border-radius: 16px; border: 1px solid #fee2e2; box-shadow: 0 10px 30px rgba(0,0,0,0.06);">
+            <div style="font-size: 42px; margin-bottom: 12px; line-height: 1;">⚠️</div>
+            <h3 style="margin: 0 0 10px; color: #991b1b; font-size: 20px; font-weight: 700;">Unable to render ${escapeHtml(viewTitle)}</h3>
+            <p style="margin: 0 0 16px; color: #4b5563; font-size: 14px; line-height: 1.6;">A temporary error occurred while displaying this section:</p>
+            <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 12px; text-align: left; font-family: monospace; font-size: 12px; color: #991b1b; word-break: break-all; margin-bottom: 24px;">
+              ${errMsg}
+            </div>
+            <div style="display: flex; gap: 12px; justify-content: center; flex-wrap: wrap;">
+              <button type="button" onclick="location.reload()" style="background: var(--admin-accent, #c96d4b); color: #ffffff; border: none; padding: 10px 20px; border-radius: 8px; font-weight: 600; font-size: 14px; cursor: pointer;">Reload Page</button>
+              <button type="button" onclick="localStorage.clear(); sessionStorage.clear(); location.reload();" style="background: #f3f4f6; color: #374151; border: 1px solid #d1d5db; padding: 10px 20px; border-radius: 8px; font-weight: 600; font-size: 14px; cursor: pointer;">Clear Cache & Refresh</button>
+            </div>
+          </div>
+        `;
+      }
+    }
+  }
+
   function renderAll() {
     els.pageTitle.textContent = SECTION_TITLES[state.view] || 'Dashboard';
     if (els.profileAvatar) els.profileAvatar.textContent = initials(state.currentUser?.name || 'H2');
@@ -8269,17 +8653,32 @@
       view.classList.toggle('is-active', view.dataset.view === state.view);
     });
 
-    renderDashboard();
-    renderProducts();
-    renderTrash();
-    renderOffers();
-    renderCategories();
-    renderOrders();
-    renderCustomers();
-    renderCoupons();
-    renderInfluencers();
-    renderReports();
-    renderSettings();
+    const viewList = [
+      { id: 'dashboard', fn: renderDashboard, el: els.dashboardView },
+      { id: 'products', fn: renderProducts, el: els.productsView },
+      { id: 'trash', fn: renderTrash, el: els.trashView },
+      { id: 'offers', fn: renderOffers, el: els.offersView },
+      { id: 'categories', fn: renderCategories, el: els.categoriesView },
+      { id: 'orders', fn: renderOrders, el: els.ordersView },
+      { id: 'customers', fn: renderCustomers, el: els.customersView },
+      { id: 'coupons', fn: renderCoupons, el: els.couponsView },
+      { id: 'influencers', fn: renderInfluencers, el: els.influencersView },
+      { id: 'reports', fn: renderReports, el: els.reportsView },
+      { id: 'settings', fn: renderSettings, el: els.settingsView },
+    ];
+
+    // Priority 1: Render active view first so user sees their view immediately
+    const activeView = viewList.find((v) => v.id === state.view);
+    if (activeView) {
+      safeRender(activeView.id, activeView.fn, activeView.el);
+    }
+
+    // Priority 2: Safely render all other views in isolation
+    for (const v of viewList) {
+      if (v.id !== state.view) {
+        safeRender(v.id, v.fn, v.el);
+      }
+    }
   }
 
   async function updateOrderOnServer(order, payload) {
@@ -8410,6 +8809,533 @@
       });
     }
     return prods;
+  }
+
+  function renderCreateOrderModal() {
+    let orderItems = [];
+    let deliveryType = 'pickup';
+    let paymentMethod = 'cash';
+    let paymentStatus = 'paid';
+    let orderStatus = 'delivered';
+    let discountAmountInr = 0;
+    let shippingChargeInr = 0;
+
+    const availableVariants = [];
+    const sourceProducts = Array.isArray(state.products) ? state.products : [];
+    for (const p of sourceProducts) {
+      if (p.status === 'archived' || p.archived) continue;
+      const vId = Number(p.id);
+      if (!vId) continue;
+      const label = [p.size, p.color].filter(Boolean).join(' / ');
+      const title = `${p.name || p.productName || 'Product'}${label ? ` (${label})` : ''} - [${p.sku || ''}] - ₹${Math.round(p.price || 0)} (Stock: ${p.stock ?? 0})`;
+      availableVariants.push({
+        id: vId,
+        productId: Number(p.parentProductId ?? p.productId ?? p.id),
+        name: p.name || p.productName || 'Product',
+        label,
+        sku: p.sku || '',
+        priceInr: Math.round(p.price || 0),
+        stock: Number(p.stock ?? 0),
+        displayTitle: title,
+      });
+    }
+
+    const customerOptions = (Array.isArray(state.customers) ? state.customers : []).map((c) => {
+      const label = `${c.name || 'Customer'} (${c.phone || c.mobile || c.email || 'No contact'})`;
+      return `<option value="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name || '')}" data-phone="${escapeHtml(c.phone || c.mobile || '')}" data-email="${escapeHtml(c.email || '')}">${escapeHtml(label)}</option>`;
+    }).join('');
+
+    const variantOptions = availableVariants.map((v) => {
+      return `<option value="${v.id}" data-price="${v.priceInr}" data-stock="${v.stock}" ${v.stock <= 0 ? 'disabled' : ''}>${escapeHtml(v.displayTitle)}</option>`;
+    }).join('');
+
+    const modalBodyHtml = `
+      <form class="admin-form" id="adminCreateOrderForm" onsubmit="return false;">
+        <div style="background:#fcf9f6;border:1px solid #ebd9cc;border-radius:10px;padding:14px;margin-bottom:12px;">
+          <h4 style="margin:0 0 10px;font-size:14px;color:#b85d3b;font-weight:700;">1. Customer Information</h4>
+          ${customerOptions ? `
+            <div class="admin-field" style="margin-bottom:10px;">
+              <label class="admin-field__label">Quick-Select Existing Customer</label>
+              <select class="admin-select" id="adminOrderCustomerSelect">
+                <option value="">-- Choose existing customer or enter details below --</option>
+                ${customerOptions}
+              </select>
+            </div>
+          ` : ''}
+          <div class="admin-form__grid">
+            <div class="admin-field">
+              <label class="admin-field__label">Customer Name *</label>
+              <input class="admin-input" type="text" id="adminOrderCustomerName" placeholder="e.g. Ramesh Kumar" required />
+            </div>
+            <div class="admin-field">
+              <label class="admin-field__label">Phone Number *</label>
+              <input class="admin-input" type="tel" id="adminOrderCustomerPhone" placeholder="e.g. 9876543210" required />
+            </div>
+          </div>
+          <div class="admin-field" style="margin-top:10px;">
+            <label class="admin-field__label">Email (Optional, for invoice & receipt)</label>
+            <input class="admin-input" type="email" id="adminOrderCustomerEmail" placeholder="e.g. ramesh@example.com" />
+          </div>
+        </div>
+
+        <div style="background:#fcf9f6;border:1px solid #ebd9cc;border-radius:10px;padding:14px;margin-bottom:12px;">
+          <h4 style="margin:0 0 10px;font-size:14px;color:#b85d3b;font-weight:700;">2. Select Products</h4>
+          <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;">
+            <div class="admin-field" style="flex:1 1 320px;">
+              <label class="admin-field__label">Product / Variant *</label>
+              <select class="admin-select" id="adminOrderVariantSelect">
+                <option value="">-- Choose product to add to order --</option>
+                ${variantOptions}
+              </select>
+            </div>
+            <div class="admin-field" style="width:90px;">
+              <label class="admin-field__label">Quantity</label>
+              <input class="admin-input" type="number" id="adminOrderItemQty" min="1" value="1" />
+            </div>
+            <div class="admin-field" style="width:110px;">
+              <label class="admin-field__label">Price (₹)</label>
+              <input class="admin-input" type="number" id="adminOrderItemPrice" min="0" placeholder="₹" />
+            </div>
+            <button class="admin-btn admin-btn--primary" type="button" id="adminOrderAddItemBtn" style="height:42px;margin-bottom:1px;font-weight:700;">+ Add to Order</button>
+          </div>
+
+          <div id="adminOrderItemsTableWrapper" style="margin-top:14px;">
+            <div style="text-align:center;padding:16px 12px;background:#fff;border:1px dashed #d9c4b5;border-radius:6px;color:#8c6d58;font-size:12.5px;">👇 Select a product above to add it to this order.</div>
+          </div>
+        </div>
+
+        <div style="background:#fcf9f6;border:1px solid #ebd9cc;border-radius:10px;padding:14px;margin-bottom:12px;">
+          <h4 style="margin:0 0 10px;font-size:14px;color:#b85d3b;font-weight:700;">3. Fulfillment & Delivery</h4>
+          <div style="display:flex;gap:20px;margin-bottom:12px;flex-wrap:wrap;">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;">
+              <input type="radio" name="adminOrderDeliveryType" value="pickup" checked />
+              <span>In-Store Walk-in / Pickup (Clinic Handover)</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;">
+              <input type="radio" name="adminOrderDeliveryType" value="delivery" />
+              <span>Courier Delivery</span>
+            </label>
+          </div>
+
+          <div id="adminOrderShippingAddressFields" style="display:none;padding-top:10px;border-top:1px dashed #e2cfc2;">
+            <div class="admin-field" style="margin-bottom:10px;">
+              <label class="admin-field__label">Street Address / Door No.</label>
+              <input class="admin-input" type="text" id="adminOrderAddressLine1" placeholder="Flat / House / Street" />
+            </div>
+            <div class="admin-form__grid">
+              <div class="admin-field">
+                <label class="admin-field__label">City</label>
+                <input class="admin-input" type="text" id="adminOrderCity" placeholder="City" value="Hyderabad" />
+              </div>
+              <div class="admin-field">
+                <label class="admin-field__label">State</label>
+                <input class="admin-input" type="text" id="adminOrderState" placeholder="State" value="Telangana" />
+              </div>
+            </div>
+            <div class="admin-field" style="margin-top:10px;">
+              <label class="admin-field__label">Pincode</label>
+              <input class="admin-input" type="text" id="adminOrderPincode" placeholder="e.g. 500033" />
+            </div>
+          </div>
+        </div>
+
+        <div style="background:#fcf9f6;border:1px solid #ebd9cc;border-radius:10px;padding:14px;margin-bottom:12px;">
+          <h4 style="margin:0 0 10px;font-size:14px;color:#b85d3b;font-weight:700;">4. Payment & Order Status</h4>
+          <div class="admin-form__grid">
+            <div class="admin-field">
+              <label class="admin-field__label">Payment Method *</label>
+              <select class="admin-select" id="adminOrderPaymentMethod">
+                <option value="cash" selected>💵 Cash (Paid in Cash)</option>
+                <option value="upi">📱 UPI / QR Code (GPay/PhonePe)</option>
+                <option value="card">💳 Card (POS Swipe)</option>
+                <option value="bank_transfer">🏦 Bank Transfer / NEFT</option>
+                <option value="cod">📦 Cash on Delivery (COD)</option>
+              </select>
+            </div>
+            <div class="admin-field">
+              <label class="admin-field__label">Payment Status</label>
+              <select class="admin-select" id="adminOrderPaymentStatus">
+                <option value="paid" selected>Paid</option>
+                <option value="pending">Pending</option>
+                <option value="cod_pending">COD Pending</option>
+              </select>
+            </div>
+          </div>
+          <div class="admin-form__grid" style="margin-top:10px;">
+            <div class="admin-field">
+              <label class="admin-field__label">Fulfillment Status</label>
+              <select class="admin-select" id="adminOrderFulfillmentStatus">
+                <option value="delivered" selected>Delivered (Handed Over)</option>
+                <option value="processing">Processing (Preparing)</option>
+                <option value="shipped">Shipped (With Courier)</option>
+              </select>
+            </div>
+            <div class="admin-field">
+              <label class="admin-field__label">Discount Amount (₹)</label>
+              <input class="admin-input" type="number" id="adminOrderDiscount" min="0" value="0" />
+            </div>
+          </div>
+          <div class="admin-form__grid" style="margin-top:10px;">
+            <div class="admin-field">
+              <label class="admin-field__label">Shipping Fee (₹)</label>
+              <input class="admin-input" type="number" id="adminOrderShippingFee" min="0" value="0" />
+            </div>
+            <div class="admin-field">
+              <label class="admin-field__label">Admin Notes</label>
+              <input class="admin-input" type="text" id="adminOrderNotes" placeholder="Optional notes for clinic records" />
+            </div>
+          </div>
+        </div>
+
+        <div style="background:#f5eee6;border:1px solid #dfc9ba;border-radius:10px;padding:16px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <span style="color:#63524b;">Subtotal:</span>
+            <strong id="adminOrderSummarySubtotal">₹0</strong>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <span style="color:#63524b;">Discount:</span>
+            <strong id="adminOrderSummaryDiscount" style="color:#b85d3b;">- ₹0</strong>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <span style="color:#63524b;">Shipping:</span>
+            <strong id="adminOrderSummaryShipping">₹0</strong>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <span style="color:#63524b;font-size:12px;">GST (18% included):</span>
+            <span id="adminOrderSummaryGst" style="font-size:12px;color:#8a7469;">₹0</span>
+          </div>
+          <div style="border-top:1px solid #d4bcb0;padding-top:10px;margin-top:8px;display:flex;justify-content:space-between;align-items:center;">
+            <span style="font-size:16px;font-weight:700;color:#2b201a;">Grand Total:</span>
+            <span id="adminOrderSummaryGrandTotal" style="font-size:22px;font-weight:800;color:#b85d3b;">₹0</span>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:20px;margin-top:14px;flex-wrap:wrap;">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
+            <input type="checkbox" id="adminOrderSendEmail" checked />
+            <span>Send confirmation email (if email entered)</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
+            <input type="checkbox" id="adminOrderSendWhatsApp" checked />
+            <span>Send WhatsApp confirmation (if phone entered)</span>
+          </label>
+        </div>
+      </form>
+    `;
+
+    openModal({
+      title: 'Create Merch Order',
+      subtitle: 'Admin Walk-in & Phone Order Creator',
+      body: modalBodyHtml,
+      footer: `
+        <button class="admin-btn admin-btn--ghost" type="button" data-action="close-modal">Cancel</button>
+        <button class="admin-btn admin-btn--primary" type="button" id="adminOrderSubmitBtn">✓ Create Order & Confirm Payment</button>
+      `,
+      size: 'lg',
+    });
+
+    const form = document.getElementById('adminCreateOrderForm');
+    if (!form) return;
+
+    const customerSelect = document.getElementById('adminOrderCustomerSelect');
+    const nameInput = document.getElementById('adminOrderCustomerName');
+    const phoneInput = document.getElementById('adminOrderCustomerPhone');
+    const emailInput = document.getElementById('adminOrderCustomerEmail');
+    const variantSelect = document.getElementById('adminOrderVariantSelect');
+    const itemQtyInput = document.getElementById('adminOrderItemQty');
+    const itemPriceInput = document.getElementById('adminOrderItemPrice');
+    const addItemBtn = document.getElementById('adminOrderAddItemBtn');
+    const itemsTableWrapper = document.getElementById('adminOrderItemsTableWrapper');
+    const shippingAddressFields = document.getElementById('adminOrderShippingAddressFields');
+    const paymentMethodSelect = document.getElementById('adminOrderPaymentMethod');
+    const paymentStatusSelect = document.getElementById('adminOrderPaymentStatus');
+    const fulfillmentStatusSelect = document.getElementById('adminOrderFulfillmentStatus');
+    const discountInput = document.getElementById('adminOrderDiscount');
+    const shippingFeeInput = document.getElementById('adminOrderShippingFee');
+    const submitBtn = document.getElementById('adminOrderSubmitBtn');
+
+    function updateCalculations() {
+      const subtotal = orderItems.reduce((acc, item) => acc + (item.unitPriceInr * item.quantity), 0);
+      const discount = Math.max(0, Number(discountInput?.value || 0));
+      const shipping = Math.max(0, Number(shippingFeeInput?.value || 0));
+      const discountedSubtotal = Math.max(0, subtotal - discount);
+      const gstAmount = Math.max(0, discountedSubtotal - Math.round(discountedSubtotal / 1.18));
+      const grandTotal = discountedSubtotal + shipping;
+
+      const subtotalEl = document.getElementById('adminOrderSummarySubtotal');
+      const discountEl = document.getElementById('adminOrderSummaryDiscount');
+      const shippingEl = document.getElementById('adminOrderSummaryShipping');
+      const gstEl = document.getElementById('adminOrderSummaryGst');
+      const grandTotalEl = document.getElementById('adminOrderSummaryGrandTotal');
+
+      if (subtotalEl) subtotalEl.textContent = `₹${subtotal.toLocaleString('en-IN')}`;
+      if (discountEl) discountEl.textContent = `- ₹${discount.toLocaleString('en-IN')}`;
+      if (shippingEl) shippingEl.textContent = `₹${shipping.toLocaleString('en-IN')}`;
+      if (gstEl) gstEl.textContent = `₹${gstAmount.toLocaleString('en-IN')}`;
+      if (grandTotalEl) grandTotalEl.textContent = `₹${grandTotal.toLocaleString('en-IN')}`;
+    }
+
+    function renderItemsTable() {
+      if (!itemsTableWrapper) return;
+      if (!orderItems.length) {
+        itemsTableWrapper.innerHTML = '<p class="admin-table__muted" style="text-align:center;padding:12px 0;margin:0;">No items added yet. Select a product above.</p>';
+        updateCalculations();
+        return;
+      }
+
+      itemsTableWrapper.innerHTML = `
+        <table class="admin-table" style="width:100%;font-size:13px;border-collapse:collapse;margin:0;">
+          <thead>
+            <tr style="border-bottom:1px solid #ebd9cc;">
+              <th style="text-align:left;padding:8px 6px;">Product / Variant</th>
+              <th style="text-align:left;padding:8px 6px;">SKU</th>
+              <th style="text-align:center;width:120px;padding:8px 6px;">Qty</th>
+              <th style="text-align:right;padding:8px 6px;">Price</th>
+              <th style="text-align:right;padding:8px 6px;">Total</th>
+              <th style="text-align:center;width:40px;padding:8px 6px;"></th>
+            </tr>
+          </thead>
+          <tbody>
+            ${orderItems.map((item, idx) => `
+              <tr style="border-bottom:1px solid #f3ece6;">
+                <td style="padding:8px 6px;">
+                  <strong>${escapeHtml(item.productName)}</strong>
+                  ${item.variantLabel ? `<br><small class="admin-table__muted">${escapeHtml(item.variantLabel)}</small>` : ''}
+                </td>
+                <td style="padding:8px 6px;font-family:monospace;font-size:12px;">${escapeHtml(item.sku)}</td>
+                <td style="padding:8px 6px;text-align:center;">
+                  <div style="display:inline-flex;align-items:center;gap:4px;">
+                    <button type="button" class="admin-btn admin-btn--ghost admin-order-qty-dec" data-idx="${idx}" style="padding:2px 8px;font-size:14px;line-height:1;min-height:auto;">-</button>
+                    <span style="min-width:24px;text-align:center;font-weight:700;">${item.quantity}</span>
+                    <button type="button" class="admin-btn admin-btn--ghost admin-order-qty-inc" data-idx="${idx}" style="padding:2px 8px;font-size:14px;line-height:1;min-height:auto;">+</button>
+                  </div>
+                </td>
+                <td style="padding:8px 6px;text-align:right;">₹${item.unitPriceInr.toLocaleString('en-IN')}</td>
+                <td style="padding:8px 6px;text-align:right;font-weight:700;">₹${(item.unitPriceInr * item.quantity).toLocaleString('en-IN')}</td>
+                <td style="padding:8px 6px;text-align:center;">
+                  <button type="button" class="admin-action-link admin-order-item-remove" data-idx="${idx}" style="color:#d9534f;font-weight:700;font-size:16px;cursor:pointer;" title="Remove item">&times;</button>
+                </td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      `;
+
+      itemsTableWrapper.querySelectorAll('.admin-order-qty-dec').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.idx);
+          if (orderItems[idx]) {
+            if (orderItems[idx].quantity > 1) {
+              orderItems[idx].quantity--;
+            } else {
+              orderItems.splice(idx, 1);
+            }
+            renderItemsTable();
+          }
+        });
+      });
+
+      itemsTableWrapper.querySelectorAll('.admin-order-qty-inc').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.idx);
+          if (orderItems[idx]) {
+            if (orderItems[idx].quantity >= orderItems[idx].stock) {
+              toast('Stock Limit', `Only ${orderItems[idx].stock} available in stock.`, 'warning');
+              return;
+            }
+            orderItems[idx].quantity++;
+            renderItemsTable();
+          }
+        });
+      });
+
+      itemsTableWrapper.querySelectorAll('.admin-order-item-remove').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.idx);
+          if (orderItems[idx]) {
+            orderItems.splice(idx, 1);
+            renderItemsTable();
+          }
+        });
+      });
+
+      updateCalculations();
+    }
+
+    if (customerSelect) {
+      customerSelect.addEventListener('change', () => {
+        const selected = customerSelect.selectedOptions[0];
+        if (selected && selected.value) {
+          if (nameInput) nameInput.value = selected.dataset.name || '';
+          if (phoneInput) phoneInput.value = selected.dataset.phone || '';
+          if (emailInput) emailInput.value = selected.dataset.email || '';
+        }
+      });
+    }
+
+    function addCurrentItem(silent = false) {
+      const vId = Number(variantSelect?.value);
+      if (!vId) {
+        if (!silent) toast('Select Product', 'Please choose a product and variant to add.', 'warning');
+        return false;
+      }
+      const matched = availableVariants.find((v) => v.id === vId);
+      if (!matched) {
+        if (!silent) toast('Variant Not Found', 'Selected product variant was not found.', 'warning');
+        return false;
+      }
+
+      const qty = Math.max(1, Math.floor(Number(itemQtyInput?.value || 1)));
+      const price = (itemPriceInput && itemPriceInput.value !== '')
+        ? Math.max(0, Math.round(Number(itemPriceInput.value)))
+        : matched.priceInr;
+
+      if (matched.stock < qty) {
+        toast('Insufficient Stock', `Only ${matched.stock} units available in stock for ${matched.name}.`, 'warning');
+        return false;
+      }
+
+      const existingIdx = orderItems.findIndex((i) => i.variantId === vId);
+      if (existingIdx >= 0) {
+        const newQty = orderItems[existingIdx].quantity + qty;
+        if (newQty > matched.stock) {
+          toast('Stock Limit Exceeded', `Cannot add ${qty} more. Total requested (${newQty}) exceeds stock (${matched.stock}).`, 'warning');
+          return false;
+        }
+        orderItems[existingIdx].quantity = newQty;
+        orderItems[existingIdx].unitPriceInr = price;
+      } else {
+        orderItems.push({
+          variantId: matched.id,
+          productName: matched.name,
+          variantLabel: matched.label,
+          sku: matched.sku,
+          unitPriceInr: price,
+          quantity: qty,
+          stock: matched.stock,
+        });
+      }
+
+      if (itemQtyInput) itemQtyInput.value = '1';
+      renderItemsTable();
+      if (!silent) toast('Item Added', `${matched.name} added to order table.`, 'success');
+      return true;
+    }
+
+    if (variantSelect) {
+      variantSelect.addEventListener('change', () => {
+        const opt = variantSelect.selectedOptions[0];
+        if (opt && opt.value) {
+          const price = Number(opt.dataset.price || 0);
+          if (itemPriceInput) itemPriceInput.value = price;
+          // Automatically add to order items table so the user does not get blocked
+          addCurrentItem(false);
+          // Reset dropdown to allow choosing another product if desired
+          variantSelect.value = '';
+        }
+      });
+    }
+
+    if (addItemBtn) {
+      addItemBtn.addEventListener('click', () => {
+        addCurrentItem(false);
+      });
+    }
+
+    if (form) {
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const cName = String(nameInput?.value || '').trim();
+        const cPhone = String(phoneInput?.value || '').trim();
+        const cEmail = String(emailInput?.value || '').trim();
+        const deliveryType = document.querySelector('input[name="adminOrderDeliveryType"]:checked')?.value || 'pickup';
+        const paymentMethod = paymentMethodSelect ? paymentMethodSelect.value : 'cash';
+
+        if (!cName) {
+          toast('Missing Name', 'Please enter customer name.', 'warning');
+          nameInput?.focus();
+          return;
+        }
+        if (!cPhone) {
+          toast('Missing Phone', 'Please enter a valid customer phone number.', 'warning');
+          phoneInput?.focus();
+          return;
+        }
+
+        if (!orderItems.length) {
+          if (variantSelect && variantSelect.value) {
+            addCurrentItem(true);
+          }
+        }
+
+        if (!orderItems.length) {
+          toast('No Items Added', 'Please select a product from the dropdown above to add it to the order.', 'warning');
+          variantSelect?.focus();
+          return;
+        }
+
+        let shippingPayload = null;
+        if (deliveryType === 'delivery') {
+          const line1 = String(document.getElementById('adminOrderAddressLine1')?.value || '').trim();
+          const city = String(document.getElementById('adminOrderCity')?.value || '').trim();
+          const stateVal = String(document.getElementById('adminOrderState')?.value || '').trim();
+          const pincode = String(document.getElementById('adminOrderPincode')?.value || '').trim();
+          if (!line1) {
+            toast('Missing Address', 'Please enter delivery street address.', 'warning');
+            document.getElementById('adminOrderAddressLine1')?.focus();
+            return;
+          }
+          shippingPayload = { line1, city, state: stateVal, pincode };
+        }
+
+        const pStatus = paymentStatusSelect ? paymentStatusSelect.value : (paymentMethod === 'cod' ? 'cod_pending' : 'paid');
+        const oStatus = fulfillmentStatusSelect ? fulfillmentStatusSelect.value : (deliveryType === 'pickup' ? 'delivered' : 'processing');
+        const discountVal = Math.max(0, Number(discountInput?.value || 0));
+        const shippingVal = Math.max(0, Number(shippingFeeInput?.value || 0));
+        const sendEmail = Boolean(document.getElementById('adminOrderSendEmail')?.checked);
+        const sendWhatsApp = Boolean(document.getElementById('adminOrderSendWhatsApp')?.checked);
+
+        submitBtn.disabled = true;
+        const originalText = submitBtn.textContent;
+        submitBtn.textContent = 'Creating Order...';
+
+        try {
+          const result = await apiRequest('/api/merch/admin/orders', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              customerName: cName,
+              customerPhone: cPhone,
+              customerEmail: cEmail,
+              deliveryType,
+              shippingAddress: shippingPayload,
+              paymentMethod,
+              paymentStatus: pStatus,
+              orderStatus: oStatus,
+              discountAmountInr: discountVal,
+              shippingChargeInr: shippingVal,
+              sendConfirmationEmail: sendEmail,
+              sendWhatsApp: sendWhatsApp,
+              items: orderItems.map((item) => ({
+                variantId: item.variantId,
+                quantity: item.quantity,
+                unitPriceInr: item.unitPriceInr,
+              })),
+            }),
+          });
+
+          toast('Order Created Successfully', result.message || `Order #${result.orderNumber} placed.`, 'success');
+          closeModal();
+          await loadOrderData();
+          await loadProductData();
+          await loadDashboardStats({ silent: true });
+        } catch (err) {
+          toast('Failed to Create Order', err.message || 'Server error creating order.', 'danger');
+          submitBtn.disabled = false;
+          submitBtn.textContent = originalText;
+        }
+      });
+    }
   }
 
   async function openStockShortageEmailModal(order) {
@@ -9927,15 +10853,29 @@
         closeProfileDropdown();
         renderChangePasswordModal();
         return;
+      case 'open-create-order-modal':
+        renderCreateOrderModal();
+        return;
       case 'open-product-modal':
         renderEntityFormModal('product');
         return;
       case 'open-combo-modal':
         renderComboFormModal();
         return;
-      case 'edit-combo':
+      case 'edit-combo': {
+        const comboId = Number(product?.productId || product?.parentProductId || product?.id || target?.dataset?.productId || id);
+        try {
+          const freshData = await apiRequest(`/api/merch/admin/combos/${encodeURIComponent(comboId)}`);
+          const comboRecord = freshData?.combo || freshData || product;
+          renderComboFormModal([], comboRecord);
+        } catch (err) {
+          console.warn('Falling back to local combo record:', err.message);
+          renderComboFormModal([], product);
+        }
+        return;
+      }
       case 'edit-product':
-        product?.isCombo ? renderComboFormModal([], product) : renderEntityFormModal('product', product);
+        renderEntityFormModal('product', product);
         return;
       case 'bulk-edit':
         renderBulkProductEditModal();
@@ -10620,6 +11560,29 @@
           copyTextToClipboard(coupon.code || '');
         }
         return;
+      case 'copy-coupon-link': {
+        const linkUrl = target?.dataset?.url || (coupon ? `${window.location.origin}/c/${coupon.trackingSlug || coupon.code}` : '');
+        if (linkUrl) {
+          copyTextToClipboard(linkUrl);
+          toast('Link copied', 'Friends & Family tracking link copied to clipboard.', 'success');
+        }
+        return;
+      }
+      case 'share-coupon-whatsapp': {
+        const linkUrl = target?.dataset?.url || (coupon ? `${window.location.origin}/c/${coupon.trackingSlug || coupon.code}` : '');
+        const code = target?.dataset?.code || coupon?.code || '';
+        const msg = `Here is an exclusive Friends & Family discount for H2 House of Health! Use code ${code} or click here: ${linkUrl}`;
+        window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`, '_blank');
+        return;
+      }
+      case 'share-coupon-email': {
+        const linkUrl = target?.dataset?.url || (coupon ? `${window.location.origin}/c/${coupon.trackingSlug || coupon.code}` : '');
+        const code = target?.dataset?.code || coupon?.code || '';
+        const subject = 'Exclusive Friends & Family Discount – H2 House of Health';
+        const body = `Hi,\n\nHere is an exclusive Friends & Family discount link for H2 House of Health wellness products:\n${linkUrl}\n\nUse coupon code ${code} at checkout to get your discount.\n\nEnjoy!`;
+        window.location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+        return;
+      }
       case 'delete-coupon':
         if (coupon) {
           openConfirmModal({
@@ -10766,9 +11729,13 @@
       case 'edit-influencer':
         renderEntityFormModal('influencer', influencer);
         return;
-      case 'view-influencer-report':
-        await viewInfluencerReport(influencer);
+      case 'view-influencer-report': {
+        const targetInfluencer = influencer || state.influencers.find((item) => Number(item.id) === Number(target?.dataset?.id || id));
+        if (targetInfluencer) {
+          await viewInfluencerReport(targetInfluencer);
+        }
         return;
+      }
       case 'toggle-influencer':
         if (influencer) {
           if (influencer.active) {
@@ -10806,14 +11773,40 @@
         }
         return;
       case 'download-influencer-report':
-        if (influencer) {
-          await downloadInfluencerReport(influencer);
+      case 'download-influencer-report-csv':
+      case 'download-influencer-report-html': {
+        const targetInfluencer = influencer ||
+          state.influencers.find((item) => Number(item.id) === Number(target?.dataset?.id || id)) ||
+          (Array.isArray(state.reports?.influencerReports) && state.reports.influencerReports.find((item) => Number(item.id) === Number(target?.dataset?.id || id))) ||
+          { id: Number(target?.dataset?.id || id), name: target?.dataset?.name || 'Influencer' };
+        if (targetInfluencer && targetInfluencer.id) {
+          await downloadInfluencerReport(targetInfluencer);
         }
         return;
-      case 'email-influencer-report':
-        if (influencer) {
-          await emailInfluencerReport(influencer);
+      }
+      case 'email-influencer-report': {
+        const targetInfluencer = influencer ||
+          state.influencers.find((item) => Number(item.id) === Number(target?.dataset?.id || id)) ||
+          (Array.isArray(state.reports?.influencerReports) && state.reports.influencerReports.find((item) => Number(item.id) === Number(target?.dataset?.id || id))) ||
+          { id: Number(target?.dataset?.id || id), name: target?.dataset?.name || 'Influencer' };
+        if (targetInfluencer && targetInfluencer.id) {
+          await emailInfluencerReport(targetInfluencer, '', target);
         }
+        return;
+      }
+      case 'whatsapp-influencer-report': {
+        const targetInfluencer = influencer ||
+          state.influencers.find((item) => Number(item.id) === Number(target?.dataset?.id || id)) ||
+          (Array.isArray(state.reports?.influencerReports) && state.reports.influencerReports.find((item) => Number(item.id) === Number(target?.dataset?.id || id))) ||
+          { id: Number(target?.dataset?.id || id), name: target?.dataset?.name || 'Influencer' };
+        if (targetInfluencer && targetInfluencer.id) {
+          await whatsappInfluencerReport(targetInfluencer, '');
+        }
+        return;
+      }
+      case 'reset-report-influencer':
+        state.reportInfluencerId = '';
+        renderReports();
         return;
       case 'export-report':
         downloadCurrentReport();
@@ -10973,9 +11966,12 @@
     if (inputKey === 'orderStatusFrom' || inputKey === 'orderStatusTo') {
       return;
     }
-    if (inputKey === 'reportFrom' || inputKey === 'reportTo' || inputKey === 'reportFormat') {
+    if (inputKey === 'reportFrom' || inputKey === 'reportTo' || inputKey === 'reportFormat' || inputKey === 'reportInfluencerId') {
       renderReports();
-      loadReportData();
+      if (inputKey !== 'reportInfluencerId') {
+        loadReportData();
+      }
+      return;
     }
   }
 
@@ -11230,6 +12226,7 @@
         perUserLimit: entity.couponType === 'private' && Number.isFinite(entity.usageCount) && entity.usageCount > 0 ? entity.usageCount : 1,
         active: entity.status === 'active' ? 1 : 0,
         portal: 'merch',
+        trackingSlug: entity.trackingSlug || null,
         scopeRules: entity.scopeRules !== undefined ? entity.scopeRules : null,
       };
       const method = existingId ? 'PUT' : 'POST';
@@ -11501,7 +12498,11 @@
     try {
       setSidebarCollapsed(localStorage.getItem('adminSidebarCollapsed') === '1');
     } catch (_) {}
-    renderAll();
+    try {
+      renderAll();
+    } catch (renderError) {
+      console.error('[Merch Admin Error] Initial renderAll failed:', renderError);
+    }
     loadDashboardStats();
     loadHypeData();
     loadProductData();
@@ -11521,6 +12522,24 @@
       loadReportData({ silent: true });
     }, 30000);
   }
+
+  window.addEventListener('error', (event) => {
+    console.error('[Merch Admin Global Error]', event.error || event.message);
+    const activeViewEl = document.querySelector('.admin-view.is-active');
+    if (activeViewEl && (!activeViewEl.innerHTML || activeViewEl.innerHTML.trim() === '')) {
+      activeViewEl.innerHTML = `
+        <div style="padding: 48px 24px; text-align: center; max-width: 640px; margin: 40px auto; background: #ffffff; border-radius: 16px; border: 1px solid #fee2e2; box-shadow: 0 10px 30px rgba(0,0,0,0.06);">
+          <div style="font-size: 42px; margin-bottom: 12px; line-height: 1;">⚠️</div>
+          <h3 style="margin: 0 0 10px; color: #991b1b; font-size: 20px; font-weight: 700;">Something went wrong loading this page</h3>
+          <p style="margin: 0 0 16px; color: #4b5563; font-size: 14px; line-height: 1.6;">${escapeHtml(event.message || 'An unexpected error prevented this view from rendering.')}</p>
+          <div style="display: flex; gap: 12px; justify-content: center; flex-wrap: wrap;">
+            <button type="button" onclick="location.reload()" style="background: var(--admin-accent, #c96d4b); color: #ffffff; border: none; padding: 10px 20px; border-radius: 8px; font-weight: 600; font-size: 14px; cursor: pointer;">Reload Page</button>
+            <button type="button" onclick="localStorage.clear(); sessionStorage.clear(); location.reload();" style="background: #f3f4f6; color: #374151; border: 1px solid #d1d5db; padding: 10px 20px; border-radius: 8px; font-weight: 600; font-size: 14px; cursor: pointer;">Clear Cache & Refresh</button>
+          </div>
+        </div>
+      `;
+    }
+  });
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);
