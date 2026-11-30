@@ -10843,7 +10843,6 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       startDate: period.startDate,
       endDate: period.endDate,
       search: req.body?.search || '',
-      status: req.body?.status || '',
     });
     if (!report) {
       return res.status(404).json({ message: 'Influencer not found' });
