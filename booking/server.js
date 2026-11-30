@@ -977,7 +977,15 @@ app.get([
 });
 
 app.use('/booking', express.static(path.join(__dirname)));
-app.use('/merch', express.static(path.join(WEBSITE_ROOT, 'merch')));
+app.use('/merch', express.static(path.join(WEBSITE_ROOT, 'merch'), {
+  setHeaders: (res, filePath) => {
+    if (filePath.endsWith('.js') || filePath.endsWith('.css') || filePath.endsWith('.html')) {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    }
+  },
+}));
 app.use('/uploads', express.static(uploadsDir));
 
 const merchImageUpload = multer({
@@ -3474,6 +3482,7 @@ app.get('/api/admin/coupons', requireAuth, requireAdmin, (req, res) => {
               c.email_error AS emailError,
               c.portal,
               c.influencer_id AS influencerId,
+              c.tracking_slug AS trackingSlug,
               i.name AS influencerName,
               i.handle AS influencerHandle,
               i.email AS influencerEmail,
@@ -3486,6 +3495,71 @@ app.get('/api/admin/coupons', requireAuth, requireAdmin, (req, res) => {
     .all(portal)
     .map((row) => {
       const stats = getCouponRedemptionStats(row.id, -1);
+      const isFF = String(row.couponType || '').trim().toLowerCase() === 'friends_family';
+      let ffStats = null;
+      if (portal === 'merch' && isFF) {
+        let clickStats = { totalClicks: 0, uniqueClicks: 0 };
+        try {
+          clickStats = db.prepare(`
+            SELECT COUNT(*) AS totalClicks, COUNT(DISTINCT ip_hash) AS uniqueClicks
+            FROM merch_coupon_clicks
+            WHERE coupon_id = ?
+          `).get(row.id) || { totalClicks: 0, uniqueClicks: 0 };
+        } catch {}
+
+        let orderStats = { ordersPlaced: 0, paidOrders: 0, cancelledOrders: 0, refundedOrders: 0, realizedRevenuePaise: 0, totalDiscountAmountPaise: 0 };
+        try {
+          orderStats = db.prepare(`
+            SELECT 
+              COUNT(*) AS ordersPlaced,
+              SUM(CASE 
+                WHEN status NOT IN ('cancelled', 'refunded', 'payment_failed') 
+                 AND (payment_status = 'paid' OR (payment_method = 'cod' AND status = 'delivered')) 
+                THEN 1 ELSE 0 
+              END) AS paidOrders,
+              SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelledOrders,
+              SUM(CASE WHEN status = 'refunded' OR payment_status = 'refunded' THEN 1 ELSE 0 END) AS refundedOrders,
+              SUM(CASE 
+                WHEN status NOT IN ('cancelled', 'refunded', 'payment_failed') 
+                 AND (payment_status = 'paid' OR (payment_method = 'cod' AND status = 'delivered')) 
+                THEN total_amount 
+                ELSE 0 
+              END) AS realizedRevenuePaise,
+              SUM(CASE 
+                WHEN status NOT IN ('cancelled', 'refunded', 'payment_failed') 
+                THEN discount_amount 
+                ELSE 0 
+              END) AS totalDiscountAmountPaise
+            FROM merch_orders
+            WHERE coupon_id = ? OR coupon_code = ?
+          `).get(row.id, row.code) || orderStats;
+        } catch {}
+
+        const totalClicks = Number(clickStats?.totalClicks || 0);
+        const uniqueClicks = Number(clickStats?.uniqueClicks || 0);
+        const ordersPlaced = Number(orderStats?.ordersPlaced || 0);
+        const paidOrders = Number(orderStats?.paidOrders || 0);
+        const cancelledOrders = Number(orderStats?.cancelledOrders || 0);
+        const refundedOrders = Number(orderStats?.refundedOrders || 0);
+        const realizedRevenue = Math.round(Number(orderStats?.realizedRevenuePaise || 0) / 100);
+        const totalDiscountAmount = Math.round(Number(orderStats?.totalDiscountAmountPaise || 0) / 100);
+        const conversionRate = uniqueClicks > 0
+          ? ((paidOrders / uniqueClicks) * 100).toFixed(1) + '%'
+          : (paidOrders > 0 ? '100.0%' : '0.0%');
+
+        ffStats = {
+          totalClicks,
+          uniqueClicks,
+          ordersPlaced,
+          paidOrders,
+          cancelledOrders,
+          refundedOrders,
+          realizedRevenue,
+          totalDiscountAmount,
+          conversionRate,
+        };
+      }
+
       const merchDiscountStats = portal === 'merch'
         ? db.prepare(`
             SELECT COUNT(*) AS orderRedemptions,
@@ -3504,7 +3578,8 @@ app.get('/api/admin/coupons', requireAuth, requireAdmin, (req, res) => {
         ...coupon,
         totalRedemptions: Number(stats.total || 0),
         orderRedemptions: Number(merchDiscountStats?.orderRedemptions || 0),
-        totalDiscountAmount: Number(merchDiscountStats?.totalDiscountAmount || 0),
+        totalDiscountAmount: isFF && ffStats ? ffStats.totalDiscountAmount : Number(merchDiscountStats?.totalDiscountAmount || 0),
+        ...(ffStats || {}),
       };
     });
 
@@ -3695,16 +3770,16 @@ app.post('/api/admin/coupons', requireAuth, requireAdmin, async (req, res) => {
   const discountType = String(req.body?.discountType || 'flat').trim().toLowerCase() === 'percentage' ? 'percentage' : 'flat';
   const discountValue = Number(req.body?.discountValue ?? req.body?.discount ?? 0);
   const couponCategory = String(req.body?.couponCategory || '').trim().toLowerCase();
-  const commissionType = String(req.body?.commissionType || 'flat').trim().toLowerCase() === 'percentage' ? 'percentage' : 'flat';
-  const commissionRate = commissionType === 'percentage'
+  let commissionType = String(req.body?.commissionType || 'flat').trim().toLowerCase() === 'percentage' ? 'percentage' : 'flat';
+  let commissionRate = commissionType === 'percentage'
     ? Math.max(0, Math.min(100, Number(req.body?.commissionRate ?? req.body?.commissionValue ?? req.body?.commissionPerOrder ?? 0)))
     : 0;
-  const commissionPerOrderPaise = couponCategory && couponCategory !== 'influencer'
+  let commissionPerOrderPaise = couponCategory && couponCategory !== 'influencer'
     ? 0
     : commissionType === 'percentage'
       ? 0
       : Math.max(0, Math.round(Number(req.body?.commissionPerOrderPaise ?? req.body?.commissionPerOrder ?? req.body?.commissionValue ?? 0) * (req.body?.commissionPerOrderPaise != null ? 1 : 100)));
-  const commissionByProductJson = normalizeCommissionByProduct(req.body?.commissionByProduct);
+  let commissionByProductJson = normalizeCommissionByProduct(req.body?.commissionByProduct);
   const appliesToRaw = String(req.body?.appliesTo || 'all').trim().toLowerCase();
   const productAppliesTo = appliesToRaw.match(/^product:([\d,]+)$/);
   const categoryAppliesTo = appliesToRaw.match(/^category:([a-z0-9_\-,]+)$/);
@@ -3714,8 +3789,7 @@ app.post('/api/admin/coupons', requireAuth, requireAdmin, async (req, res) => {
     : [];
   const appliesTo = ['all', 'services', 'membership', 'merch'].includes(appliesToRaw) || productAppliesTo || categoryAppliesTo || variantAppliesTo ? appliesToRaw : 'all';
   const recipientEmail = String(req.body?.recipientEmail || '').trim().toLowerCase();
-  const influencerId = Number(req.body?.influencerId || req.body?.influencer_id || 0);
-  const sendEmail = req.body?.sendEmail !== false;
+  let influencerId = Number(req.body?.influencerId || req.body?.influencer_id || 0);
   const portalRaw = String(req.body?.portal || 'booking')
     .trim()
     .toLowerCase();
@@ -3732,9 +3806,19 @@ app.post('/api/admin/coupons', requireAuth, requireAdmin, async (req, res) => {
       if (!product) return res.status(400).json({ message: 'Product not found.' });
     }
   }
-  let couponType = String(req.body?.couponType || '').trim().toLowerCase();
-  if (!['public', 'private'].includes(couponType)) {
+  let couponType = String(req.body?.couponType || req.body?.couponCategory || '').trim().toLowerCase();
+  if (!['public', 'private', 'friends_family', 'influencer'].includes(couponType)) {
     couponType = recipientEmail ? 'private' : 'public';
+  }
+  const sendEmail = couponType === 'private' ? req.body?.sendEmail !== false : Boolean(req.body?.sendEmail);
+  let trackingSlug = null;
+  if (couponType === 'friends_family') {
+    commissionType = 'flat';
+    commissionRate = 0;
+    commissionPerOrderPaise = 0;
+    commissionByProductJson = '{}';
+    influencerId = 0;
+    trackingSlug = generateUniqueTrackingSlug(req.body?.trackingSlug || code);
   }
   const singleUse = Boolean(req.body?.singleUse);
   const maxRedemptionsRaw = req.body?.maxRedemptions;
@@ -3830,8 +3914,8 @@ app.post('/api/admin/coupons', requireAuth, requireAdmin, async (req, res) => {
     `INSERT INTO coupons (
       code, description, discount_type, discount_value, commission_type, commission_rate, commission_per_order_paise, commission_by_product_json, scope_rules_json, applies_to, max_redemptions, per_user_limit, expires_at, active,
       coupon_type, assigned_user_email, used_by, is_active, valid_from, valid_till,
-      recipient_email, recipient_name, festival_name, emailed_at, email_status, email_error, portal, influencer_id, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, datetime('now'))
+      recipient_email, recipient_name, festival_name, emailed_at, email_status, email_error, portal, influencer_id, tracking_slug, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, datetime('now'))
     ON CONFLICT(code) DO UPDATE SET
       description = excluded.description,
       discount_type = excluded.discount_type,
@@ -3856,6 +3940,7 @@ app.post('/api/admin/coupons', requireAuth, requireAdmin, async (req, res) => {
       email_status = excluded.email_status,
       email_error = excluded.email_error,
       influencer_id = excluded.influencer_id,
+      tracking_slug = COALESCE(excluded.tracking_slug, coupons.tracking_slug),
       active = excluded.active`
   ).run(
     code,
@@ -3883,7 +3968,8 @@ app.post('/api/admin/coupons', requireAuth, requireAdmin, async (req, res) => {
     initialEmailStatus,
     '',
     portal,
-    portal === 'merch' && Number.isInteger(influencerId) && influencerId > 0 ? influencerId : null
+    portal === 'merch' && Number.isInteger(influencerId) && influencerId > 0 ? influencerId : null,
+    trackingSlug || null
   );
 
   console.log('[COUPON][CREATE] persisted before email', {
@@ -3960,16 +4046,16 @@ app.put('/api/admin/coupons/:id', requireAuth, requireAdmin, (req, res) => {
   const discountType = String(req.body?.discountType || existing.discountType || 'flat').trim().toLowerCase() === 'percentage' ? 'percentage' : 'flat';
   const discountValue = Number(req.body?.discountValue ?? req.body?.discount ?? existing.discountValue ?? 0);
   const couponCategory = String(req.body?.couponCategory || '').trim().toLowerCase();
-  const commissionType = String(req.body?.commissionType || existing.commissionType || 'flat').trim().toLowerCase() === 'percentage' ? 'percentage' : 'flat';
-  const commissionRate = commissionType === 'percentage'
+  let commissionType = String(req.body?.commissionType || existing.commissionType || 'flat').trim().toLowerCase() === 'percentage' ? 'percentage' : 'flat';
+  let commissionRate = commissionType === 'percentage'
     ? Math.max(0, Math.min(100, Number(req.body?.commissionRate ?? req.body?.commissionValue ?? req.body?.commissionPerOrder ?? existing.commissionRate ?? 0)))
     : 0;
-  const commissionPerOrderPaise = couponCategory && couponCategory !== 'influencer'
+  let commissionPerOrderPaise = couponCategory && couponCategory !== 'influencer'
     ? 0
     : commissionType === 'percentage'
       ? 0
       : Math.max(0, Math.round(Number(req.body?.commissionPerOrderPaise ?? req.body?.commissionPerOrder ?? req.body?.commissionValue ?? existing.commissionPerOrderPaise ?? 0) * (req.body?.commissionPerOrderPaise != null ? 1 : 100)));
-  const commissionByProductJson = normalizeCommissionByProduct(req.body?.commissionByProduct, existing.commissionByProduct);
+  let commissionByProductJson = normalizeCommissionByProduct(req.body?.commissionByProduct, existing.commissionByProduct);
   const appliesToRaw = String(req.body?.appliesTo || existing.appliesTo || 'all').trim().toLowerCase();
   const productAppliesTo = appliesToRaw.match(/^product:([\d,]+)$/);
   const categoryAppliesTo = appliesToRaw.match(/^category:([a-z0-9_\-,]+)$/);
@@ -3985,7 +4071,7 @@ app.put('/api/admin/coupons/:id', requireAuth, requireAdmin, (req, res) => {
     : Object.prototype.hasOwnProperty.call(req.body || {}, 'influencer_id')
       ? req.body.influencer_id
       : existing.influencerId;
-  const influencerId = Number(influencerIdRaw || 0);
+  let influencerId = Number(influencerIdRaw || 0);
   const portalRaw = String(req.body?.portal || existing.portal || 'booking')
     .trim()
     .toLowerCase();
@@ -4010,9 +4096,21 @@ app.put('/api/admin/coupons/:id', requireAuth, requireAdmin, (req, res) => {
       }
     }
   }
-  let couponType = String(req.body?.couponType || existing.couponType || '').trim().toLowerCase();
-  if (!['public', 'private'].includes(couponType)) {
+  let couponType = String(req.body?.couponType || req.body?.couponCategory || existing.couponType || '').trim().toLowerCase();
+  if (!['public', 'private', 'friends_family', 'influencer'].includes(couponType)) {
     couponType = recipientEmail ? 'private' : 'public';
+  }
+  let trackingSlug = existing.trackingSlug || null;
+  if (couponType === 'friends_family') {
+    commissionType = 'flat';
+    commissionRate = 0;
+    commissionPerOrderPaise = 0;
+    commissionByProductJson = '{}';
+    influencerId = 0;
+    const incomingSlug = req.body?.trackingSlug ? String(req.body.trackingSlug).trim() : null;
+    if (incomingSlug || !trackingSlug) {
+      trackingSlug = generateUniqueTrackingSlug(incomingSlug || code, existing.id);
+    }
   }
   const singleUse = Boolean(req.body?.singleUse);
   const hasMaxRedemptions = Object.prototype.hasOwnProperty.call(req.body || {}, 'maxRedemptions');
@@ -4125,7 +4223,8 @@ app.put('/api/admin/coupons/:id', requireAuth, requireAdmin, (req, res) => {
         active = ?,
         portal = ?,
         influencer_id = ?,
-        per_user_limit = ?
+        per_user_limit = ?,
+        tracking_slug = ?
        WHERE id = ?`
     ).run(
       code,
@@ -4152,6 +4251,7 @@ app.put('/api/admin/coupons/:id', requireAuth, requireAdmin, (req, res) => {
       portal,
       portal === 'merch' && Number.isInteger(influencerId) && influencerId > 0 ? influencerId : null,
       perUserLimit,
+      trackingSlug || null,
       couponId
     );
   } catch (error) {
@@ -11950,7 +12050,9 @@ function parseCouponUsedBy(value) {
 }
 
 function mapCouponRow(row) {
-  const couponType = String(row?.couponType || '').trim().toLowerCase() === 'private' ? 'private' : 'public';
+  const rawType = String(row?.couponType || row?.coupon_type || '').trim().toLowerCase();
+  const couponType = rawType === 'private' ? 'private' : (rawType === 'friends_family' ? 'friends_family' : (rawType === 'influencer' ? 'influencer' : 'public'));
+  const trackingSlug = row?.trackingSlug || row?.tracking_slug || null;
   const assignedUserEmail = String(row?.assignedUserEmail || row?.recipientEmail || '').trim().toLowerCase();
   const validTill = row?.validTill || row?.expiresAt || null;
   const isActiveFlag = row?.isActive == null ? Number(row?.active || 0) === 1 : Number(row?.isActive || 0) === 1;
@@ -11995,6 +12097,7 @@ function mapCouponRow(row) {
         }
       : null,
     couponType,
+    trackingSlug,
     assignedUserEmail,
     usedBy,
     isActive: isActiveFlag,
@@ -12050,6 +12153,7 @@ function getCouponByCode(code) {
               c.email_error AS emailError,
               c.portal,
               c.influencer_id AS influencerId,
+              c.tracking_slug AS trackingSlug,
               i.name AS influencerName,
               i.handle AS influencerHandle,
               i.email AS influencerEmail,
@@ -12097,6 +12201,7 @@ function getCouponById(couponId) {
               c.email_error AS emailError,
               c.portal,
               c.influencer_id AS influencerId,
+              c.tracking_slug AS trackingSlug,
               i.name AS influencerName,
               i.handle AS influencerHandle,
               i.email AS influencerEmail,
@@ -12128,6 +12233,37 @@ function getCouponById(couponId) {
     orderRedemptions: Number(merchDiscountStats?.orderRedemptions || 0),
     totalDiscountAmount: Number(merchDiscountStats?.totalDiscountAmount || 0),
   };
+}
+
+function generateUniqueTrackingSlug(baseSlugOrCode, existingCouponId = null) {
+  let base = String(baseSlugOrCode || 'family')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'family';
+  let candidate = base;
+  let counter = 1;
+  const hasCampaigns = hasTable('merch_campaigns');
+  while (true) {
+    let inCampaigns = false;
+    if (hasCampaigns) {
+      try {
+        inCampaigns = Boolean(db.prepare('SELECT id FROM merch_campaigns WHERE LOWER(slug) = LOWER(?) LIMIT 1').get(candidate));
+      } catch {}
+    }
+    let inCoupons = false;
+    try {
+      inCoupons = existingCouponId
+        ? Boolean(db.prepare('SELECT id FROM coupons WHERE LOWER(tracking_slug) = LOWER(?) AND id != ? LIMIT 1').get(candidate, Number(existingCouponId)))
+        : Boolean(db.prepare('SELECT id FROM coupons WHERE LOWER(tracking_slug) = LOWER(?) LIMIT 1').get(candidate));
+    } catch {}
+
+    if (!inCampaigns && !inCoupons) {
+      return candidate;
+    }
+    counter += 1;
+    candidate = `${base}-${counter}`;
+  }
 }
 
 function generateUniqueCouponCode(prefix = 'H2') {
@@ -12264,7 +12400,8 @@ function validateCouponForUser({ code, userId, appliesTo, productIds = [], produ
   const user = getUserById(userId);
   const userEmail = String(rawUserEmail || rawCustomerEmail || user?.email || '').trim().toLowerCase();
   const assignedEmail = String(coupon.assignedUserEmail || coupon.recipientEmail || '').trim().toLowerCase();
-  if (coupon.couponType === 'private' || assignedEmail) {
+  const isPrivateEmailRestricted = coupon.couponType === 'private' || (assignedEmail && coupon.couponType !== 'friends_family');
+  if (isPrivateEmailRestricted) {
     if (!userEmail || userEmail !== assignedEmail) {
       return { error: 'This coupon is assigned to another user.' };
     }
@@ -17144,11 +17281,31 @@ function migrate() {
   if (hasTable('coupons') && !hasColumn('coupons', 'scope_rules_json')) {
     db.exec('ALTER TABLE coupons ADD COLUMN scope_rules_json TEXT');
   }
+  if (hasTable('coupons') && !hasColumn('coupons', 'tracking_slug')) {
+    db.exec('ALTER TABLE coupons ADD COLUMN tracking_slug TEXT');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_coupons_tracking_slug ON coupons(tracking_slug)');
+  }
+  if (!hasTable('merch_coupon_clicks')) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS merch_coupon_clicks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        coupon_id INTEGER NOT NULL REFERENCES coupons(id) ON DELETE CASCADE,
+        coupon_code TEXT NOT NULL,
+        tracking_slug TEXT NOT NULL,
+        ip_hash TEXT,
+        user_agent TEXT,
+        referer TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_merch_coupon_clicks_coupon_id ON merch_coupon_clicks(coupon_id);
+      CREATE INDEX IF NOT EXISTS idx_merch_coupon_clicks_coupon_ip ON merch_coupon_clicks(coupon_id, ip_hash);
+    `);
+  }
   if (hasTable('coupons')) {
     db.exec(`
       UPDATE coupons
       SET coupon_type = CASE
-          WHEN LOWER(TRIM(COALESCE(coupon_type, ''))) IN ('public', 'private') THEN LOWER(TRIM(coupon_type))
+          WHEN LOWER(TRIM(COALESCE(coupon_type, ''))) IN ('public', 'private', 'friends_family', 'influencer') THEN LOWER(TRIM(coupon_type))
           WHEN TRIM(COALESCE(assigned_user_email, recipient_email, '')) <> '' THEN 'private'
           ELSE 'public'
         END,

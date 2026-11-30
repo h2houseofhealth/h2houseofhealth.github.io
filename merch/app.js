@@ -158,7 +158,7 @@
   };
   window.__state = state;
 
-  const FALLBACK_PRODUCT_IMAGE = '/cdn/shop/files/WhatsApp_Image_2026-02-06_at_16.09.32_27f7d.jpg?v=1770378113';
+  const FALLBACK_PRODUCT_IMAGE = '/cdn/shop/files/products/h2-hydrogen-water-bottle-silver.jpg';
   const BOTTLE_DETAIL_FEATURE_IMAGE = '/cdn/shop/files/h2-bottle-transparent.png';
   const BOTTLE_DETAIL_FEATURE_SLIDES = [
     { src: '/cdn/shop/files/h2-bottle-product-features-front.png', label: 'Hydrogen water bottle front view' },
@@ -273,7 +273,7 @@
   function normalizeProductImageUrl(value) {
     let raw = String(value || '').trim();
     if (!raw) return '';
-    if (raw.includes('WhatsApp_Image_2026-02-06_at_16.09.32_27f7d.jpg')) {
+    if (raw.includes('WhatsApp_Image_2026-02-06_at_16.09.32_27f7d.jpg') || raw.includes('WhatsApp_Image')) {
       return '/cdn/shop/files/products/h2-hydrogen-water-bottle-silver.jpg';
     }
     if (/^(https?:|data:|blob:)/i.test(raw)) return raw;
@@ -286,7 +286,13 @@
   // Keep the primary configured image first so a variant's gallery can never
   // replace it with another colour or an unrelated product image.
   function getVariantImageSources(variant, product = null) {
-    const primary = normalizeProductImageUrl(variant?.imageUrl || variant?.image_url || variant?.image || '');
+    const rawPrimary = variant?.imageUrl || variant?.image_url || variant?.image || '';
+    const fallbackForVariant = getProductFallbackImage({
+      ...variant,
+      category: product?.category || variant?.category,
+      name: product?.name || variant?.name,
+    });
+    const primary = normalizeProductImageUrl(rawPrimary || fallbackForVariant);
     const gallery = (Array.isArray(variant?.images) ? variant.images : [])
       .map(normalizeProductImageUrl)
       .filter(Boolean);
@@ -301,12 +307,31 @@
   }
 
   function getVariantImageUrl(variant, product = null) {
-    return getVariantImageSources(variant, product)[0] || getProductFallbackImage(product || {});
+    const fallback = getProductFallbackImage({
+      ...variant,
+      category: product?.category || variant?.category,
+      name: product?.name || variant?.name,
+    });
+    return getVariantImageSources(variant, product)[0] || fallback;
   }
 
   function getProductFallbackImage(product) {
     const category = String(product?.category || '').toLowerCase();
     const name = String(product?.name || '').toLowerCase();
+    const color = String(product?.color || '').toLowerCase();
+    const sku = String(product?.sku || '').toUpperCase();
+
+    if (sku.endsWith('-GLD') || color === 'gold') return '/cdn/shop/files/products/bottle-gold.png';
+    if (sku.endsWith('-BLU') || color === 'blue') return '/cdn/shop/files/products/bottle-blue.png';
+    if (sku.endsWith('-BLK') || color === 'black') {
+      if (sku.includes('SPR') || category === 'sprays' || name.includes('mist')) return '/cdn/shop/files/products/mist-black.png';
+      return '/cdn/shop/files/products/bottle-black.png';
+    }
+    if (sku.endsWith('-SLV') || color === 'silver') return '/cdn/shop/files/products/h2-hydrogen-water-bottle-silver.jpg';
+    if (sku.endsWith('-WHT') || color === 'white') return '/cdn/shop/files/hero/h2-mist-transparent-source.png';
+    if (sku.startsWith('HM-HOD-') || color === 'sand') return '/cdn/shop/files/hero/h2-hoodie-transparent-source.png';
+    if (sku.startsWith('COMBO-') || category === 'combos' || name.includes('combo')) return '/cdn/shop/files/hero/h2-bottle-mist-combo-transparent.png';
+
     if (category === 'sprays' || name.includes('mist') || name.includes('spray')) return '/cdn/shop/files/hero/h2-mist-transparent-source.png';
     if (category === 'bottles' || name.includes('bottle')) return '/cdn/shop/files/products/h2-hydrogen-water-bottle-silver.jpg';
     if (category === 'hoodies' || name.includes('hoodie')) return HOODIE_CARD_IMAGE;
@@ -2466,6 +2491,18 @@ function getWishlistProductPrice(item) {
       return;
     }
 
+    // If cart is empty, retain coupon code in state and storage without running pricing API
+    if (!state.cart || state.cart.length === 0) {
+      state.merchCouponCode = code;
+      state.merchCouponPreview = null;
+      state.merchCouponError = '';
+      saveCart();
+      if (els.cartCouponCode) els.cartCouponCode.value = code;
+      if (checkoutCoupon) checkoutCoupon.value = code;
+      renderMerchCouponPreview();
+      return;
+    }
+
     state.merchCouponLoading = true;
     try {
       const result = await api('/api/merch/preview-coupon', {
@@ -2505,7 +2542,7 @@ function getWishlistProductPrice(item) {
         showCheckoutNotice('Coupon applied', `${code} is ready for checkout.`);
       }
     } catch (error) {
-      clearMerchCoupon();
+      clearMerchCoupon({ preserveCode: Boolean(state.campaignAttribution?.couponCode) });
       state.merchCouponError = error.message || 'Unable to validate coupon.';
       if (!isSilent) {
         showCheckoutNotice('Coupon error', state.merchCouponError, { variant: 'error' });
@@ -2540,9 +2577,23 @@ function getWishlistProductPrice(item) {
       els.cartItems.innerHTML = '';
       els.cartFooter.hidden = true;
       els.cartEmpty.style.display = 'flex';
-      state.merchCouponCode = '';
+      const retainedCoupon = state.merchCouponCode || state.campaignAttribution?.couponCode || '';
+      state.merchCouponCode = retainedCoupon;
       state.merchCouponPreview = null;
       state.merchCouponError = '';
+      if (retainedCoupon) {
+        let couponMsg = els.cartEmpty.querySelector('.cart-empty__coupon-notice');
+        if (!couponMsg) {
+          couponMsg = document.createElement('p');
+          couponMsg.className = 'cart-empty__coupon-notice';
+          couponMsg.style.cssText = 'color: #0f766e; font-weight: 600; font-size: 13px; margin-top: 8px;';
+          els.cartEmpty.insertBefore(couponMsg, els.cartShopBtn);
+        }
+        couponMsg.textContent = `Coupon ${retainedCoupon} is active and will apply at checkout.`;
+      } else {
+        const couponMsg = els.cartEmpty.querySelector('.cart-empty__coupon-notice');
+        if (couponMsg) couponMsg.remove();
+      }
       renderMerchCouponPreview();
       return;
     }
@@ -2556,14 +2607,25 @@ function getWishlistProductPrice(item) {
     }
     const cartAvailableCoupons = document.getElementById('cartAvailableCoupons');
     if (cartAvailableCoupons) {
-      const coupons = (state.availableCoupons || []).filter(isPublicMerchCoupon);
+      const publicCoupons = (state.availableCoupons || []).filter(isPublicMerchCoupon);
+      const ffCouponCode = (state.campaignAttribution?.attributionType === 'friends_family' && state.campaignAttribution?.couponCode)
+        ? state.campaignAttribution.couponCode
+        : null;
+      const coupons = [...publicCoupons];
+      if (ffCouponCode && !coupons.some((c) => String(c.code).toUpperCase() === String(ffCouponCode).toUpperCase())) {
+        coupons.unshift({
+          code: ffCouponCode,
+          couponCategory: 'friends_family',
+          description: 'Friends & Family special offer',
+        });
+      }
       cartAvailableCoupons.hidden = coupons.length === 0;
       cartAvailableCoupons.innerHTML = coupons.length ? `
         <p class="cart-available-coupons__title">Available coupons</p>
         ${coupons.map((coupon) => `
           <button type="button" class="cart-available-coupon${String(coupon.code) === String(state.merchCouponCode) ? ' is-selected' : ''}" data-cart-coupon-code="${escapeHtml(coupon.code)}">
-            <span><strong>${escapeHtml(coupon.code)}</strong><small>${escapeHtml(coupon.couponCategory === 'festival' ? 'Festival coupon' : coupon.couponCategory === 'seasonal' ? 'Seasonal coupon' : 'Public coupon')}${coupon.description ? ` · ${escapeHtml(coupon.description)}` : ''}</small></span>
-            <b>${escapeHtml(getCouponDiscountLabel(coupon))}</b>
+            <span><strong>${escapeHtml(coupon.code)}</strong><small>${escapeHtml(coupon.couponCategory === 'friends_family' ? 'Friends & Family special offer' : coupon.couponCategory === 'festival' ? 'Festival coupon' : coupon.couponCategory === 'seasonal' ? 'Seasonal coupon' : 'Public coupon')}${coupon.description ? ` · ${escapeHtml(coupon.description)}` : ''}</small></span>
+            <b>${escapeHtml(coupon.couponCategory === 'friends_family' ? 'Special Discount' : getCouponDiscountLabel(coupon))}</b>
           </button>
         `).join('')}
       ` : '';
@@ -3336,6 +3398,15 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
   }
 
   function routeFromLocation() {
+    const productMatch = String(window.location.hash || '').match(/^#product(?:[=/]|\?id=)(\d+)(?:[=/&]variant[=/](\d+)|[=/](\d+))?/i);
+    if (productMatch) {
+      const pId = Number(productMatch[1]);
+      const vId = productMatch[2] || productMatch[3] ? Number(productMatch[2] || productMatch[3]) : null;
+      if (pId) {
+        showProductDetail(pId, vId);
+        return true;
+      }
+    }
     const trackingOrderId = getTrackingOrderIdFromHash();
     if (trackingOrderId) {
       showOrderTracking(trackingOrderId);
@@ -3624,6 +3695,10 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
             <h4>Premium creator analytics</h4>
           </div>
           <div class="influencer-dashboard-actions">
+            <button type="button" class="btn btn-outline account-action-btn" data-account-action="download-influencer-report" style="display:inline-flex;align-items:center;gap:6px;">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+              Download Report
+            </button>
             <button type="button" class="btn btn-outline account-action-btn" data-account-action="influencer-back">Back to account</button>
             <label class="influencer-month-select">
               <span>Month</span>
@@ -4946,6 +5021,77 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       return;
     }
 
+    if (action === 'download-influencer-report') {
+      try {
+        const monthQuery = state.influencerSalesMonth && state.influencerSalesMonth !== 'all'
+          ? `?month=${encodeURIComponent(state.influencerSalesMonth)}&format=csv`
+          : '?format=csv';
+        const res = await fetch(buildApiUrl(`/api/merch/influencer-dashboard/report${monthQuery}`), {
+          credentials: 'include',
+        });
+        if (res.ok) {
+          const csvText = await res.text();
+          const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          const monthSlug = state.influencerSalesMonth && state.influencerSalesMonth !== 'all' ? `-${state.influencerSalesMonth}` : '';
+          link.download = `h2-creator-performance-report${monthSlug}.csv`;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          URL.revokeObjectURL(url);
+          showCheckoutNotice('Report downloaded', 'Your performance report has been downloaded successfully.');
+          return;
+        }
+      } catch (err) {
+        console.warn('Backend report download fallback:', err);
+      }
+
+      const dashboard = state.influencerDashboard || {};
+      const summary = dashboard.summary || {};
+      const salesRows = getInfluencerSalesRows();
+      const csvLines = [
+        ['H2 HOUSE OF HEALTH - CREATOR PERFORMANCE REPORT'],
+        ['Creator', state.currentUser?.name || 'Creator'],
+        ['Email', state.currentUser?.email || ''],
+        ['Selected Month', state.influencerSalesMonth || 'All months'],
+        ['Generated At', new Date().toISOString()],
+        [],
+        ['SUMMARY METRICS'],
+        ['Metric', 'Value'],
+        ['Orders Referred', summary.totalOrdersReferred || 0],
+        ['Sales Generated', formatMoneyFromPaise(summary.totalSalesGenerated || 0)],
+        ['Commission Earned', formatMoneyFromPaise(summary.totalCommissionEarned || 0)],
+        ['Commission Paid', formatMoneyFromPaise(summary.commissionPaid || 0)],
+        ['Commission Pending', formatMoneyFromPaise(summary.commissionPending || 0)],
+        [],
+        ['REFERRAL ORDERS'],
+        ['Order Number', 'Date', 'Customer', 'Coupon Used', 'Status', 'Order Amount', 'Commission Earned'],
+        ...salesRows.map((row) => [
+          row.orderNumber || row.id || '',
+          row.orderDate || '',
+          row.customerName || 'Customer',
+          row.couponUsed || '',
+          row.orderStatus || '',
+          formatMoneyFromPaise(row.orderAmount || 0),
+          formatMoneyFromPaise(row.commissionEarned || 0),
+        ]),
+      ];
+      const csvText = csvLines.map((line) => line.map((c) => `"${String(c || '').replace(/"/g, '""')}"`).join(',')).join('\n');
+      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'h2-creator-performance-report.csv';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      showCheckoutNotice('Report downloaded', 'Your performance report has been downloaded.');
+      return;
+    }
+
     if (action === 'influencer-history-page') {
       const direction = String(button.dataset.direction || '').trim();
       const totalRows = getInfluencerSalesRows();
@@ -5721,6 +5867,12 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     renderProductInfo(product);
     renderProductDetailFaq(product);
 
+    if (state.selectedVariant?.id) {
+      try {
+        history.replaceState(null, '', `${window.location.pathname}#product=${product.id}&variant=${state.selectedVariant.id}`);
+      } catch {}
+    }
+
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -5746,8 +5898,10 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     if (_merchBenefits2) _merchBenefits2.hidden = false;
     const _merchFaq2 = document.getElementById('merchFaqSection');
     if (_merchFaq2) _merchFaq2.hidden = false;
-    if (window.location.hash === '#booking-confirmation' || window.location.hash === '#checkout' || getTrackingOrderIdFromHash() || window.location.search) {
-      history.replaceState(null, '', window.location.pathname);
+    if (window.location.hash === '#booking-confirmation' || window.location.hash === '#checkout' || getTrackingOrderIdFromHash() || window.location.hash.startsWith('#product') || window.location.search) {
+      try {
+        history.replaceState(null, '', window.location.pathname);
+      } catch {}
     }
   }
 
@@ -5889,7 +6043,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         <div class="combo-product-details">
           <strong>Included in this combo</strong>
           <div class="combo-product-details__items">
-            ${product.comboItems.map((item) => { const fallback = getProductFallbackImage({ name: item.productName, category: '' }); const image = normalizeProductImageUrl(item.imageUrl || fallback); return `<div class="combo-product-details__item"><img src="${escapeHtml(image)}" alt="" onerror="this.onerror=null;this.src='${escapeHtml(fallback)}';" /><span>${escapeHtml(item.productName)}<small>${escapeHtml([item.size, item.color].filter(Boolean).join(' / ') || item.sku || 'Default variant')}</small></span></div>`; }).join('')}
+            ${product.comboItems.map((item) => { const fallback = getProductFallbackImage({ ...item, name: item.productName || item.name, category: item.category || (String(item.productName || '').toLowerCase().includes('bottle') ? 'bottles' : String(item.productName || '').toLowerCase().includes('mist') ? 'sprays' : '') }); const image = normalizeProductImageUrl(item.imageUrl || fallback); return `<div class="combo-product-details__item"><img src="${escapeHtml(image)}" alt="" onerror="this.onerror=null;this.src='${escapeHtml(fallback)}';" /><span>${escapeHtml(item.productName)}<small>${escapeHtml([item.size, item.color].filter(Boolean).join(' / ') || item.sku || 'Default variant')}</small></span></div>`; }).join('')}
           </div>
         </div>
       ` : ''}
@@ -5984,6 +6138,9 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         if (match) {
           state.selectedVariant = match;
           state.quantity = 1;
+          try {
+            history.replaceState(null, '', `${window.location.pathname}#product=${product.id}&variant=${match.id}`);
+          } catch {}
           renderProductGallery(product);
           renderProductInfo(product);
         }
@@ -5999,6 +6156,9 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         if (match) {
           state.selectedVariant = match;
           state.quantity = 1;
+          try {
+            history.replaceState(null, '', `${window.location.pathname}#product=${product.id}&variant=${match.id}`);
+          } catch {}
           renderProductGallery(product);
           renderProductInfo(product);
         }
@@ -8371,6 +8531,8 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
   async function resolveCampaignAttribution() {
     const urlParams = new URLSearchParams(window.location.search);
     const paramSlug = urlParams.get('campaign') || urlParams.get('c');
+    const paramCoupon = urlParams.get('coupon');
+    const paramFfSlug = urlParams.get('ff_slug');
 
     let attribution = null;
     const cookieMatch = document.cookie.match(/(?:^|;\s*)h2_campaign_attribution=([^;]+)/);
@@ -8384,28 +8546,51 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       try {
         const res = await api(`/api/merch/campaigns/resolve?slug=${encodeURIComponent(paramSlug)}`);
         if (res?.campaign) {
-          const parsedVariantIds = Array.isArray(res.campaign.targetVariantIds) && res.campaign.targetVariantIds.length
-            ? res.campaign.targetVariantIds.map(Number)
-            : [Number(res.campaign.targetVariantId || 569)];
-          attribution = {
-            campaignId: res.campaign.id,
-            slug: res.campaign.slug,
-            influencerId: res.campaign.influencerId,
-            influencerName: res.campaign.influencerName || '',
-            couponCode: res.campaign.couponCode,
-            targetProductId: Number(res.campaign.targetProductId || 11),
-            targetProductName: res.campaign.targetProductName || '',
-            targetVariantId: Number(res.campaign.targetVariantId || parsedVariantIds[0] || 569),
-            targetVariantIds: parsedVariantIds,
-            targetVariants: res.campaign.targetVariants || [],
-            allProductVariantsCount: res.campaign.allProductVariantsCount || null,
-            variantScopeMessage: res.campaign.variantScopeMessage || '',
-            timestamp: Date.now(),
-          };
+          if (res.campaign.attributionType === 'friends_family') {
+            attribution = {
+              attributionType: 'friends_family',
+              couponCode: res.campaign.couponCode,
+              trackingSlug: res.campaign.slug,
+              influencerId: null,
+              influencerName: '',
+              timestamp: Date.now(),
+            };
+          } else {
+            const parsedVariantIds = Array.isArray(res.campaign.targetVariantIds) && res.campaign.targetVariantIds.length
+              ? res.campaign.targetVariantIds.map(Number)
+              : [Number(res.campaign.targetVariantId || 569)];
+            attribution = {
+              campaignId: res.campaign.id,
+              slug: res.campaign.slug,
+              influencerId: res.campaign.influencerId,
+              influencerName: res.campaign.influencerName || '',
+              couponCode: res.campaign.couponCode,
+              targetProductId: Number(res.campaign.targetProductId || 11),
+              targetProductName: res.campaign.targetProductName || '',
+              targetVariantId: Number(res.campaign.targetVariantId || parsedVariantIds[0] || 569),
+              targetVariantIds: parsedVariantIds,
+              targetVariants: res.campaign.targetVariants || [],
+              allProductVariantsCount: res.campaign.allProductVariantsCount || null,
+              variantScopeMessage: res.campaign.variantScopeMessage || '',
+              timestamp: Date.now(),
+            };
+          }
           document.cookie = `h2_campaign_attribution=${encodeURIComponent(JSON.stringify(attribution))}; max-age=${30 * 24 * 60 * 60}; path=/; SameSite=Lax`;
         }
       } catch (err) {
         console.warn('[Campaign resolve error]:', err?.message || err);
+      }
+    } else if (paramFfSlug || paramCoupon) {
+      if (!attribution || attribution.attributionType !== 'friends_family') {
+        attribution = {
+          attributionType: 'friends_family',
+          couponCode: paramCoupon || '',
+          trackingSlug: paramFfSlug || paramCoupon || '',
+          influencerId: null,
+          influencerName: '',
+          timestamp: Date.now(),
+        };
+        document.cookie = `h2_campaign_attribution=${encodeURIComponent(JSON.stringify(attribution))}; max-age=${30 * 24 * 60 * 60}; path=/; SameSite=Lax`;
       }
     }
 
@@ -8413,11 +8598,11 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
 
     state.campaignAttribution = attribution;
 
-    // Only auto-seed the target product if the user directly arrived via an active campaign link
-    const isDirectCampaignLanding = Boolean(paramSlug);
-    if (isDirectCampaignLanding) {
-      const targetProductId = Number(attribution.targetProductId || 11);
-      const targetVariantId = Number(attribution.targetVariantId || 569);
+    // Only auto-seed the target product if the user directly arrived via an active influencer campaign link
+    const isDirectCampaignLanding = Boolean(paramSlug) && attribution.attributionType !== 'friends_family';
+    if (isDirectCampaignLanding && attribution.targetProductId && attribution.targetVariantId) {
+      const targetProductId = Number(attribution.targetProductId);
+      const targetVariantId = Number(attribution.targetVariantId);
       const bottleProduct = (state.products || []).find((p) => Number(p.id) === targetProductId)
         || (state.products || []).find((p) => p.slug === 'h2-water-bottle')
         || (state.products || []).find((p) => String(p.name || '').toLowerCase().includes('bottle'));
@@ -8447,9 +8632,10 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       }
     }
 
-    // Auto-apply coupon from campaign if not already applied
+    // Auto-apply coupon from campaign / friends_family if not already applied
     if (attribution.couponCode) {
       state.merchCouponCode = attribution.couponCode;
+      saveCart();
       if (state.cart && state.cart.length > 0) {
         await applyMerchCouponFromCart({ silent: true });
       }
