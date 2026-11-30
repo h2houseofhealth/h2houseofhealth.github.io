@@ -8656,9 +8656,9 @@
           <h4 style="margin:0 0 10px;font-size:14px;color:#b85d3b;font-weight:700;">2. Select Products</h4>
           <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;">
             <div class="admin-field" style="flex:1 1 320px;">
-              <label class="admin-field__label">Product / Variant</label>
+              <label class="admin-field__label">Product / Variant *</label>
               <select class="admin-select" id="adminOrderVariantSelect">
-                <option value="">-- Select product & variant --</option>
+                <option value="">-- Choose product to add to order --</option>
                 ${variantOptions}
               </select>
             </div>
@@ -8670,11 +8670,11 @@
               <label class="admin-field__label">Price (₹)</label>
               <input class="admin-input" type="number" id="adminOrderItemPrice" min="0" placeholder="₹" />
             </div>
-            <button class="admin-btn admin-btn--soft" type="button" id="adminOrderAddItemBtn" style="height:42px;margin-bottom:1px;">+ Add Item</button>
+            <button class="admin-btn admin-btn--primary" type="button" id="adminOrderAddItemBtn" style="height:42px;margin-bottom:1px;font-weight:700;">+ Add to Order</button>
           </div>
 
           <div id="adminOrderItemsTableWrapper" style="margin-top:14px;">
-            <p class="admin-table__muted" style="text-align:center;padding:12px 0;margin:0;">No items added yet. Select a product above.</p>
+            <div style="text-align:center;padding:16px 12px;background:#fff;border:1px dashed #d9c4b5;border-radius:6px;color:#8c6d58;font-size:12.5px;">👇 Select a product above to add it to this order.</div>
           </div>
         </div>
 
@@ -8947,62 +8947,72 @@
       });
     }
 
+    function addCurrentItem(silent = false) {
+      const vId = Number(variantSelect?.value);
+      if (!vId) {
+        if (!silent) toast('Select Product', 'Please choose a product and variant to add.', 'warning');
+        return false;
+      }
+      const matched = availableVariants.find((v) => v.id === vId);
+      if (!matched) {
+        if (!silent) toast('Variant Not Found', 'Selected product variant was not found.', 'warning');
+        return false;
+      }
+
+      const qty = Math.max(1, Math.floor(Number(itemQtyInput?.value || 1)));
+      const price = (itemPriceInput && itemPriceInput.value !== '')
+        ? Math.max(0, Math.round(Number(itemPriceInput.value)))
+        : matched.priceInr;
+
+      if (matched.stock < qty) {
+        toast('Insufficient Stock', `Only ${matched.stock} units available in stock for ${matched.name}.`, 'warning');
+        return false;
+      }
+
+      const existingIdx = orderItems.findIndex((i) => i.variantId === vId);
+      if (existingIdx >= 0) {
+        const newQty = orderItems[existingIdx].quantity + qty;
+        if (newQty > matched.stock) {
+          toast('Stock Limit Exceeded', `Cannot add ${qty} more. Total requested (${newQty}) exceeds stock (${matched.stock}).`, 'warning');
+          return false;
+        }
+        orderItems[existingIdx].quantity = newQty;
+        orderItems[existingIdx].unitPriceInr = price;
+      } else {
+        orderItems.push({
+          variantId: matched.id,
+          productName: matched.name,
+          variantLabel: matched.label,
+          sku: matched.sku,
+          unitPriceInr: price,
+          quantity: qty,
+          stock: matched.stock,
+        });
+      }
+
+      if (itemQtyInput) itemQtyInput.value = '1';
+      renderItemsTable();
+      if (!silent) toast('Item Added', `${matched.name} added to order table.`, 'success');
+      return true;
+    }
+
     if (variantSelect) {
       variantSelect.addEventListener('change', () => {
         const opt = variantSelect.selectedOptions[0];
         if (opt && opt.value) {
           const price = Number(opt.dataset.price || 0);
           if (itemPriceInput) itemPriceInput.value = price;
+          // Automatically add to order items table so the user does not get blocked
+          addCurrentItem(false);
+          // Reset dropdown to allow choosing another product if desired
+          variantSelect.value = '';
         }
       });
     }
 
     if (addItemBtn) {
       addItemBtn.addEventListener('click', () => {
-        const vId = Number(variantSelect?.value);
-        if (!vId) {
-          toast('Select Product', 'Please choose a product and variant to add.', 'warning');
-          return;
-        }
-        const matched = availableVariants.find((v) => v.id === vId);
-        if (!matched) {
-          toast('Variant Not Found', 'Selected product variant was not found.', 'warning');
-          return;
-        }
-
-        const qty = Math.max(1, Math.floor(Number(itemQtyInput?.value || 1)));
-        const price = (itemPriceInput && itemPriceInput.value !== '')
-          ? Math.max(0, Math.round(Number(itemPriceInput.value)))
-          : matched.priceInr;
-
-        if (matched.stock < qty) {
-          toast('Insufficient Stock', `Only ${matched.stock} units available in stock.`, 'warning');
-          return;
-        }
-
-        const existingIdx = orderItems.findIndex((i) => i.variantId === vId);
-        if (existingIdx >= 0) {
-          const newQty = orderItems[existingIdx].quantity + qty;
-          if (newQty > matched.stock) {
-            toast('Stock Limit Exceeded', `Cannot add ${qty} more. Total requested (${newQty}) exceeds stock (${matched.stock}).`, 'warning');
-            return;
-          }
-          orderItems[existingIdx].quantity = newQty;
-          orderItems[existingIdx].unitPriceInr = price;
-        } else {
-          orderItems.push({
-            variantId: matched.id,
-            productName: matched.name,
-            variantLabel: matched.label,
-            sku: matched.sku,
-            unitPriceInr: price,
-            quantity: qty,
-            stock: matched.stock,
-          });
-        }
-
-        if (itemQtyInput) itemQtyInput.value = '1';
-        renderItemsTable();
+        addCurrentItem(false);
       });
     }
 
@@ -9057,8 +9067,17 @@
           phoneInput?.focus();
           return;
         }
+
         if (!orderItems.length) {
-          toast('No Items', 'Please add at least one product item to the order.', 'warning');
+          // If a product is currently selected in the dropdown, auto-add it!
+          if (variantSelect && variantSelect.value) {
+            addCurrentItem(true);
+          }
+        }
+
+        if (!orderItems.length) {
+          toast('No Items Added', 'Please select a product from the dropdown above to add it to the order.', 'warning');
+          variantSelect?.focus();
           return;
         }
 
