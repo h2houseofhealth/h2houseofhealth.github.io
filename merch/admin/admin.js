@@ -1350,20 +1350,13 @@
 
   function renderInfluencerActionLinks(influencer) {
     const id = influencer?.id || '';
-    const canEmail = Boolean(String(influencer?.email || '').trim());
-    const emailTitle = canEmail ? '' : ' title="Add an email address before sending a report."';
-    const emailDisabled = canEmail ? '' : ' disabled';
-    const canWhatsapp = Boolean(String(influencer?.phone || '').trim());
-    const whatsappTitle = canWhatsapp ? '' : ' title="Add a phone number before sending via WhatsApp."';
-    const whatsappDisabled = canWhatsapp ? '' : ' disabled';
 
     return `
       <button class="admin-action-link" type="button" data-action="edit-influencer" data-id="${id}">Edit Influencer</button>
       <button class="admin-action-link" type="button" data-action="view-influencer-report" data-id="${id}">View Report</button>
-      <button class="admin-action-link" type="button" data-action="download-influencer-report-csv" data-id="${id}">Download CSV</button>
-      <button class="admin-action-link" type="button" data-action="download-influencer-report" data-id="${id}">Download HTML</button>
-      <button class="admin-action-link" type="button" data-action="email-influencer-report" data-id="${id}"${emailTitle}${emailDisabled}>Send to Email</button>
-      <button class="admin-action-link" type="button" data-action="whatsapp-influencer-report" data-id="${id}"${whatsappTitle}${whatsappDisabled}>Send via WhatsApp</button>
+      <button class="admin-action-link" type="button" data-action="download-influencer-report" data-id="${id}">Download Report</button>
+      <button class="admin-action-link" type="button" data-action="email-influencer-report" data-id="${id}">Send to Email</button>
+      <button class="admin-action-link" type="button" data-action="whatsapp-influencer-report" data-id="${id}">Send via WhatsApp</button>
     `;
   }
 
@@ -1428,8 +1421,7 @@
         footer: `
           <div style="display:flex;justify-content:space-between;align-items:center;width:100%;flex-wrap:wrap;gap:8px;">
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report-csv" data-id="${influencer.id}">📥 Download CSV</button>
-              <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report-html" data-id="${influencer.id}">📄 Download HTML</button>
+              <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report" data-id="${influencer.id}">📥 Download Report</button>
               <button class="admin-btn admin-btn--soft admin-btn--sm" type="button" data-action="email-influencer-report" data-id="${influencer.id}">✉️ Send to Email</button>
               <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="whatsapp-influencer-report" data-id="${influencer.id}" style="background:#25D366;border-color:#25D366;color:#fff;">💬 Send via WhatsApp</button>
             </div>
@@ -1848,19 +1840,7 @@
   }
 
   async function downloadInfluencerReport(influencer, month = '') {
-    if (!influencer) return;
-    try {
-      const result = await fetchInfluencerReport(influencer.id, month);
-      const report = result?.report || result;
-      downloadMerchReportFile(
-        buildInfluencerReportFilename(influencer, 'html'),
-        buildInfluencerReportHtml(report),
-        'text/html;charset=utf-8'
-      );
-      toast('Download ready', `${influencer.name}'s detailed report has been downloaded.`, 'success');
-    } catch (error) {
-      toast('Download failed', error.message || 'Unable to download the influencer report.', 'warning');
-    }
+    return await downloadInfluencerReportCsv(influencer, month);
   }
 
   async function downloadInfluencerReportCsv(influencer, month = '') {
@@ -1883,47 +1863,73 @@
         csvText,
         'text/csv;charset=utf-8'
       );
-      toast('Download ready', `${influencer.name}'s CSV report has been downloaded.`, 'success');
+      toast('Download ready', `${influencer.name}'s report has been downloaded.`, 'success');
     } catch (error) {
-      toast('Download failed', error.message || 'Unable to download the influencer CSV report.', 'warning');
+      toast('Download failed', error.message || 'Unable to download the influencer report.', 'warning');
     }
   }
 
-  async function emailInfluencerReport(influencer, month = '') {
+  async function emailInfluencerReport(influencer, month = '', targetBtn = null) {
     if (!influencer) return;
-    if (!String(influencer.email || '').trim()) {
-      toast('Email unavailable', `${influencer.name} does not have an email address on file.`, 'warning');
-      return;
+    let email = String(influencer.email || '').trim();
+    if (!email) {
+      email = window.prompt(`Enter recipient email address for ${influencer.name || 'influencer'}:`, '');
+      if (!email || !email.trim()) {
+        toast('Email required', 'Please enter a valid email address to send the report.', 'warning');
+        return;
+      }
+      email = email.trim();
+    }
+
+    const origText = targetBtn ? targetBtn.textContent : '';
+    if (targetBtn) {
+      targetBtn.disabled = true;
+      targetBtn.textContent = 'Sending...';
     }
 
     try {
-      await apiRequest(`/api/merch/admin/influencers/${encodeURIComponent(influencer.id)}/report/email`, {
+      const res = await apiRequest(`/api/merch/admin/influencers/${encodeURIComponent(influencer.id)}/report/email`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          email,
           month: month || null,
           startDate: state.reportFrom || null,
           endDate: state.reportTo || null,
         }),
       });
-      toast('Report emailed', `A detailed report was sent to ${influencer.email}.`, 'success');
+      toast('Report emailed', res?.message || `A detailed report was sent to ${email}.`, 'success');
     } catch (error) {
       toast('Email failed', error.message || 'Unable to send the influencer report email.', 'danger');
+    } finally {
+      if (targetBtn) {
+        targetBtn.disabled = false;
+        targetBtn.textContent = origText;
+      }
     }
   }
 
   async function whatsappInfluencerReport(influencer, month = '') {
     if (!influencer) return;
-    if (!String(influencer.phone || '').trim()) {
-      toast('Phone unavailable', `${influencer.name} does not have a phone number on file for WhatsApp.`, 'warning');
-      return;
+    let phone = String(influencer.phone || '').trim();
+    if (!phone) {
+      phone = window.prompt(`Enter WhatsApp mobile number for ${influencer.name || 'influencer'} (e.g. 9876543210):`, '');
+      if (!phone || !phone.trim()) {
+        toast('Phone required', 'Please enter a valid phone number to share via WhatsApp.', 'warning');
+        return;
+      }
+      phone = phone.trim();
     }
+
+    // Pre-open a blank tab in the synchronous click context to defeat browser popup blockers
+    const popup = window.open('about:blank', '_blank');
 
     try {
       const result = await apiRequest(`/api/merch/admin/influencers/${encodeURIComponent(influencer.id)}/report/whatsapp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          phone,
           month: month || null,
           startDate: state.reportFrom || null,
           endDate: state.reportTo || null,
@@ -1931,16 +1937,22 @@
       });
 
       if (result?.shareUrl) {
-        window.open(result.shareUrl, '_blank');
+        if (popup && !popup.closed) {
+          popup.location.href = result.shareUrl;
+        } else {
+          window.location.href = result.shareUrl;
+        }
         toast(
           'WhatsApp Opened',
-          `Report summary prepared for ${influencer.name} (${result.recipientPhone || influencer.phone}). Opening WhatsApp chat...`,
+          `Report summary prepared for ${influencer.name} (${result.recipientPhone || phone}). Opening WhatsApp chat...`,
           'success'
         );
       } else {
+        if (popup && !popup.closed) popup.close();
         toast('WhatsApp ready', result.message || 'WhatsApp message generated.', 'success');
       }
     } catch (error) {
+      if (popup && !popup.closed) popup.close();
       toast('WhatsApp failed', error.message || 'Unable to prepare WhatsApp message.', 'danger');
     }
   }
@@ -6363,8 +6375,7 @@
                   </div>
                   <div style="display:flex;gap:6px;flex-wrap:wrap;">
                     <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="view-influencer-report" data-id="${selectedReportInfluencer.id}">👁️ View Full Report</button>
-                    <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report-csv" data-id="${selectedReportInfluencer.id}">📥 Download CSV</button>
-                    <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report-html" data-id="${selectedReportInfluencer.id}">📄 Download HTML</button>
+                    <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report" data-id="${selectedReportInfluencer.id}">📥 Download Report</button>
                     <button class="admin-btn admin-btn--soft admin-btn--sm" type="button" data-action="email-influencer-report" data-id="${selectedReportInfluencer.id}">✉️ Send via Email</button>
                     <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="whatsapp-influencer-report" data-id="${selectedReportInfluencer.id}" style="background:#25D366;border-color:#25D366;color:#fff;">💬 Send via WhatsApp</button>
                   </div>
@@ -6442,8 +6453,7 @@
                           <td style="white-space:nowrap;">
                             <div style="display:flex;gap:4px;flex-wrap:wrap;">
                               <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="view-influencer-report" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="View individual report details">👁️ View</button>
-                              <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report-csv" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="Download CSV report">📥 CSV</button>
-                              <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report-html" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="Download HTML report">📄 HTML</button>
+                              <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="Download report">📥 Download</button>
                               <button class="admin-btn admin-btn--soft admin-btn--sm" type="button" data-action="email-influencer-report" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="Send report via Email">✉️ Email</button>
                               <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="whatsapp-influencer-report" data-id="${row.id}" style="padding:2px 8px;font-size:11px;background:#25D366;border-color:#25D366;color:#fff;" title="Send report via WhatsApp">💬 WhatsApp</button>
                             </div>
@@ -9232,60 +9242,27 @@
       });
     }
 
-    const deliveryRadios = form.querySelectorAll('input[name="adminOrderDeliveryType"]');
-    deliveryRadios.forEach((radio) => {
-      radio.addEventListener('change', () => {
-        deliveryType = radio.value;
-        if (deliveryType === 'delivery') {
-          if (shippingAddressFields) shippingAddressFields.style.display = 'block';
-          if (fulfillmentStatusSelect) fulfillmentStatusSelect.value = 'processing';
-          if (shippingFeeInput && Number(shippingFeeInput.value) === 0) shippingFeeInput.value = '100';
-        } else {
-          if (shippingAddressFields) shippingAddressFields.style.display = 'none';
-          if (fulfillmentStatusSelect) fulfillmentStatusSelect.value = 'delivered';
-          if (shippingFeeInput) shippingFeeInput.value = '0';
-        }
-        updateCalculations();
-      });
-    });
-
-    if (paymentMethodSelect) {
-      paymentMethodSelect.addEventListener('change', () => {
-        paymentMethod = paymentMethodSelect.value;
-        if (paymentMethod === 'cod') {
-          if (paymentStatusSelect) paymentStatusSelect.value = 'cod_pending';
-          if (fulfillmentStatusSelect) fulfillmentStatusSelect.value = 'processing';
-        } else {
-          if (paymentStatusSelect) paymentStatusSelect.value = 'paid';
-          if (deliveryType === 'pickup' && fulfillmentStatusSelect) {
-            fulfillmentStatusSelect.value = 'delivered';
-          }
-        }
-      });
-    }
-
-    if (discountInput) discountInput.addEventListener('input', updateCalculations);
-    if (shippingFeeInput) shippingFeeInput.addEventListener('input', updateCalculations);
-
-    if (submitBtn) {
-      submitBtn.addEventListener('click', async () => {
+    if (form) {
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
         const cName = String(nameInput?.value || '').trim();
         const cPhone = String(phoneInput?.value || '').trim();
         const cEmail = String(emailInput?.value || '').trim();
+        const deliveryType = document.querySelector('input[name="adminOrderDeliveryType"]:checked')?.value || 'pickup';
+        const paymentMethod = paymentMethodSelect ? paymentMethodSelect.value : 'cash';
 
-        if (!cName || cName.length < 2) {
+        if (!cName) {
           toast('Missing Name', 'Please enter customer name.', 'warning');
           nameInput?.focus();
           return;
         }
-        if (!cPhone || cPhone.length < 7) {
+        if (!cPhone) {
           toast('Missing Phone', 'Please enter a valid customer phone number.', 'warning');
           phoneInput?.focus();
           return;
         }
 
         if (!orderItems.length) {
-          // If a product is currently selected in the dropdown, auto-add it!
           if (variantSelect && variantSelect.value) {
             addCurrentItem(true);
           }
@@ -11796,31 +11773,34 @@
         }
         return;
       case 'download-influencer-report':
+      case 'download-influencer-report-csv':
       case 'download-influencer-report-html': {
-        const targetInfluencer = influencer || state.influencers.find((item) => Number(item.id) === Number(target?.dataset?.id || id));
-        if (targetInfluencer) {
+        const targetInfluencer = influencer ||
+          state.influencers.find((item) => Number(item.id) === Number(target?.dataset?.id || id)) ||
+          (Array.isArray(state.reports?.influencerReports) && state.reports.influencerReports.find((item) => Number(item.id) === Number(target?.dataset?.id || id))) ||
+          { id: Number(target?.dataset?.id || id), name: target?.dataset?.name || 'Influencer' };
+        if (targetInfluencer && targetInfluencer.id) {
           await downloadInfluencerReport(targetInfluencer);
         }
         return;
       }
-      case 'download-influencer-report-csv': {
-        const targetInfluencer = influencer || state.influencers.find((item) => Number(item.id) === Number(target?.dataset?.id || id));
-        if (targetInfluencer) {
-          await downloadInfluencerReportCsv(targetInfluencer);
-        }
-        return;
-      }
       case 'email-influencer-report': {
-        const targetInfluencer = influencer || state.influencers.find((item) => Number(item.id) === Number(target?.dataset?.id || id));
-        if (targetInfluencer) {
-          await emailInfluencerReport(targetInfluencer);
+        const targetInfluencer = influencer ||
+          state.influencers.find((item) => Number(item.id) === Number(target?.dataset?.id || id)) ||
+          (Array.isArray(state.reports?.influencerReports) && state.reports.influencerReports.find((item) => Number(item.id) === Number(target?.dataset?.id || id))) ||
+          { id: Number(target?.dataset?.id || id), name: target?.dataset?.name || 'Influencer' };
+        if (targetInfluencer && targetInfluencer.id) {
+          await emailInfluencerReport(targetInfluencer, '', target);
         }
         return;
       }
       case 'whatsapp-influencer-report': {
-        const targetInfluencer = influencer || state.influencers.find((item) => Number(item.id) === Number(target?.dataset?.id || id));
-        if (targetInfluencer) {
-          await whatsappInfluencerReport(targetInfluencer);
+        const targetInfluencer = influencer ||
+          state.influencers.find((item) => Number(item.id) === Number(target?.dataset?.id || id)) ||
+          (Array.isArray(state.reports?.influencerReports) && state.reports.influencerReports.find((item) => Number(item.id) === Number(target?.dataset?.id || id))) ||
+          { id: Number(target?.dataset?.id || id), name: target?.dataset?.name || 'Influencer' };
+        if (targetInfluencer && targetInfluencer.id) {
+          await whatsappInfluencerReport(targetInfluencer, '');
         }
         return;
       }

@@ -6038,8 +6038,9 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   }
 
   function normalizeMerchWhatsAppPhone(phone) {
-    const digits = String(phone || '').replace(/\D/g, '');
+    let digits = String(phone || '').replace(/\D/g, '');
     if (!digits) return '';
+    digits = digits.replace(/^0+/, '');
     if (digits.length === 10) return `91${digits}`;
     return digits;
   }
@@ -10765,7 +10766,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     }
 
     const influencer = report.influencer || {};
-    const recipientEmail = normalizeInfluencerEmail(influencer.email || req.body?.email);
+    const recipientEmail = normalizeInfluencerEmail(req.body?.email || influencer.email);
     if (!isValidMerchEmail(recipientEmail)) {
       return res.status(400).json({ message: 'Influencer email is required to send the report.' });
     }
@@ -10849,7 +10850,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     }
 
     const influencer = report.influencer || {};
-    const rawPhone = String(influencer.phone || req.body?.phone || '').trim();
+    const rawPhone = String(req.body?.phone || influencer.phone || '').trim();
     const cleanPhone = normalizeMerchWhatsAppPhone(rawPhone);
     if (!cleanPhone) {
       return res.status(400).json({ message: 'Influencer phone number is required to send via WhatsApp.' });
@@ -10877,7 +10878,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     ];
 
     const messageText = textLines.join('\n');
-    const shareUrl = `https://api.whatsapp.com/send?phone=${encodeURIComponent(cleanPhone)}&text=${encodeURIComponent(messageText)}`;
+    const shareUrl = `https://wa.me/${encodeURIComponent(cleanPhone)}?text=${encodeURIComponent(messageText)}`;
 
     let apiStatus = 'ready_for_web';
     try {
