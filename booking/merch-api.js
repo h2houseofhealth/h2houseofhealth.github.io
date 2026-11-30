@@ -7554,7 +7554,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       httpOnly: false,
     });
 
-    return res.redirect(`/merch/wellness-products/?coupon=${encodeURIComponent(ffCoupon.code)}&ff_slug=${encodeURIComponent(effectiveSlug)}#checkout`);
+    return res.redirect(`/merch/wellness-products/?coupon=${encodeURIComponent(ffCoupon.code)}&ff_slug=${encodeURIComponent(effectiveSlug)}`);
   });
 
   app.get('/api/merch/campaigns/resolve', (req, res) => {

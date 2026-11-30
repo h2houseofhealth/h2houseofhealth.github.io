@@ -2491,6 +2491,18 @@ function getWishlistProductPrice(item) {
       return;
     }
 
+    // If cart is empty, retain coupon code in state and storage without running pricing API
+    if (!state.cart || state.cart.length === 0) {
+      state.merchCouponCode = code;
+      state.merchCouponPreview = null;
+      state.merchCouponError = '';
+      saveCart();
+      if (els.cartCouponCode) els.cartCouponCode.value = code;
+      if (checkoutCoupon) checkoutCoupon.value = code;
+      renderMerchCouponPreview();
+      return;
+    }
+
     state.merchCouponLoading = true;
     try {
       const result = await api('/api/merch/preview-coupon', {
@@ -2530,7 +2542,7 @@ function getWishlistProductPrice(item) {
         showCheckoutNotice('Coupon applied', `${code} is ready for checkout.`);
       }
     } catch (error) {
-      clearMerchCoupon();
+      clearMerchCoupon({ preserveCode: Boolean(state.campaignAttribution?.couponCode) });
       state.merchCouponError = error.message || 'Unable to validate coupon.';
       if (!isSilent) {
         showCheckoutNotice('Coupon error', state.merchCouponError, { variant: 'error' });
@@ -2565,9 +2577,23 @@ function getWishlistProductPrice(item) {
       els.cartItems.innerHTML = '';
       els.cartFooter.hidden = true;
       els.cartEmpty.style.display = 'flex';
-      state.merchCouponCode = '';
+      const retainedCoupon = state.merchCouponCode || state.campaignAttribution?.couponCode || '';
+      state.merchCouponCode = retainedCoupon;
       state.merchCouponPreview = null;
       state.merchCouponError = '';
+      if (retainedCoupon) {
+        let couponMsg = els.cartEmpty.querySelector('.cart-empty__coupon-notice');
+        if (!couponMsg) {
+          couponMsg = document.createElement('p');
+          couponMsg.className = 'cart-empty__coupon-notice';
+          couponMsg.style.cssText = 'color: #0f766e; font-weight: 600; font-size: 13px; margin-top: 8px;';
+          els.cartEmpty.insertBefore(couponMsg, els.cartShopBtn);
+        }
+        couponMsg.textContent = `Coupon ${retainedCoupon} is active and will apply at checkout.`;
+      } else {
+        const couponMsg = els.cartEmpty.querySelector('.cart-empty__coupon-notice');
+        if (couponMsg) couponMsg.remove();
+      }
       renderMerchCouponPreview();
       return;
     }
@@ -2581,14 +2607,25 @@ function getWishlistProductPrice(item) {
     }
     const cartAvailableCoupons = document.getElementById('cartAvailableCoupons');
     if (cartAvailableCoupons) {
-      const coupons = (state.availableCoupons || []).filter(isPublicMerchCoupon);
+      const publicCoupons = (state.availableCoupons || []).filter(isPublicMerchCoupon);
+      const ffCouponCode = (state.campaignAttribution?.attributionType === 'friends_family' && state.campaignAttribution?.couponCode)
+        ? state.campaignAttribution.couponCode
+        : null;
+      const coupons = [...publicCoupons];
+      if (ffCouponCode && !coupons.some((c) => String(c.code).toUpperCase() === String(ffCouponCode).toUpperCase())) {
+        coupons.unshift({
+          code: ffCouponCode,
+          couponCategory: 'friends_family',
+          description: 'Friends & Family special offer',
+        });
+      }
       cartAvailableCoupons.hidden = coupons.length === 0;
       cartAvailableCoupons.innerHTML = coupons.length ? `
         <p class="cart-available-coupons__title">Available coupons</p>
         ${coupons.map((coupon) => `
           <button type="button" class="cart-available-coupon${String(coupon.code) === String(state.merchCouponCode) ? ' is-selected' : ''}" data-cart-coupon-code="${escapeHtml(coupon.code)}">
-            <span><strong>${escapeHtml(coupon.code)}</strong><small>${escapeHtml(coupon.couponCategory === 'festival' ? 'Festival coupon' : coupon.couponCategory === 'seasonal' ? 'Seasonal coupon' : 'Public coupon')}${coupon.description ? ` · ${escapeHtml(coupon.description)}` : ''}</small></span>
-            <b>${escapeHtml(getCouponDiscountLabel(coupon))}</b>
+            <span><strong>${escapeHtml(coupon.code)}</strong><small>${escapeHtml(coupon.couponCategory === 'friends_family' ? 'Friends & Family special offer' : coupon.couponCategory === 'festival' ? 'Festival coupon' : coupon.couponCategory === 'seasonal' ? 'Seasonal coupon' : 'Public coupon')}${coupon.description ? ` · ${escapeHtml(coupon.description)}` : ''}</small></span>
+            <b>${escapeHtml(coupon.couponCategory === 'friends_family' ? 'Special Discount' : getCouponDiscountLabel(coupon))}</b>
           </button>
         `).join('')}
       ` : '';
@@ -8486,11 +8523,11 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
 
     state.campaignAttribution = attribution;
 
-    // Only auto-seed the target product if the user directly arrived via an active campaign link
-    const isDirectCampaignLanding = Boolean(paramSlug);
-    if (isDirectCampaignLanding) {
-      const targetProductId = Number(attribution.targetProductId || 11);
-      const targetVariantId = Number(attribution.targetVariantId || 569);
+    // Only auto-seed the target product if the user directly arrived via an active influencer campaign link
+    const isDirectCampaignLanding = Boolean(paramSlug) && attribution.attributionType !== 'friends_family';
+    if (isDirectCampaignLanding && attribution.targetProductId && attribution.targetVariantId) {
+      const targetProductId = Number(attribution.targetProductId);
+      const targetVariantId = Number(attribution.targetVariantId);
       const bottleProduct = (state.products || []).find((p) => Number(p.id) === targetProductId)
         || (state.products || []).find((p) => p.slug === 'h2-water-bottle')
         || (state.products || []).find((p) => String(p.name || '').toLowerCase().includes('bottle'));
@@ -8520,9 +8557,10 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       }
     }
 
-    // Auto-apply coupon from campaign if not already applied
+    // Auto-apply coupon from campaign / friends_family if not already applied
     if (attribution.couponCode) {
       state.merchCouponCode = attribution.couponCode;
+      saveCart();
       if (state.cart && state.cart.length > 0) {
         await applyMerchCouponFromCart({ silent: true });
       }
