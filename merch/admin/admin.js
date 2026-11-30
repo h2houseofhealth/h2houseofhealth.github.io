@@ -8605,6 +8605,32 @@
     });
   }
 
+  function safeRender(viewKey, renderFn, containerEl) {
+    try {
+      renderFn();
+    } catch (renderError) {
+      console.error(`[Merch Admin Error] Error rendering view "${viewKey}":`, renderError);
+      if (containerEl && (containerEl.dataset.view === state.view || containerEl.classList.contains('is-active'))) {
+        const viewTitle = SECTION_TITLES[viewKey] || viewKey;
+        const errMsg = escapeHtml(renderError?.message || String(renderError));
+        containerEl.innerHTML = `
+          <div style="padding: 48px 24px; text-align: center; max-width: 640px; margin: 40px auto; background: #ffffff; border-radius: 16px; border: 1px solid #fee2e2; box-shadow: 0 10px 30px rgba(0,0,0,0.06);">
+            <div style="font-size: 42px; margin-bottom: 12px; line-height: 1;">⚠️</div>
+            <h3 style="margin: 0 0 10px; color: #991b1b; font-size: 20px; font-weight: 700;">Unable to render ${escapeHtml(viewTitle)}</h3>
+            <p style="margin: 0 0 16px; color: #4b5563; font-size: 14px; line-height: 1.6;">A temporary error occurred while displaying this section:</p>
+            <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 12px; text-align: left; font-family: monospace; font-size: 12px; color: #991b1b; word-break: break-all; margin-bottom: 24px;">
+              ${errMsg}
+            </div>
+            <div style="display: flex; gap: 12px; justify-content: center; flex-wrap: wrap;">
+              <button type="button" onclick="location.reload()" style="background: var(--admin-accent, #c96d4b); color: #ffffff; border: none; padding: 10px 20px; border-radius: 8px; font-weight: 600; font-size: 14px; cursor: pointer;">Reload Page</button>
+              <button type="button" onclick="localStorage.clear(); sessionStorage.clear(); location.reload();" style="background: #f3f4f6; color: #374151; border: 1px solid #d1d5db; padding: 10px 20px; border-radius: 8px; font-weight: 600; font-size: 14px; cursor: pointer;">Clear Cache & Refresh</button>
+            </div>
+          </div>
+        `;
+      }
+    }
+  }
+
   function renderAll() {
     els.pageTitle.textContent = SECTION_TITLES[state.view] || 'Dashboard';
     if (els.profileAvatar) els.profileAvatar.textContent = initials(state.currentUser?.name || 'H2');
@@ -8617,17 +8643,32 @@
       view.classList.toggle('is-active', view.dataset.view === state.view);
     });
 
-    renderDashboard();
-    renderProducts();
-    renderTrash();
-    renderOffers();
-    renderCategories();
-    renderOrders();
-    renderCustomers();
-    renderCoupons();
-    renderInfluencers();
-    renderReports();
-    renderSettings();
+    const viewList = [
+      { id: 'dashboard', fn: renderDashboard, el: els.dashboardView },
+      { id: 'products', fn: renderProducts, el: els.productsView },
+      { id: 'trash', fn: renderTrash, el: els.trashView },
+      { id: 'offers', fn: renderOffers, el: els.offersView },
+      { id: 'categories', fn: renderCategories, el: els.categoriesView },
+      { id: 'orders', fn: renderOrders, el: els.ordersView },
+      { id: 'customers', fn: renderCustomers, el: els.customersView },
+      { id: 'coupons', fn: renderCoupons, el: els.couponsView },
+      { id: 'influencers', fn: renderInfluencers, el: els.influencersView },
+      { id: 'reports', fn: renderReports, el: els.reportsView },
+      { id: 'settings', fn: renderSettings, el: els.settingsView },
+    ];
+
+    // Priority 1: Render active view first so user sees their view immediately
+    const activeView = viewList.find((v) => v.id === state.view);
+    if (activeView) {
+      safeRender(activeView.id, activeView.fn, activeView.el);
+    }
+
+    // Priority 2: Safely render all other views in isolation
+    for (const v of viewList) {
+      if (v.id !== state.view) {
+        safeRender(v.id, v.fn, v.el);
+      }
+    }
   }
 
   async function updateOrderOnServer(order, payload) {
@@ -12477,7 +12518,11 @@
     try {
       setSidebarCollapsed(localStorage.getItem('adminSidebarCollapsed') === '1');
     } catch (_) {}
-    renderAll();
+    try {
+      renderAll();
+    } catch (renderError) {
+      console.error('[Merch Admin Error] Initial renderAll failed:', renderError);
+    }
     loadDashboardStats();
     loadHypeData();
     loadProductData();
@@ -12497,6 +12542,24 @@
       loadReportData({ silent: true });
     }, 30000);
   }
+
+  window.addEventListener('error', (event) => {
+    console.error('[Merch Admin Global Error]', event.error || event.message);
+    const activeViewEl = document.querySelector('.admin-view.is-active');
+    if (activeViewEl && (!activeViewEl.innerHTML || activeViewEl.innerHTML.trim() === '')) {
+      activeViewEl.innerHTML = `
+        <div style="padding: 48px 24px; text-align: center; max-width: 640px; margin: 40px auto; background: #ffffff; border-radius: 16px; border: 1px solid #fee2e2; box-shadow: 0 10px 30px rgba(0,0,0,0.06);">
+          <div style="font-size: 42px; margin-bottom: 12px; line-height: 1;">⚠️</div>
+          <h3 style="margin: 0 0 10px; color: #991b1b; font-size: 20px; font-weight: 700;">Something went wrong loading this page</h3>
+          <p style="margin: 0 0 16px; color: #4b5563; font-size: 14px; line-height: 1.6;">${escapeHtml(event.message || 'An unexpected error prevented this view from rendering.')}</p>
+          <div style="display: flex; gap: 12px; justify-content: center; flex-wrap: wrap;">
+            <button type="button" onclick="location.reload()" style="background: var(--admin-accent, #c96d4b); color: #ffffff; border: none; padding: 10px 20px; border-radius: 8px; font-weight: 600; font-size: 14px; cursor: pointer;">Reload Page</button>
+            <button type="button" onclick="localStorage.clear(); sessionStorage.clear(); location.reload();" style="background: #f3f4f6; color: #374151; border: 1px solid #d1d5db; padding: 10px 20px; border-radius: 8px; font-weight: 600; font-size: 14px; cursor: pointer;">Clear Cache & Refresh</button>
+          </div>
+        </div>
+      `;
+    }
+  });
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);

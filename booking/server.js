@@ -977,7 +977,15 @@ app.get([
 });
 
 app.use('/booking', express.static(path.join(__dirname)));
-app.use('/merch', express.static(path.join(WEBSITE_ROOT, 'merch')));
+app.use('/merch', express.static(path.join(WEBSITE_ROOT, 'merch'), {
+  setHeaders: (res, filePath) => {
+    if (filePath.endsWith('.js') || filePath.endsWith('.css') || filePath.endsWith('.html')) {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    }
+  },
+}));
 app.use('/uploads', express.static(uploadsDir));
 
 const merchImageUpload = multer({
