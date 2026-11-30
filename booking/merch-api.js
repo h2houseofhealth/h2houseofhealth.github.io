@@ -3462,6 +3462,73 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       </html>`;
   }
 
+  function buildInfluencerReportCsv(report) {
+    const influencer = report?.influencer || {};
+    const summary = report?.summary || {};
+    const commission = report?.commission || {};
+    const couponRows = Array.isArray(report?.couponPerformance) ? report.couponPerformance : [];
+    const orderRows = Array.isArray(report?.salesHistory?.items) ? report.salesHistory.items : [];
+    const commissionRows = Array.isArray(report?.commissionHistory) ? report.commissionHistory : [];
+    const periodLabel = report?.periodLabel || 'all available dates';
+
+    const lines = [
+      ['H2 HOUSE OF HEALTH - INFLUENCER PERFORMANCE REPORT'],
+      ['Influencer Name', influencer.name || ''],
+      ['Handle', influencer.handle || ''],
+      ['Email', influencer.email || ''],
+      ['Phone', influencer.phone || ''],
+      ['Status', Number(influencer.active ?? 1) === 1 ? 'Active' : 'Inactive'],
+      ['Period', periodLabel],
+      ['Generated At', report?.generatedAt || new Date().toISOString()],
+      [],
+      ['SUMMARY METRICS'],
+      ['Metric', 'Value'],
+      ['Total Orders Referred', summary.totalOrdersReferred || influencer.totalOrders || 0],
+      ['Total Sales Generated', formatMerchCurrency(summary.totalSalesGenerated || influencer.revenue || 0)],
+      ['Total Commission Earned', formatMerchCurrency(summary.totalCommissionEarned || commission.totalEarned || influencer.commission || 0)],
+      ['Commission Paid', formatMerchCurrency(summary.commissionPaid || commission.totalPaid || influencer.paidCommission || 0)],
+      ['Commission Pending', formatMerchCurrency(summary.commissionPending || Math.max(0, (summary.totalCommissionEarned || 0) - (summary.commissionPaid || 0)))],
+      ['Conversion Rate (%)', `${summary.conversionRate || '0'}%`],
+      ['Average Order Value', formatMerchCurrency(summary.averageOrderValue || 0)],
+      [],
+      ['COUPON PERFORMANCE'],
+      ['Coupon Code', 'Discount Type', 'Usage Count', 'Sales Generated', 'Commission Earned'],
+      ...(couponRows.length ? couponRows.map((c) => [
+        c.code || '',
+        c.discountType || 'flat',
+        c.usageCount || 0,
+        formatMerchCurrency(c.revenueGenerated || 0),
+        formatMerchCurrency(c.commissionEarned || c.commission || 0),
+      ]) : [['No coupon activity', '', '', '', '']]),
+      [],
+      ['ATTRIBUTED SALES HISTORY'],
+      ['Order Number', 'Date', 'Customer Name', 'Coupon Used', 'Status', 'Payment Status', 'Order Amount', 'Commission Earned'],
+      ...(orderRows.length ? orderRows.map((o) => [
+        o.orderNumber || o.id || '',
+        String(o.orderDate || o.createdAt || '').slice(0, 10),
+        o.customerName || 'Customer',
+        o.couponUsed || '',
+        o.orderStatus || '',
+        o.paymentStatus || '',
+        formatMerchCurrency(o.orderAmount || 0),
+        formatMerchCurrency(o.commissionEarned || o.commissionAmount || 0),
+      ]) : [['No order history', '', '', '', '', '', '', '']]),
+      [],
+      ['COMMISSION PAYMENT HISTORY'],
+      ['Date', 'Amount', 'Status', 'Payment Method', 'Reference Number', 'Note'],
+      ...(commissionRows.length ? commissionRows.map((p) => [
+        String(p.paymentDate || '').slice(0, 10),
+        formatMerchCurrency(p.amount || 0),
+        p.status || '',
+        p.paymentMethod || '',
+        p.referenceNumber || '',
+        p.note || '',
+      ]) : [['No commission payments recorded', '', '', '', '', '']]),
+    ];
+
+    return lines.map((row) => row.map(escapeCsvValue).join(',')).join('\n');
+  }
+
   function getMerchProductVariants(productIds = [], { includeInactive = false, includeDeleted = false } = {}) {
     const ids = Array.isArray(productIds)
       ? productIds.map((value) => Number(value)).filter((value) => Number.isInteger(value))
@@ -4855,6 +4922,11 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
           couponUsage: influencer.couponUsage,
           commissionRate: influencer.commissionRate,
           commission: influencer.commission,
+          paidCommission: influencer.paidCommission || 0,
+          pendingCommission: Math.max(0, Number(influencer.commission || 0) - Number(influencer.paidCommission || 0)),
+          email: influencer.email || '',
+          phone: influencer.phone || '',
+          active: influencer.active,
         }))
         .sort((left, right) => right.revenue - left.revenue || right.orders - left.orders),
       recentPayments,
@@ -9090,6 +9162,47 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     return res.json(dashboard);
   });
 
+  app.get('/api/merch/influencer-dashboard/report', requireMerchAuth, (req, res) => {
+    const influencer = getInfluencerByEmail(req.user?.email);
+    if (!influencer || Number(influencer.active ?? 1) !== 1) {
+      return res.status(403).json({ message: 'Influencer access is not available for this account' });
+    }
+
+    const period = getInfluencerReportPeriod(req.query);
+    const report = buildInfluencerAdminReport(influencer.id, {
+      startDate: period.startDate,
+      endDate: period.endDate,
+      search: req.query?.search || '',
+      status: req.query?.status || '',
+    });
+    if (!report) {
+      return res.status(404).json({ message: 'Report data not found' });
+    }
+
+    const format = String(req.query?.format || 'csv').toLowerCase();
+    const slug = String(influencer.name || influencer.handle || 'influencer')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'influencer';
+
+    if (format === 'html') {
+      const html = buildInfluencerAdminReportHtml(report);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="h2-creator-report-${slug}.html"`);
+      return res.send(html);
+    }
+
+    if (format === 'json') {
+      return res.json({ report });
+    }
+
+    const csv = buildInfluencerReportCsv(report);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="h2-creator-report-${slug}.csv"`);
+    return res.send(csv);
+  });
+
   app.patch('/api/merch/profile', requireMerchAuth, (req, res) => {
     const profile = syncMerchGuestOrdersForUser(req.user) || ensureMerchCustomerProfileForUser(req.user);
     if (!profile) {
@@ -10598,6 +10711,42 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     res.json({ report });
   });
 
+  app.get('/api/merch/admin/influencers/:id/report/download', requireAdmin, (req, res) => {
+    const influencerId = Number(req.params.id);
+    if (!Number.isInteger(influencerId) || influencerId <= 0) {
+      return res.status(400).json({ message: 'Invalid influencer id' });
+    }
+    const period = getInfluencerReportPeriod(req.query);
+    const report = buildInfluencerAdminReport(influencerId, {
+      startDate: period.startDate,
+      endDate: period.endDate,
+      search: req.query?.search || '',
+      status: req.query?.status || '',
+    });
+    if (!report) {
+      return res.status(404).json({ message: 'Influencer not found' });
+    }
+
+    const format = String(req.query?.format || 'csv').toLowerCase();
+    const slug = String(report.influencer?.name || report.influencer?.handle || `influencer-${influencerId}`)
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || `influencer-${influencerId}`;
+
+    if (format === 'html') {
+      const html = buildInfluencerAdminReportHtml(report);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="merch-influencer-report-${slug}.html"`);
+      return res.send(html);
+    }
+
+    const csv = buildInfluencerReportCsv(report);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="merch-influencer-report-${slug}.csv"`);
+    return res.send(csv);
+  });
+
   app.post('/api/merch/admin/influencers/:id/report/email', requireAdmin, async (req, res) => {
     const influencerId = Number(req.params.id);
     if (!Number.isInteger(influencerId) || influencerId <= 0) {
@@ -10616,15 +10765,9 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     }
 
     const influencer = report.influencer || {};
-    const recipientEmail = normalizeInfluencerEmail(influencer.email);
+    const recipientEmail = normalizeInfluencerEmail(influencer.email || req.body?.email);
     if (!isValidMerchEmail(recipientEmail)) {
       return res.status(400).json({ message: 'Influencer email is required to send the report.' });
-    }
-
-    const transporter = getMerchReportTransporter();
-    const fromEmail = String(process.env.SMTP_FROM || process.env.SMTP_USER || '').trim();
-    if (!transporter || !fromEmail) {
-      return res.status(500).json({ message: 'Email service is not configured.' });
     }
 
     const subject = `Merch influencer report - ${String(influencer.name || 'Influencer').trim()}`;
@@ -10637,8 +10780,9 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       `Revenue: ${formatMerchCurrency(report.summary?.totalSalesGenerated || 0)}`,
       `Commission earned: ${formatMerchCurrency(report.summary?.totalCommissionEarned || 0)}`,
       `Commission paid: ${formatMerchCurrency(report.summary?.commissionPaid || 0)}`,
+      `Pending balance: ${formatMerchCurrency(report.summary?.commissionPending || 0)}`,
       '',
-      'A detailed HTML report is attached for review.',
+      'A detailed report is attached below for your records.',
     ].join('\n');
     const html = buildInfluencerAdminReportHtml(report);
     const attachmentSlug = String(influencer.name || `influencer-${influencerId}`)
@@ -10648,26 +10792,129 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       .replace(/^-+|-+$/g, '') || `influencer-${influencerId}`;
     const attachmentName = `merch-influencer-report-${attachmentSlug}.html`;
 
+    const transporter = getMerchReportTransporter();
+    const fromEmail = String(process.env.SMTP_FROM || process.env.SMTP_USER || process.env.MAIL_FROM || 'support@h2houseofhealth.com').trim();
+
     try {
-      await transporter.sendMail({
-        from: fromEmail,
-        to: recipientEmail,
-        subject,
-        text,
-        html,
-        attachments: [
-          {
-            filename: attachmentName,
-            content: html,
-            contentType: 'text/html',
-          },
-        ],
-      });
-      res.json({ message: 'Influencer report emailed successfully.', recipientEmail });
+      if (transporter && fromEmail) {
+        await transporter.sendMail({
+          from: fromEmail,
+          to: recipientEmail,
+          subject,
+          text,
+          html,
+          attachments: [
+            {
+              filename: attachmentName,
+              content: html,
+              contentType: 'text/html',
+            },
+          ],
+        });
+        return res.json({ message: `Influencer report emailed successfully to ${recipientEmail}.`, recipientEmail });
+      }
+
+      if (typeof sendMerchEmail === 'function') {
+        await sendMerchEmail({
+          to: recipientEmail,
+          subject,
+          text,
+          html,
+        });
+        return res.json({ message: `Influencer report emailed successfully to ${recipientEmail}.`, recipientEmail });
+      }
+
+      return res.status(500).json({ message: 'Email service is not configured.' });
     } catch (error) {
       console.error('Failed to send influencer report email:', error);
       res.status(500).json({ message: error.message || 'Unable to send influencer report email.' });
     }
+  });
+
+  app.post('/api/merch/admin/influencers/:id/report/whatsapp', requireAdmin, async (req, res) => {
+    const influencerId = Number(req.params.id);
+    if (!Number.isInteger(influencerId) || influencerId <= 0) {
+      return res.status(400).json({ message: 'Invalid influencer id' });
+    }
+
+    const period = getInfluencerReportPeriod(req.body || {});
+    const report = buildInfluencerAdminReport(influencerId, {
+      startDate: period.startDate,
+      endDate: period.endDate,
+      search: req.body?.search || '',
+      status: req.body?.status || '',
+    });
+    if (!report) {
+      return res.status(404).json({ message: 'Influencer not found' });
+    }
+
+    const influencer = report.influencer || {};
+    const rawPhone = String(influencer.phone || req.body?.phone || '').trim();
+    const cleanPhone = normalizeMerchWhatsAppPhone(rawPhone);
+    if (!cleanPhone) {
+      return res.status(400).json({ message: 'Influencer phone number is required to send via WhatsApp.' });
+    }
+
+    const periodLabel = String(report.periodLabel || 'all available dates');
+    const summary = report.summary || {};
+    const couponList = Array.isArray(report.couponPerformance) && report.couponPerformance.length
+      ? report.couponPerformance.map((c) => c.code).filter(Boolean).join(', ')
+      : 'None';
+
+    const textLines = [
+      `*H2 House of Health - Influencer Performance Report*`,
+      `Hello ${String(influencer.name || 'Partner').trim()}! Here is your latest performance report summary:`,
+      ``,
+      `📅 *Period:* ${periodLabel}`,
+      `📦 *Orders Referred:* ${summary.totalOrdersReferred || 0}`,
+      `💰 *Sales Generated:* ${formatMerchCurrency(summary.totalSalesGenerated || 0)}`,
+      `🏷️ *Active Coupons:* ${couponList}`,
+      `💵 *Commission Earned:* ${formatMerchCurrency(summary.totalCommissionEarned || 0)}`,
+      `✅ *Commission Paid:* ${formatMerchCurrency(summary.commissionPaid || 0)}`,
+      `⏳ *Pending Balance:* ${formatMerchCurrency(summary.commissionPending || 0)}`,
+      ``,
+      `Thank you for being a valued H2 partner! Let us know if you need any assistance.`
+    ];
+
+    const messageText = textLines.join('\n');
+    const shareUrl = `https://api.whatsapp.com/send?phone=${encodeURIComponent(cleanPhone)}&text=${encodeURIComponent(messageText)}`;
+
+    let apiStatus = 'ready_for_web';
+    try {
+      const waConfig = getMerchWhatsAppConfig();
+      if (waConfig.enabled && waConfig.accessToken && waConfig.phoneNumberId) {
+        const response = await fetch(`https://graph.facebook.com/${waConfig.apiVersion}/${waConfig.phoneNumberId}/messages`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${waConfig.accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            messaging_product: 'whatsapp',
+            recipient_type: 'individual',
+            to: cleanPhone,
+            type: 'text',
+            text: { preview_url: false, body: messageText },
+          }),
+        });
+        const json = await response.json().catch(() => ({}));
+        if (response.ok && json.messages) {
+          apiStatus = 'sent_via_api';
+        }
+      }
+    } catch (waErr) {
+      console.warn('[Merch] WhatsApp API direct dispatch failed, relying on share URL:', waErr.message);
+    }
+
+    res.json({
+      success: true,
+      shareUrl,
+      recipientPhone: cleanPhone,
+      influencerName: influencer.name,
+      text: messageText,
+      apiStatus,
+      message: `WhatsApp report prepared for ${influencer.name || 'influencer'}. Click to send.`,
+    });
   });
 
   // ─── ADMIN: Record Influencer Commission Payment & Send Invoices ───

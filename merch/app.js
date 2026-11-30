@@ -3695,6 +3695,10 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
             <h4>Premium creator analytics</h4>
           </div>
           <div class="influencer-dashboard-actions">
+            <button type="button" class="btn btn-outline account-action-btn" data-account-action="download-influencer-report" style="display:inline-flex;align-items:center;gap:6px;">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+              Download Report
+            </button>
             <button type="button" class="btn btn-outline account-action-btn" data-account-action="influencer-back">Back to account</button>
             <label class="influencer-month-select">
               <span>Month</span>
@@ -5014,6 +5018,77 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       } catch {
         prompt('Copy your Instagram story link:', url);
       }
+      return;
+    }
+
+    if (action === 'download-influencer-report') {
+      try {
+        const monthQuery = state.influencerSalesMonth && state.influencerSalesMonth !== 'all'
+          ? `?month=${encodeURIComponent(state.influencerSalesMonth)}&format=csv`
+          : '?format=csv';
+        const res = await fetch(buildApiUrl(`/api/merch/influencer-dashboard/report${monthQuery}`), {
+          credentials: 'include',
+        });
+        if (res.ok) {
+          const csvText = await res.text();
+          const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          const monthSlug = state.influencerSalesMonth && state.influencerSalesMonth !== 'all' ? `-${state.influencerSalesMonth}` : '';
+          link.download = `h2-creator-performance-report${monthSlug}.csv`;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          URL.revokeObjectURL(url);
+          showCheckoutNotice('Report downloaded', 'Your performance report has been downloaded successfully.');
+          return;
+        }
+      } catch (err) {
+        console.warn('Backend report download fallback:', err);
+      }
+
+      const dashboard = state.influencerDashboard || {};
+      const summary = dashboard.summary || {};
+      const salesRows = getInfluencerSalesRows();
+      const csvLines = [
+        ['H2 HOUSE OF HEALTH - CREATOR PERFORMANCE REPORT'],
+        ['Creator', state.currentUser?.name || 'Creator'],
+        ['Email', state.currentUser?.email || ''],
+        ['Selected Month', state.influencerSalesMonth || 'All months'],
+        ['Generated At', new Date().toISOString()],
+        [],
+        ['SUMMARY METRICS'],
+        ['Metric', 'Value'],
+        ['Orders Referred', summary.totalOrdersReferred || 0],
+        ['Sales Generated', formatMoneyFromPaise(summary.totalSalesGenerated || 0)],
+        ['Commission Earned', formatMoneyFromPaise(summary.totalCommissionEarned || 0)],
+        ['Commission Paid', formatMoneyFromPaise(summary.commissionPaid || 0)],
+        ['Commission Pending', formatMoneyFromPaise(summary.commissionPending || 0)],
+        [],
+        ['REFERRAL ORDERS'],
+        ['Order Number', 'Date', 'Customer', 'Coupon Used', 'Status', 'Order Amount', 'Commission Earned'],
+        ...salesRows.map((row) => [
+          row.orderNumber || row.id || '',
+          row.orderDate || '',
+          row.customerName || 'Customer',
+          row.couponUsed || '',
+          row.orderStatus || '',
+          formatMoneyFromPaise(row.orderAmount || 0),
+          formatMoneyFromPaise(row.commissionEarned || 0),
+        ]),
+      ];
+      const csvText = csvLines.map((line) => line.map((c) => `"${String(c || '').replace(/"/g, '""')}"`).join(',')).join('\n');
+      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'h2-creator-performance-report.csv';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      showCheckoutNotice('Report downloaded', 'Your performance report has been downloaded.');
       return;
     }
 

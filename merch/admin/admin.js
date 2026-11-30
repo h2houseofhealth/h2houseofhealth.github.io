@@ -1353,12 +1353,17 @@
     const canEmail = Boolean(String(influencer?.email || '').trim());
     const emailTitle = canEmail ? '' : ' title="Add an email address before sending a report."';
     const emailDisabled = canEmail ? '' : ' disabled';
+    const canWhatsapp = Boolean(String(influencer?.phone || '').trim());
+    const whatsappTitle = canWhatsapp ? '' : ' title="Add a phone number before sending via WhatsApp."';
+    const whatsappDisabled = canWhatsapp ? '' : ' disabled';
 
     return `
       <button class="admin-action-link" type="button" data-action="edit-influencer" data-id="${id}">Edit Influencer</button>
       <button class="admin-action-link" type="button" data-action="view-influencer-report" data-id="${id}">View Report</button>
-      <button class="admin-action-link" type="button" data-action="download-influencer-report" data-id="${id}">Download Report</button>
+      <button class="admin-action-link" type="button" data-action="download-influencer-report-csv" data-id="${id}">Download CSV</button>
+      <button class="admin-action-link" type="button" data-action="download-influencer-report" data-id="${id}">Download HTML</button>
       <button class="admin-action-link" type="button" data-action="email-influencer-report" data-id="${id}"${emailTitle}${emailDisabled}>Send to Email</button>
+      <button class="admin-action-link" type="button" data-action="whatsapp-influencer-report" data-id="${id}"${whatsappTitle}${whatsappDisabled}>Send via WhatsApp</button>
     `;
   }
 
@@ -1420,7 +1425,17 @@
         title: `${report?.influencer?.name || influencer.name || 'Influencer'} Report`,
         subtitle: 'Individual influencer report',
         body: buildInfluencerReportModalBody(report),
-        footer: '<button class="admin-btn admin-btn--ghost" type="button" data-action="close-modal">Close</button>',
+        footer: `
+          <div style="display:flex;justify-content:space-between;align-items:center;width:100%;flex-wrap:wrap;gap:8px;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report-csv" data-id="${influencer.id}">📥 Download CSV</button>
+              <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report-html" data-id="${influencer.id}">📄 Download HTML</button>
+              <button class="admin-btn admin-btn--soft admin-btn--sm" type="button" data-action="email-influencer-report" data-id="${influencer.id}">✉️ Send to Email</button>
+              <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="whatsapp-influencer-report" data-id="${influencer.id}" style="background:#25D366;border-color:#25D366;color:#fff;">💬 Send via WhatsApp</button>
+            </div>
+            <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="close-modal">Close</button>
+          </div>
+        `,
         size: 'lg',
       });
     } catch (error) {
@@ -1848,6 +1863,32 @@
     }
   }
 
+  async function downloadInfluencerReportCsv(influencer, month = '') {
+    if (!influencer) return;
+    try {
+      const query = month ? `?month=${encodeURIComponent(month)}&format=csv` : '?format=csv';
+      let token = '';
+      try {
+        token = localStorage.getItem('booking_portal_auth_token') || '';
+      } catch {}
+      const response = await fetch(`/api/merch/admin/influencers/${encodeURIComponent(influencer.id)}/report/download${query}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!response.ok) {
+        throw new Error(`Failed to download report (${response.status})`);
+      }
+      const csvText = await response.text();
+      downloadMerchReportFile(
+        buildInfluencerReportFilename(influencer, 'csv'),
+        csvText,
+        'text/csv;charset=utf-8'
+      );
+      toast('Download ready', `${influencer.name}'s CSV report has been downloaded.`, 'success');
+    } catch (error) {
+      toast('Download failed', error.message || 'Unable to download the influencer CSV report.', 'warning');
+    }
+  }
+
   async function emailInfluencerReport(influencer, month = '') {
     if (!influencer) return;
     if (!String(influencer.email || '').trim()) {
@@ -1859,11 +1900,48 @@
       await apiRequest(`/api/merch/admin/influencers/${encodeURIComponent(influencer.id)}/report/email`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ month: month || null }),
+        body: JSON.stringify({
+          month: month || null,
+          startDate: state.reportFrom || null,
+          endDate: state.reportTo || null,
+        }),
       });
       toast('Report emailed', `A detailed report was sent to ${influencer.email}.`, 'success');
     } catch (error) {
       toast('Email failed', error.message || 'Unable to send the influencer report email.', 'danger');
+    }
+  }
+
+  async function whatsappInfluencerReport(influencer, month = '') {
+    if (!influencer) return;
+    if (!String(influencer.phone || '').trim()) {
+      toast('Phone unavailable', `${influencer.name} does not have a phone number on file for WhatsApp.`, 'warning');
+      return;
+    }
+
+    try {
+      const result = await apiRequest(`/api/merch/admin/influencers/${encodeURIComponent(influencer.id)}/report/whatsapp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          month: month || null,
+          startDate: state.reportFrom || null,
+          endDate: state.reportTo || null,
+        }),
+      });
+
+      if (result?.shareUrl) {
+        window.open(result.shareUrl, '_blank');
+        toast(
+          'WhatsApp Opened',
+          `Report summary prepared for ${influencer.name} (${result.recipientPhone || influencer.phone}). Opening WhatsApp chat...`,
+          'success'
+        );
+      } else {
+        toast('WhatsApp ready', result.message || 'WhatsApp message generated.', 'success');
+      }
+    } catch (error) {
+      toast('WhatsApp failed', error.message || 'Unable to prepare WhatsApp message.', 'danger');
     }
   }
 
@@ -2213,6 +2291,7 @@
     reportFrom: daysAgo(29),
     reportTo: toISODate(today),
     reportFormat: 'csv',
+    reportInfluencerId: '',
     settings: {
       storeName: 'House Merch',
       supportEmail: 'support@h2health.in',
@@ -6108,6 +6187,21 @@
       .sort((left, right) => getCouponRedemptionCount(right) - getCouponRedemptionCount(left))
       .slice(0, 5);
 
+    const allInfluencerList = (state.influencers && state.influencers.length)
+      ? state.influencers
+      : influencerReports;
+    const selectedReportInfluencerId = Number(state.reportInfluencerId || 0);
+    const selectedReportInfluencer = allInfluencerList.find((inf) => Number(inf.id) === selectedReportInfluencerId) || null;
+    const selectedInfStats = selectedReportInfluencer
+      ? (influencerReports.find((r) => Number(r.id) === Number(selectedReportInfluencer.id)) || selectedReportInfluencer)
+      : null;
+    const selectedInfOrders = selectedReportInfluencer
+      ? (state.orders || []).filter((o) => Number(o.influencerId) === Number(selectedReportInfluencer.id))
+      : [];
+    const displayedMonthlyReports = selectedReportInfluencerId
+      ? monthlyInfluencerReports.filter((r) => Number(r.influencerId || r.id) === selectedReportInfluencerId)
+      : monthlyInfluencerReports;
+
     els.reportsView.innerHTML = `
       <section class="admin-section">
         <div class="admin-section__head">
@@ -6246,47 +6340,130 @@
           </section>
 
           <section class="admin-card" id="influencer-report" style="margin-top:18px;">
-            <div class="admin-card__head">
-              <h3 class="admin-card__title">Influencer Report</h3>
-              <p class="admin-card__sub">Orders, revenue, coupon usage, and commission from stored influencer attribution</p>
+            <div class="admin-card__head" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+              <div>
+                <h3 class="admin-card__title">${selectedReportInfluencer ? `Individual Influencer Report: ${escapeHtml(selectedReportInfluencer.name)}` : 'Influencer Performance Reports'}</h3>
+                <p class="admin-card__sub">${selectedReportInfluencer ? `${escapeHtml(selectedReportInfluencer.handle || 'Creator')} &bull; ${escapeHtml(selectedReportInfluencer.email || 'No email')} &bull; ${escapeHtml(selectedReportInfluencer.phone || 'No phone')}` : 'View individual creator analytics, send reports via Email/WhatsApp, and download CSV/HTML'}</p>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <label style="font-size:12px;font-weight:600;color:var(--admin-muted, #6b7280);">Select Influencer:</label>
+                <select class="admin-select" data-input="reportInfluencerId" style="min-width:210px;">
+                  <option value="">All Influencers (Overview)</option>
+                  ${allInfluencerList.map((inf) => `<option value="${inf.id}" ${Number(inf.id) === selectedReportInfluencerId ? 'selected' : ''}>${escapeHtml(inf.name)} (${escapeHtml(inf.handle || '')})</option>`).join('')}
+                </select>
+                ${selectedReportInfluencer ? '<button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="reset-report-influencer">All Influencers</button>' : ''}
+              </div>
             </div>
-            <div class="admin-card__body admin-table-wrap">
-              ${influencerReports.length ? `
-                <table class="admin-table">
-                  <thead>
-                    <tr>
-                      <th>Influencer</th>
-                      <th>Coupons</th>
-                      <th>Orders</th>
-                      <th>Revenue</th>
-                      <th>Coupon Usage</th>
-                      <th>Commission</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${influencerReports.map((row) => `
+
+            ${selectedReportInfluencer && selectedInfStats ? `
+              <div class="admin-card__body">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:18px;background:rgba(174,84,49,0.06);padding:12px 16px;border-radius:10px;border:1px solid rgba(174,84,49,0.18);">
+                  <div>
+                    <span style="font-size:13px;font-weight:700;color:var(--admin-primary, #ae5431);">Actions for ${escapeHtml(selectedReportInfluencer.name)}</span>
+                  </div>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="view-influencer-report" data-id="${selectedReportInfluencer.id}">👁️ View Full Report</button>
+                    <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report-csv" data-id="${selectedReportInfluencer.id}">📥 Download CSV</button>
+                    <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report-html" data-id="${selectedReportInfluencer.id}">📄 Download HTML</button>
+                    <button class="admin-btn admin-btn--soft admin-btn--sm" type="button" data-action="email-influencer-report" data-id="${selectedReportInfluencer.id}">✉️ Send via Email</button>
+                    <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="whatsapp-influencer-report" data-id="${selectedReportInfluencer.id}" style="background:#25D366;border-color:#25D366;color:#fff;">💬 Send via WhatsApp</button>
+                  </div>
+                </div>
+
+                <div class="admin-grid admin-grid--stats" style="margin-bottom:18px;">
+                  <article class="admin-stat"><p class="admin-stat__label">Orders Referred</p><p class="admin-stat__value">${formatCount(selectedInfStats.orders || selectedInfStats.totalOrders || 0)}</p></article>
+                  <article class="admin-stat"><p class="admin-stat__label">Sales Generated</p><p class="admin-stat__value">${money(selectedInfStats.revenue || 0)}</p></article>
+                  <article class="admin-stat"><p class="admin-stat__label">Commission Earned</p><p class="admin-stat__value">${money(selectedInfStats.commission || 0)}</p></article>
+                  <article class="admin-stat"><p class="admin-stat__label">Commission Paid</p><p class="admin-stat__value">${money(selectedInfStats.paidCommission || 0)}</p></article>
+                  <article class="admin-stat"><p class="admin-stat__label">Pending Balance</p><p class="admin-stat__value">${money(selectedInfStats.pendingCommission ?? Math.max(0, Number(selectedInfStats.commission || 0) - Number(selectedInfStats.paidCommission || 0)))}</p></article>
+                </div>
+
+                <div style="margin-bottom:18px;">
+                  <h4 style="font-size:13px;font-weight:700;margin:0 0 8px;text-transform:uppercase;letter-spacing:0.5px;color:#6b7280;">Assigned Coupons</h4>
+                  <div class="admin-chip-row">${renderCouponChips(selectedInfStats.coupons || selectedReportInfluencer.coupons || [])}</div>
+                </div>
+
+                <div class="admin-table-wrap">
+                  <h4 style="font-size:13px;font-weight:700;margin:0 0 10px;text-transform:uppercase;letter-spacing:0.5px;color:#6b7280;">Attributed Orders (${selectedInfOrders.length})</h4>
+                  ${selectedInfOrders.length ? `
+                    <table class="admin-table">
+                      <thead>
+                        <tr>
+                          <th>Order</th>
+                          <th>Date</th>
+                          <th>Customer</th>
+                          <th>Coupon</th>
+                          <th>Status</th>
+                          <th>Total</th>
+                          <th>Commission</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${selectedInfOrders.map((ord) => `
+                          <tr>
+                            <td><strong>${escapeHtml(ord.orderNumber || ord.id)}</strong></td>
+                            <td>${escapeHtml(dateLabel(ord.createdAt || ord.orderDate || ''))}</td>
+                            <td>${escapeHtml(ord.customerName || 'Customer')}</td>
+                            <td>${escapeHtml(ord.couponCode || '—')}</td>
+                            <td><span class="admin-badge admin-badge--neutral">${escapeHtml(getStatusLabel(ord.status))}</span></td>
+                            <td><strong>${money(ord.totalAmount || 0)}</strong></td>
+                            <td>${money(ord.commissionAmountPaise || 0)}</td>
+                          </tr>
+                        `).join('')}
+                      </tbody>
+                    </table>
+                  ` : '<p class="admin-table__muted">No attributed orders recorded in the current filter.</p>'}
+                </div>
+              </div>
+            ` : `
+              <div class="admin-card__body admin-table-wrap">
+                ${influencerReports.length ? `
+                  <table class="admin-table">
+                    <thead>
                       <tr>
-                        <td><strong>${escapeHtml(row.name)}</strong><br><span class="admin-table__muted">${escapeHtml(row.handle || '')}</span></td>
-                        <td><div class="admin-chip-row">${renderCouponChips(row.coupons)}</div></td>
-                        <td>${formatCount(row.orders)}</td>
-                        <td><strong>${money(row.revenue)}</strong></td>
-                        <td>${formatCount(row.couponUsage)}</td>
-                        <td>${money(row.commission)}<br><span class="admin-table__muted">Fixed per order</span></td>
+                        <th>Influencer</th>
+                        <th>Coupons</th>
+                        <th>Orders</th>
+                        <th>Revenue</th>
+                        <th>Coupon Usage</th>
+                        <th>Commission</th>
+                        <th>Actions</th>
                       </tr>
-                    `).join('')}
-                  </tbody>
-                </table>
-              ` : renderEmptyState('No influencer attribution yet', 'Assign coupons to influencers and capture merch orders to populate this report.')}
-            </div>
+                    </thead>
+                    <tbody>
+                      ${influencerReports.map((row) => `
+                        <tr>
+                          <td><strong>${escapeHtml(row.name)}</strong><br><span class="admin-table__muted">${escapeHtml(row.handle || '')}</span></td>
+                          <td><div class="admin-chip-row">${renderCouponChips(row.coupons)}</div></td>
+                          <td>${formatCount(row.orders)}</td>
+                          <td><strong>${money(row.revenue)}</strong></td>
+                          <td>${formatCount(row.couponUsage)}</td>
+                          <td>${money(row.commission)}<br><span class="admin-table__muted">Fixed per order</span></td>
+                          <td style="white-space:nowrap;">
+                            <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                              <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="view-influencer-report" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="View individual report details">👁️ View</button>
+                              <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report-csv" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="Download CSV report">📥 CSV</button>
+                              <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report-html" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="Download HTML report">📄 HTML</button>
+                              <button class="admin-btn admin-btn--soft admin-btn--sm" type="button" data-action="email-influencer-report" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="Send report via Email">✉️ Email</button>
+                              <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="whatsapp-influencer-report" data-id="${row.id}" style="padding:2px 8px;font-size:11px;background:#25D366;border-color:#25D366;color:#fff;" title="Send report via WhatsApp">💬 WhatsApp</button>
+                            </div>
+                          </td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                ` : renderEmptyState('No influencer attribution yet', 'Assign coupons to influencers and capture merch orders to populate this report.')}
+              </div>
+            `}
           </section>
 
           <section class="admin-card" id="monthly-influencer-report" style="margin-top:18px;">
             <div class="admin-card__head">
               <h3 class="admin-card__title">Monthly Influencer Breakdown</h3>
-              <p class="admin-card__sub">Month-wise sales and commission by influencer</p>
+              <p class="admin-card__sub">${selectedReportInfluencer ? `Month-wise breakdown for ${escapeHtml(selectedReportInfluencer.name)}` : 'Month-wise sales and commission by influencer'}</p>
             </div>
             <div class="admin-card__body admin-table-wrap">
-              ${monthlyInfluencerReports.length ? `
+              ${displayedMonthlyReports.length ? `
                 <table class="admin-table">
                   <thead>
                     <tr>
@@ -6300,7 +6477,7 @@
                     </tr>
                   </thead>
                   <tbody>
-                    ${monthlyInfluencerReports.map((row) => `
+                    ${displayedMonthlyReports.map((row) => `
                       <tr>
                         <td><strong>${escapeHtml(row.monthLabel || row.month)}</strong></td>
                         <td>${escapeHtml(row.name || '')}</td>
@@ -11534,9 +11711,13 @@
       case 'edit-influencer':
         renderEntityFormModal('influencer', influencer);
         return;
-      case 'view-influencer-report':
-        await viewInfluencerReport(influencer);
+      case 'view-influencer-report': {
+        const targetInfluencer = influencer || state.influencers.find((item) => Number(item.id) === Number(target?.dataset?.id || id));
+        if (targetInfluencer) {
+          await viewInfluencerReport(targetInfluencer);
+        }
         return;
+      }
       case 'toggle-influencer':
         if (influencer) {
           if (influencer.active) {
@@ -11574,14 +11755,37 @@
         }
         return;
       case 'download-influencer-report':
-        if (influencer) {
-          await downloadInfluencerReport(influencer);
+      case 'download-influencer-report-html': {
+        const targetInfluencer = influencer || state.influencers.find((item) => Number(item.id) === Number(target?.dataset?.id || id));
+        if (targetInfluencer) {
+          await downloadInfluencerReport(targetInfluencer);
         }
         return;
-      case 'email-influencer-report':
-        if (influencer) {
-          await emailInfluencerReport(influencer);
+      }
+      case 'download-influencer-report-csv': {
+        const targetInfluencer = influencer || state.influencers.find((item) => Number(item.id) === Number(target?.dataset?.id || id));
+        if (targetInfluencer) {
+          await downloadInfluencerReportCsv(targetInfluencer);
         }
+        return;
+      }
+      case 'email-influencer-report': {
+        const targetInfluencer = influencer || state.influencers.find((item) => Number(item.id) === Number(target?.dataset?.id || id));
+        if (targetInfluencer) {
+          await emailInfluencerReport(targetInfluencer);
+        }
+        return;
+      }
+      case 'whatsapp-influencer-report': {
+        const targetInfluencer = influencer || state.influencers.find((item) => Number(item.id) === Number(target?.dataset?.id || id));
+        if (targetInfluencer) {
+          await whatsappInfluencerReport(targetInfluencer);
+        }
+        return;
+      }
+      case 'reset-report-influencer':
+        state.reportInfluencerId = '';
+        renderReports();
         return;
       case 'export-report':
         downloadCurrentReport();
@@ -11741,9 +11945,12 @@
     if (inputKey === 'orderStatusFrom' || inputKey === 'orderStatusTo') {
       return;
     }
-    if (inputKey === 'reportFrom' || inputKey === 'reportTo' || inputKey === 'reportFormat') {
+    if (inputKey === 'reportFrom' || inputKey === 'reportTo' || inputKey === 'reportFormat' || inputKey === 'reportInfluencerId') {
       renderReports();
-      loadReportData();
+      if (inputKey !== 'reportInfluencerId') {
+        loadReportData();
+      }
+      return;
     }
   }
 
