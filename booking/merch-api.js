@@ -743,6 +743,10 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       payment_method TEXT NOT NULL DEFAULT 'online',
       payment_status TEXT NOT NULL DEFAULT 'pending',
       stock_deducted INTEGER NOT NULL DEFAULT 0,
+      is_internal_test INTEGER NOT NULL DEFAULT 0,
+      internal_test_reason TEXT,
+      internal_test_marked_by TEXT,
+      internal_test_marked_at TEXT,
       razorpay_order_id TEXT,
       razorpay_payment_id TEXT,
       shipping_address TEXT,
@@ -963,6 +967,18 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   }
   if (!hasColumn('merch_orders', 'cancellation_reason')) {
     db.exec('ALTER TABLE merch_orders ADD COLUMN cancellation_reason TEXT');
+  }
+  if (!hasColumn('merch_orders', 'is_internal_test')) {
+    db.exec('ALTER TABLE merch_orders ADD COLUMN is_internal_test INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!hasColumn('merch_orders', 'internal_test_reason')) {
+    db.exec('ALTER TABLE merch_orders ADD COLUMN internal_test_reason TEXT');
+  }
+  if (!hasColumn('merch_orders', 'internal_test_marked_by')) {
+    db.exec('ALTER TABLE merch_orders ADD COLUMN internal_test_marked_by TEXT');
+  }
+  if (!hasColumn('merch_orders', 'internal_test_marked_at')) {
+    db.exec('ALTER TABLE merch_orders ADD COLUMN internal_test_marked_at TEXT');
   }
   if (!hasColumn('merch_orders', 'stock_deducted')) {
     db.exec('ALTER TABLE merch_orders ADD COLUMN stock_deducted INTEGER NOT NULL DEFAULT 0');
@@ -1806,21 +1822,52 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     `).get(normalizedCode);
   }
 
+  function buildReportableInfluencerOrderSql(alias = 'mo') {
+    const p = alias ? `${alias}.` : '';
+    return `(
+      COALESCE(${p}is_internal_test, 0) = 0
+      AND LOWER(COALESCE(${p}status, 'pending')) NOT IN ('cancelled', 'refunded', 'failed')
+      AND LOWER(COALESCE(${p}payment_status, 'pending')) IN ('paid', 'cod_pending')
+      AND NOT (
+        LOWER(COALESCE(${p}payment_method, 'online')) = 'online'
+        AND LOWER(COALESCE(${p}payment_status, 'pending')) = 'pending'
+        AND (${p}razorpay_payment_id IS NULL OR TRIM(${p}razorpay_payment_id) = '')
+      )
+      AND UPPER(COALESCE(${p}order_number, '')) NOT LIKE '%TEST%'
+      AND UPPER(COALESCE(${p}order_number, '')) NOT LIKE '%SMOKE%'
+      AND LOWER(COALESCE(${p}customer_name, '')) NOT LIKE '%test%'
+      AND LOWER(COALESCE(${p}guest_name, '')) NOT LIKE '%test%'
+      AND LOWER(COALESCE(${p}customer_email, '')) NOT LIKE '%test%'
+      AND LOWER(COALESCE(${p}guest_email, '')) NOT LIKE '%test%'
+      AND LOWER(COALESCE(${p}customer_email, '')) NOT LIKE '%@example.com'
+      AND LOWER(COALESCE(${p}guest_email, '')) NOT LIKE '%@example.com'
+      AND LOWER(COALESCE(${p}customer_email, '')) NOT LIKE '%@h2houseofhealth.local'
+      AND LOWER(COALESCE(${p}guest_email, '')) NOT LIKE '%@h2houseofhealth.local'
+      AND LOWER(COALESCE(${p}razorpay_order_id, '')) NOT LIKE 'order\\_test\\_%' ESCAPE '\\'
+      AND LOWER(COALESCE(${p}razorpay_payment_id, '')) NOT LIKE 'pay\\_test\\_%' ESCAPE '\\'
+      AND NOT (COALESCE(${p}total_amount, 0) > 0 AND COALESCE(${p}total_amount, 0) <= 100)
+    )`;
+  }
+
   function getInfluencerCouponRows(influencerIds = []) {
     const ids = Array.from(new Set(
       influencerIds.map((value) => Number(value)).filter((value) => Number.isInteger(value) && value > 0)
     ));
     if (!ids.length) return [];
+    const reportableSql = buildReportableInfluencerOrderSql('mo');
     return db.prepare(`
       SELECT c.id, c.code, c.description, c.discount_type AS discountType, c.discount_value AS discountValue,
              c.commission_type AS commissionType, c.commission_rate AS commissionRate,
              c.commission_per_order_paise AS commissionPerOrderPaise,
              c.applies_to AS appliesTo,
              c.active, c.is_active AS isActive, c.influencer_id AS influencerId,
-             COUNT(CASE WHEN mo.status NOT IN ('cancelled', 'refunded', 'failed') THEN mo.id END) AS usageCount,
-             COALESCE(SUM(CASE WHEN mo.status NOT IN ('cancelled', 'refunded', 'failed') AND mo.payment_status IN ('paid', 'cod_pending') THEN mo.total_amount ELSE 0 END), 0) AS revenue
+             COUNT(mo.id) AS usageCount,
+             COALESCE(SUM(mo.total_amount), 0) AS revenue
       FROM coupons c
-      LEFT JOIN merch_orders mo ON mo.coupon_id = c.id AND mo.influencer_id = c.influencer_id
+      LEFT JOIN merch_orders mo
+        ON (mo.coupon_id = c.id OR LOWER(TRIM(COALESCE(mo.coupon_code, ''))) = LOWER(TRIM(c.code)))
+       AND mo.influencer_id = c.influencer_id
+       AND ${reportableSql}
       WHERE c.portal = 'merch'
         AND c.influencer_id IN (${ids.map(() => '?').join(', ')})
       GROUP BY c.id
@@ -1833,15 +1880,18 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       influencerIds.map((value) => Number(value)).filter((value) => Number.isInteger(value) && value > 0)
     ));
     if (!ids.length) return [];
+    const reportableSql = buildReportableInfluencerOrderSql('');
     return db.prepare(`
       SELECT influencer_id AS influencerId,
              COUNT(*) AS totalOrders,
-             COALESCE(SUM(CASE WHEN payment_status IN ('paid', 'cod_pending') THEN total_amount ELSE 0 END), 0) AS revenue,
-             COALESCE(SUM(CASE WHEN status NOT IN ('cancelled', 'refunded', 'failed') AND payment_status IN ('paid', 'cod_pending') THEN commission_amount_paise ELSE 0 END), 0) AS totalCommissionEarned,
-             COALESCE(SUM(CASE WHEN status NOT IN ('cancelled', 'refunded', 'failed') AND coupon_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS couponUsage
+             COALESCE(SUM(CASE WHEN LOWER(COALESCE(payment_status, '')) = 'paid' THEN 1 ELSE 0 END), 0) AS paidOrders,
+             COALESCE(SUM(CASE WHEN LOWER(COALESCE(payment_status, '')) = 'cod_pending' THEN 1 ELSE 0 END), 0) AS codPendingOrders,
+             COALESCE(SUM(total_amount), 0) AS revenue,
+             COALESCE(SUM(commission_amount_paise), 0) AS totalCommissionEarned,
+             COALESCE(SUM(CASE WHEN coupon_id IS NOT NULL OR TRIM(COALESCE(coupon_code, '')) != '' THEN 1 ELSE 0 END), 0) AS couponUsage
       FROM merch_orders
       WHERE influencer_id IN (${ids.map(() => '?').join(', ')})
-        AND payment_status IN ('paid', 'cod_pending')
+        AND ${reportableSql}
       GROUP BY influencer_id
     `).all(...ids);
   }
@@ -1908,6 +1958,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         revenue: Number(coupon.revenue || 0),
       })),
       totalOrders: Number(stats.totalOrders || 0),
+      confirmedPaidOrders: Number(stats.paidOrders ?? stats.totalOrders ?? 0),
+      codPendingOrders: Number(stats.codPendingOrders || 0),
       revenue,
       couponUsage: Number(stats.couponUsage || 0),
       activeCampaigns: coupons.filter((coupon) => Number(coupon.isActive ?? coupon.active ?? 0) === 1).length,
@@ -2989,6 +3041,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const influencerId = Number(influencer.id);
     const commissionPerOrderPaise = Math.max(0, Math.round(Number(influencer.commissionPerOrderPaise || influencer.commission_per_order_paise || 0)));
 
+    const reportableSql = buildReportableInfluencerOrderSql('mo');
     const coupons = db.prepare(`
       SELECT c.id, c.code, c.description, c.discount_type AS discountType, c.discount_value AS discountValue,
              c.commission_type AS commissionType, c.commission_rate AS commissionRate,
@@ -3003,11 +3056,12 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     `).all(influencerId).map((coupon) => {
       const usageStats = db.prepare(`
         SELECT COUNT(*) AS total,
-               COALESCE(SUM(CASE WHEN mo.status NOT IN ('cancelled', 'refunded', 'failed') AND mo.payment_status IN ('paid', 'cod_pending') THEN mo.total_amount ELSE 0 END), 0) AS revenue,
-               COALESCE(COUNT(CASE WHEN mo.status NOT IN ('cancelled', 'refunded', 'failed') AND mo.payment_status IN ('paid', 'cod_pending') THEN 1 END), 0) AS orders
+               COALESCE(SUM(mo.total_amount), 0) AS revenue,
+               COUNT(*) AS orders
         FROM merch_orders mo
         WHERE mo.influencer_id = ?
           AND (mo.coupon_id = ? OR LOWER(TRIM(mo.coupon_code)) = LOWER(TRIM(?)))
+          AND ${reportableSql}
       `).get(influencerId, Number(coupon.id), String(coupon.code || ''));
       const maxRedemptions = Number(coupon.maxRedemptions || 0);
       const usageCount = Number(usageStats.total || 0);
@@ -3033,16 +3087,21 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       };
     });
 
-    const orderRows = db.prepare(`
+    const rawOrderRows = db.prepare(`
       SELECT mo.id, mo.order_number AS orderNumber, mo.customer_name AS customerName, mo.customer_email AS customerEmail,
+             mo.guest_name AS guestName, mo.guest_email AS guestEmail,
              mo.is_guest AS isGuest, mo.status, mo.payment_status AS paymentStatus,
-             mo.payment_method AS paymentMethod, mo.razorpay_payment_id AS paymentReference,
+             mo.payment_method AS paymentMethod, mo.razorpay_order_id AS razorpayOrderId,
+             mo.razorpay_payment_id AS paymentReference,
+             mo.is_internal_test AS isInternalTest, mo.internal_test_reason AS internalTestReason,
              mo.total_amount AS totalAmount, mo.discount_amount AS discountAmount, mo.commission_amount_paise AS commissionAmountPaise,
              mo.coupon_id AS couponId, mo.coupon_code AS couponCode, mo.created_at AS createdAt
       FROM merch_orders mo
       WHERE mo.influencer_id = ?
       ORDER BY datetime(mo.created_at) DESC, mo.id DESC
     `).all(influencerId);
+    // Filter strictly to eligible confirmed orders BEFORE building any KPIs, charts, product metrics, or sales history.
+    const orderRows = rawOrderRows.filter((order) => isReportableInfluencerOrder(order));
     const orderIds = orderRows.map((order) => Number(order.id));
     const itemRows = orderIds.length
       ? db.prepare(`
@@ -3065,9 +3124,10 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       const items = itemsByOrderId.get(Number(order.id)) || [];
       const orderStatus = String(order.status || 'pending').toLowerCase();
       const paymentStatus = String(order.paymentStatus || 'pending').toLowerCase();
-      const isActiveOrder = !['cancelled', 'refunded', 'failed'].includes(orderStatus);
-      const isCommissionableOrder = isActiveOrder && ['paid', 'cod_pending'].includes(paymentStatus);
-      const commissionEarned = isCommissionableOrder ? Math.max(0, Number(order.commissionAmountPaise || 0)) : 0;
+      const paymentMethod = String(order.paymentMethod || 'online').toLowerCase();
+      const isCodPending = paymentStatus === 'cod_pending';
+      const paymentLabel = isCodPending ? 'COD Pending (Awaiting Collection)' : 'Paid';
+      const commissionEarned = Math.max(0, Number(order.commissionAmountPaise || 0));
       const productSummary = items.length
         ? items.map((item) => `${String(item.productName || 'Item')} x${Number(item.quantity || 0)}`).join(', ')
         : 'Merch order';
@@ -3075,9 +3135,9 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       const monthKey = String(orderDate || '').slice(0, 7);
       if (monthKey) {
         const entry = monthlyMap.get(monthKey) || { sales: 0, commission: 0, orders: 0 };
-        if (isCommissionableOrder) entry.sales += Number(order.totalAmount || 0);
+        entry.sales += Number(order.totalAmount || 0);
         entry.commission += commissionEarned;
-        if (isActiveOrder) entry.orders += 1;
+        entry.orders += 1;
         monthlyMap.set(monthKey, entry);
       }
       const normalizedEmail = normalizeMerchCustomerEmail(order.customerEmail);
@@ -3102,6 +3162,10 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         commissionEarned,
         orderStatus,
         paymentStatus,
+        paymentMethod,
+        paymentReference: String(order.paymentReference || ''),
+        isCodPending,
+        paymentLabel,
       };
     });
 
@@ -3116,7 +3180,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       if (start && String(order.orderDate || '').slice(0, 10) < start) return false;
       if (end && String(order.orderDate || '').slice(0, 10) > end) return false;
       if (!searchTerm) return true;
-      return [order.orderNumber, order.productSummary, order.customerName, order.couponUsed, order.orderStatus, order.paymentStatus]
+      return [order.orderNumber, order.productSummary, order.customerName, order.couponUsed, order.orderStatus, order.paymentStatus, order.paymentLabel]
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(searchTerm));
     });
@@ -3128,11 +3192,14 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const offset = (currentPage - 1) * pageLimit;
     const pagedOrders = filteredOrders.slice(offset, offset + pageLimit);
 
-    const paidOrders = allOrders.filter((order) => !['cancelled', 'refunded', 'failed'].includes(String(order.orderStatus || '').toLowerCase()) && ['paid', 'cod_pending'].includes(String(order.paymentStatus || '').toLowerCase()));
-    const activeOrders = allOrders.filter((order) => !['cancelled', 'refunded'].includes(String(order.orderStatus || '').toLowerCase()));
-    const salesGenerated = paidOrders.reduce((sum, order) => sum + Number(order.orderAmount || 0), 0);
-    const totalOrdersReferred = activeOrders.length;
-    const commissionEarned = paidOrders.reduce((sum, order) => sum + Math.max(0, Number(order.commissionEarned || 0)), 0);
+    const confirmedOrders = allOrders;
+    const paidOnlyOrders = confirmedOrders.filter((order) => String(order.paymentStatus || '').toLowerCase() === 'paid');
+    const codPendingOrders = confirmedOrders.filter((order) => String(order.paymentStatus || '').toLowerCase() === 'cod_pending');
+    const salesGenerated = confirmedOrders.reduce((sum, order) => sum + Number(order.orderAmount || 0), 0);
+    const paidSalesGenerated = paidOnlyOrders.reduce((sum, order) => sum + Number(order.orderAmount || 0), 0);
+    const codPendingSalesValue = codPendingOrders.reduce((sum, order) => sum + Number(order.orderAmount || 0), 0);
+    const totalOrdersReferred = confirmedOrders.length;
+    const commissionEarned = confirmedOrders.reduce((sum, order) => sum + Math.max(0, Number(order.commissionEarned || 0)), 0);
     const commissionPayments = getInfluencerCommissionPayments(influencerId);
     const commissionPaidFromPayments = commissionPayments
       .filter((payment) => ['paid', 'processed', 'completed', 'settled'].includes(String(payment.status || '').toLowerCase()))
@@ -3141,11 +3208,11 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const commissionPaid = Math.max(commissionPaidFromPayments, commissionPaidRecorded);
     const commissionPending = Math.max(0, commissionEarned - commissionPaid);
     const activeCoupons = coupons.filter((coupon) => Number(coupon.active) === 1).length;
-    const couponUsage = allOrders.filter((order) => !['cancelled', 'refunded', 'failed'].includes(String(order.orderStatus || '').toLowerCase()) && Boolean(order.couponUsed)).length;
-    const conversionRate = totalOrdersReferred ? Math.round((paidOrders.length / totalOrdersReferred) * 1000) / 10 : 0;
-    const averageOrderValue = paidOrders.length ? Math.round(salesGenerated / paidOrders.length) : 0;
+    const couponUsage = confirmedOrders.filter((order) => Boolean(order.couponUsed)).length;
+    const conversionRate = totalOrdersReferred ? Math.round((confirmedOrders.length / totalOrdersReferred) * 1000) / 10 : 0;
+    const averageOrderValue = totalOrdersReferred ? Math.round(salesGenerated / totalOrdersReferred) : 0;
     const repeatCustomerCount = [...customerEmailCounts.values()].filter((count) => count > 1).length;
-    const repeatCustomerPercentage = allOrders.length ? Math.round((repeatCustomerCount / allOrders.length) * 1000) / 10 : 0;
+    const repeatCustomerPercentage = totalOrdersReferred ? Math.round((repeatCustomerCount / totalOrdersReferred) * 1000) / 10 : 0;
 
     const monthlyTrend = [...monthlyMap.entries()]
       .sort(([left], [right]) => String(left).localeCompare(String(right)))
@@ -3181,12 +3248,19 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     return {
       influencer: serializeInfluencer(influencer, coupons, {
         totalOrders: totalOrdersReferred,
+        paidOrders: paidOnlyOrders.length,
+        codPendingOrders: codPendingOrders.length,
         revenue: salesGenerated,
+        totalCommissionEarned: commissionEarned,
         couponUsage,
       }, commissionPayments),
       summary: {
         totalSalesGenerated: salesGenerated,
+        paidSalesGenerated,
+        codPendingSalesValue,
         totalOrdersReferred,
+        confirmedPaidOrders: paidOnlyOrders.length,
+        codPendingOrders: codPendingOrders.length,
         totalCommissionEarned: commissionEarned,
         commissionPending,
         commissionPaid,
@@ -3214,8 +3288,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         SELECT c.id, c.slug, c.name, c.coupon_code AS couponCode, c.target_product_id AS targetProductId,
                c.target_variant_id AS targetVariantId, c.target_variant_ids AS targetVariantIds, c.is_active AS isActive, c.created_at AS createdAt,
                (SELECT COUNT(*) FROM merch_campaign_clicks WHERE campaign_id = c.id) AS clicksCount,
-               (SELECT COUNT(*) FROM merch_orders WHERE campaign_id = c.id AND payment_status IN ('paid', 'cod_pending')) AS ordersCount,
-               (SELECT COALESCE(SUM(total_amount), 0) FROM merch_orders WHERE campaign_id = c.id AND payment_status IN ('paid', 'cod_pending')) AS revenuePaise
+               (SELECT COUNT(*) FROM merch_orders mo WHERE mo.campaign_id = c.id AND ${reportableSql}) AS ordersCount,
+               (SELECT COALESCE(SUM(mo.total_amount), 0) FROM merch_orders mo WHERE mo.campaign_id = c.id AND ${reportableSql}) AS revenuePaise
         FROM merch_campaigns c
         WHERE c.influencer_id = ? AND c.is_active = 1
         ORDER BY c.created_at DESC
@@ -3300,11 +3374,19 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const generatedAt = report?.generatedAt || new Date().toISOString();
     const periodLabel = report?.periodLabel || 'all available dates';
 
+    const totalOrders = summary.totalOrdersReferred ?? influencer.totalOrders ?? 0;
+    const paidOrdersCount = summary.confirmedPaidOrders ?? Math.max(0, totalOrders - Number(summary.codPendingOrders || 0));
+    const codOrdersCount = Number(summary.codPendingOrders || 0);
+    const ordersDisplay = codOrdersCount > 0 ? `${totalOrders} (${paidOrdersCount} Paid, ${codOrdersCount} COD Pending)` : totalOrders;
+    const totalSales = summary.totalSalesGenerated ?? influencer.revenue ?? 0;
+    const totalCommission = summary.totalCommissionEarned ?? commission.totalEarned ?? influencer.commission ?? 0;
+    const totalPaid = summary.commissionPaid ?? commission.totalPaid ?? influencer.paidCommission ?? 0;
+
     const summaryCards = [
-      ['Orders', summary.totalOrdersReferred || influencer.totalOrders || 0],
-      ['Revenue', formatMerchCurrency(summary.totalSalesGenerated || influencer.revenue || 0)],
-      ['Commission Earned', formatMerchCurrency(summary.totalCommissionEarned || commission.totalEarned || influencer.commission || 0)],
-      ['Commission Paid', formatMerchCurrency(summary.commissionPaid || commission.totalPaid || influencer.paidCommission || 0)],
+      ['Confirmed Orders', ordersDisplay],
+      ['Sales Generated', formatMerchCurrency(totalSales)],
+      ['Commission Earned', formatMerchCurrency(totalCommission)],
+      ['Commission Paid', formatMerchCurrency(totalPaid)],
     ];
 
     const renderRows = (rows, emptyMessage, colCount, renderRow) => (rows.length ? rows.map(renderRow).join('') : `<tr><td colspan="${colCount}">${escapeHtml(emptyMessage)}</td></tr>`);
@@ -3425,7 +3507,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
                     <td>${escapeHtml(String(row.orderDate || '').slice(0, 10) || '-')}</td>
                     <td>${escapeHtml(row.customerName || '-')}</td>
                     <td>${escapeHtml(row.couponUsed || '-')}</td>
-                    <td>${escapeHtml(row.paymentStatus || row.orderStatus || '-')}</td>
+                    <td>${escapeHtml(row.paymentLabel || (String(row.paymentStatus || '').toLowerCase() === 'cod_pending' ? 'COD Pending (Awaiting Collection)' : (row.paymentStatus || row.orderStatus || '-')))}</td>
                     <td>${escapeHtml(formatMerchCurrency(row.orderAmount || 0))}</td>
                   </tr>
                 `)}
@@ -3483,13 +3565,15 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       [],
       ['SUMMARY METRICS'],
       ['Metric', 'Value'],
-      ['Total Orders Referred', summary.totalOrdersReferred || influencer.totalOrders || 0],
-      ['Total Sales Generated', formatMerchCurrency(summary.totalSalesGenerated || influencer.revenue || 0)],
-      ['Total Commission Earned', formatMerchCurrency(summary.totalCommissionEarned || commission.totalEarned || influencer.commission || 0)],
-      ['Commission Paid', formatMerchCurrency(summary.commissionPaid || commission.totalPaid || influencer.paidCommission || 0)],
-      ['Commission Pending', formatMerchCurrency(summary.commissionPending || Math.max(0, (summary.totalCommissionEarned || 0) - (summary.commissionPaid || 0)))],
-      ['Conversion Rate (%)', `${summary.conversionRate || '0'}%`],
-      ['Average Order Value', formatMerchCurrency(summary.averageOrderValue || 0)],
+      ['Total Orders Referred', summary.totalOrdersReferred ?? influencer.totalOrders ?? 0],
+      ['Confirmed Paid Orders', summary.confirmedPaidOrders ?? Math.max(0, Number(summary.totalOrdersReferred ?? influencer.totalOrders ?? 0) - Number(summary.codPendingOrders || 0))],
+      ['COD Pending Orders (Awaiting Collection)', summary.codPendingOrders ?? 0],
+      ['Total Sales Generated', formatMerchCurrency(summary.totalSalesGenerated ?? influencer.revenue ?? 0)],
+      ['Total Commission Earned', formatMerchCurrency(summary.totalCommissionEarned ?? commission.totalEarned ?? influencer.commission ?? 0)],
+      ['Commission Paid', formatMerchCurrency(summary.commissionPaid ?? commission.totalPaid ?? influencer.paidCommission ?? 0)],
+      ['Commission Pending', formatMerchCurrency(summary.commissionPending ?? Math.max(0, Number(summary.totalCommissionEarned ?? 0) - Number(summary.commissionPaid ?? 0)))],
+      ['Conversion Rate (%)', `${summary.conversionRate ?? '0'}%`],
+      ['Average Order Value', formatMerchCurrency(summary.averageOrderValue ?? 0)],
       [],
       ['COUPON PERFORMANCE'],
       ['Coupon Code', 'Discount Type', 'Usage Count', 'Sales Generated', 'Commission Earned'],
@@ -3509,7 +3593,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         o.customerName || 'Customer',
         o.couponUsed || '',
         o.orderStatus || '',
-        o.paymentStatus || '',
+        o.paymentLabel || (String(o.paymentStatus || '').toLowerCase() === 'cod_pending' ? 'COD Pending (Awaiting Collection)' : (o.paymentStatus || '')),
         formatMerchCurrency(o.orderAmount || 0),
         formatMerchCurrency(o.commissionEarned || o.commissionAmount || 0),
       ]) : [['No order history', '', '', '', '', '', '', '']]),
@@ -4219,6 +4303,10 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       paymentMethod: String(order.paymentMethod || order.payment_method || 'online'),
       paymentStatus: String(order.paymentStatus || order.payment_status || 'pending'),
       stockDeducted: Number(order.stockDeducted ?? order.stock_deducted ?? 0) === 1,
+      isInternalTest: Number(order.isInternalTest ?? order.is_internal_test ?? 0) === 1,
+      internalTestReason: order.internalTestReason || order.internal_test_reason || null,
+      internalTestMarkedBy: order.internalTestMarkedBy || order.internal_test_marked_by || null,
+      internalTestMarkedAt: order.internalTestMarkedAt || order.internal_test_marked_at || null,
       fulfillmentStatus,
       isFulfillmentBlocked,
       hasStockShortage: Boolean(
@@ -4329,20 +4417,42 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
 
   function isTestMerchOrder(order) {
     if (!order) return false;
+    if (Number(order.isInternalTest ?? order.is_internal_test ?? 0) === 1 || order.isInternalTest === true) return true;
     const orderNumber = String(order.orderNumber || order.order_number || '').trim().toUpperCase();
     const customerName = String(order.customerName || order.customer_name || '').trim().toLowerCase();
     const customerEmail = String(order.customerEmail || order.customer_email || '').trim().toLowerCase();
     const guestName = String(order.guestName || order.guest_name || '').trim().toLowerCase();
     const guestEmail = String(order.guestEmail || order.guest_email || '').trim().toLowerCase();
+    const razorpayOrderId = String(order.razorpayOrderId || order.razorpay_order_id || '').trim().toLowerCase();
+    const razorpayPaymentId = String(order.razorpayPaymentId || order.razorpay_payment_id || order.paymentReference || '').trim().toLowerCase();
     const totalAmount = Number(order.totalAmount ?? order.total_amount ?? 0);
 
     if (orderNumber.includes('TEST') || orderNumber.includes('SMOKE')) return true;
+    if (razorpayOrderId.startsWith('order_test_') || razorpayPaymentId.startsWith('pay_test_')) return true;
     if (customerName.includes('test') || guestName.includes('test')) return true;
     if (customerEmail.includes('test') || guestEmail.includes('test')) return true;
     if (customerEmail.endsWith('@example.com') || guestEmail.endsWith('@example.com')) return true;
     if (customerEmail.endsWith('@h2houseofhealth.local') || guestEmail.endsWith('@h2houseofhealth.local')) return true;
     if (totalAmount > 0 && totalAmount <= 100) return true;
     return false;
+  }
+
+  function isAbandonedMerchCheckout(order) {
+    if (!order) return false;
+    const paymentMethod = String(order.paymentMethod || order.payment_method || 'online').trim().toLowerCase();
+    const paymentStatus = String(order.paymentStatus || order.payment_status || 'pending').trim().toLowerCase();
+    const paymentId = String(order.razorpayPaymentId || order.razorpay_payment_id || order.paymentReference || '').trim();
+    return paymentMethod === 'online' && paymentStatus === 'pending' && !paymentId;
+  }
+
+  function isReportableInfluencerOrder(order) {
+    if (!order) return false;
+    if (isTestMerchOrder(order)) return false;
+    if (isAbandonedMerchCheckout(order)) return false;
+    const orderStatus = String(order.status || order.orderStatus || 'pending').trim().toLowerCase();
+    if (['cancelled', 'refunded', 'failed'].includes(orderStatus)) return false;
+    const paymentStatus = String(order.paymentStatus || order.payment_status || 'pending').trim().toLowerCase();
+    return paymentStatus === 'paid' || paymentStatus === 'cod_pending';
   }
 
   function isTestMerchCustomer(customer) {
@@ -4362,11 +4472,6 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const isPaid = ['paid', 'cod_pending', 'refunded'].includes(paymentStatus);
 
     if (!includeUnpaid && !isPaid) return false;
-
-    const status = String(order?.status || '').trim().toLowerCase();
-    if (!isPaid && !['processing', 'shipped', 'delivered', 'cancelled', 'returned'].includes(status)) {
-      return false;
-    }
     return true;
   }
 
@@ -4410,7 +4515,10 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
              mo.shipping_charge AS shippingCharge, mo.discount_amount AS discountAmount, mo.commission_amount_paise AS commissionAmountPaise, mo.coupon_id AS couponId,
              mo.coupon_code AS couponCode, mo.influencer_id AS influencerId, mi.name AS influencerName,
              mi.handle AS influencerHandle, mo.total_amount AS totalAmount, mo.payment_method AS paymentMethod,
-             mo.payment_status AS paymentStatus, mo.stock_deducted AS stockDeducted, mo.razorpay_order_id AS razorpayOrderId,
+             mo.payment_status AS paymentStatus, mo.stock_deducted AS stockDeducted,
+             mo.is_internal_test AS isInternalTest, mo.internal_test_reason AS internalTestReason,
+             mo.internal_test_marked_by AS internalTestMarkedBy, mo.internal_test_marked_at AS internalTestMarkedAt,
+             mo.razorpay_order_id AS razorpayOrderId,
              mo.razorpay_payment_id AS razorpayPaymentId, mo.shipping_address AS shippingAddress,
              mo.billing_address AS billingAddress,
              mo.tracking_number AS trackingNumber, mo.carrier_name AS carrierName,
@@ -4528,6 +4636,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       revenueByDate.set(dateKey, (revenueByDate.get(dateKey) || 0) + Number(order.totalAmount || 0));
     }
     for (const order of allOrders) {
+      if (!isReportableInfluencerOrder(order)) continue;
       const influencerId = Number(order.influencerId || 0);
       const monthKey = getMerchDateKey(order.createdAt).slice(0, 7);
       if (!influencerId || !monthKey) continue;
@@ -4540,22 +4649,21 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         name: String(order.influencerName || influencer?.name || 'Unknown Influencer'),
         handle: String(influencer?.handle || ''),
         orders: 0,
+        paidOrders: 0,
+        codPendingOrders: 0,
         revenue: 0,
         commission: 0,
         couponUsage: 0,
       };
 
-      const orderStatus = String(order.status || '').toLowerCase();
       const orderPaymentStatus = String(order.paymentStatus || '').toLowerCase();
-      const isActiveOrder = !['cancelled', 'refunded', 'failed'].includes(orderStatus);
-      const isCommissionableOrder = isActiveOrder && ['paid', 'cod_pending'].includes(orderPaymentStatus);
       const orderRevenue = Number(order.totalAmount || 0);
-      if (isActiveOrder) existing.orders += 1;
-      if (isCommissionableOrder) {
-        existing.revenue += orderRevenue;
-        existing.commission += Math.max(0, Number(order.commissionAmountPaise || 0));
-      }
-      if (isActiveOrder && String(order.couponCode || '').trim()) {
+      existing.orders += 1;
+      if (orderPaymentStatus === 'paid') existing.paidOrders += 1;
+      if (orderPaymentStatus === 'cod_pending') existing.codPendingOrders += 1;
+      existing.revenue += orderRevenue;
+      existing.commission += Math.max(0, Number(order.commissionAmountPaise || 0));
+      if (String(order.couponCode || '').trim()) {
         existing.couponUsage += 1;
       }
       monthlyInfluencerMap.set(entryKey, existing);
@@ -4907,6 +5015,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
           name: row.name,
           handle: row.handle,
           orders: row.orders,
+          paidOrders: row.paidOrders || 0,
+          codPendingOrders: row.codPendingOrders || 0,
           revenue: row.revenue,
           commission: row.commission,
           couponUsage: row.couponUsage,
@@ -4918,6 +5028,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
           handle: influencer.handle,
           coupons: influencer.coupons,
           orders: influencer.totalOrders,
+          paidOrders: influencer.confirmedPaidOrders ?? influencer.totalOrders,
+          codPendingOrders: influencer.codPendingOrders || 0,
           revenue: influencer.revenue,
           couponUsage: influencer.couponUsage,
           commissionRate: influencer.commissionRate,
@@ -9955,10 +10067,12 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const orders = db
       .prepare(
         `SELECT id, order_number AS orderNumber, customer_name AS customerName, customer_email AS customerEmail,
-                customer_phone AS customerPhone, customer_user_id AS customerUserId, customer_id AS customerId,
+                customer_phone AS customerPhone, guest_name AS guestName, guest_email AS guestEmail,
+                customer_user_id AS customerUserId, customer_id AS customerId,
                 total_amount AS totalAmount, discount_amount AS discountAmount, coupon_code AS couponCode,
-                payment_status AS paymentStatus, status, created_at AS createdAt, shipping_address AS shippingAddress,
-                billing_address AS billingAddress
+                payment_method AS paymentMethod, payment_status AS paymentStatus, status,
+                is_internal_test AS isInternalTest, razorpay_order_id AS razorpayOrderId, razorpay_payment_id AS razorpayPaymentId,
+                created_at AS createdAt, shipping_address AS shippingAddress, billing_address AS billingAddress
          FROM merch_orders
          ORDER BY datetime(created_at) ASC, id ASC`
       )
@@ -10130,17 +10244,20 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
 
   app.get('/api/merch/admin/influencers', requireAdmin, (_req, res) => {
     const influencers = loadMerchInfluencers();
+    const reportableSql = buildReportableInfluencerOrderSql('mo');
     const monthlyRows = db.prepare(`
       SELECT mo.influencer_id AS influencerId,
              substr(mo.created_at, 1, 7) AS month,
              COUNT(*) AS orders,
+             COALESCE(SUM(CASE WHEN LOWER(COALESCE(mo.payment_status, '')) = 'paid' THEN 1 ELSE 0 END), 0) AS paidOrders,
+             COALESCE(SUM(CASE WHEN LOWER(COALESCE(mo.payment_status, '')) = 'cod_pending' THEN 1 ELSE 0 END), 0) AS codPendingOrders,
              COALESCE(SUM(mo.total_amount), 0) AS revenue,
              COALESCE(SUM(mo.commission_amount_paise), 0) AS commission,
-             SUM(CASE WHEN mo.coupon_id IS NOT NULL THEN 1 ELSE 0 END) AS couponUsage
+             SUM(CASE WHEN mo.coupon_id IS NOT NULL OR TRIM(COALESCE(mo.coupon_code, '')) != '' THEN 1 ELSE 0 END) AS couponUsage
       FROM merch_orders mo
       JOIN merch_influencers i ON i.id = mo.influencer_id
       WHERE mo.influencer_id IS NOT NULL
-        AND mo.payment_status IN ('paid', 'cod_pending')
+        AND ${reportableSql}
       GROUP BY mo.influencer_id, substr(mo.created_at, 1, 7)
       ORDER BY month DESC
     `).all();
@@ -10152,6 +10269,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         month: row.month,
         monthLabel: formatMerchReportMonth(row.month),
         orders: Number(row.orders || 0),
+        paidOrders: Number(row.paidOrders || 0),
+        codPendingOrders: Number(row.codPendingOrders || 0),
         revenue: Number(row.revenue || 0),
         commission: Number(row.commission || 0),
         couponUsage: Number(row.couponUsage || 0),
@@ -10164,13 +10283,15 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       SELECT mo.influencer_id AS influencerId,
              substr(mo.created_at, 1, 10) AS day,
              COUNT(*) AS orders,
+             COALESCE(SUM(CASE WHEN LOWER(COALESCE(mo.payment_status, '')) = 'paid' THEN 1 ELSE 0 END), 0) AS paidOrders,
+             COALESCE(SUM(CASE WHEN LOWER(COALESCE(mo.payment_status, '')) = 'cod_pending' THEN 1 ELSE 0 END), 0) AS codPendingOrders,
              COALESCE(SUM(mo.total_amount), 0) AS revenue,
              COALESCE(SUM(mo.commission_amount_paise), 0) AS commission,
-             SUM(CASE WHEN mo.coupon_id IS NOT NULL THEN 1 ELSE 0 END) AS couponUsage
+             SUM(CASE WHEN mo.coupon_id IS NOT NULL OR TRIM(COALESCE(mo.coupon_code, '')) != '' THEN 1 ELSE 0 END) AS couponUsage
       FROM merch_orders mo
       JOIN merch_influencers i ON i.id = mo.influencer_id
       WHERE mo.influencer_id IS NOT NULL
-        AND mo.payment_status IN ('paid', 'cod_pending')
+        AND ${reportableSql}
       GROUP BY mo.influencer_id, substr(mo.created_at, 1, 10)
       ORDER BY day DESC
     `).all();
@@ -10400,6 +10521,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   // ─── Influencer Campaigns Admin Endpoints ───
   app.get('/api/merch/admin/campaigns', requireAdmin, (_req, res) => {
     try {
+      const reportableSql = buildReportableInfluencerOrderSql('mo');
       const rows = db.prepare(`
         SELECT c.id, c.slug, c.name, c.influencer_id AS influencerId, c.coupon_id AS couponId,
                c.coupon_code AS couponCode, c.target_product_id AS targetProductId,
@@ -10412,8 +10534,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
                v.size AS targetVariantSize,
                v.price AS targetVariantPrice,
                (SELECT COUNT(*) FROM merch_campaign_clicks WHERE campaign_id = c.id) AS clicksCount,
-               (SELECT COUNT(*) FROM merch_orders WHERE campaign_id = c.id AND payment_status IN ('paid', 'cod_pending')) AS ordersCount,
-               (SELECT COALESCE(SUM(total_amount), 0) FROM merch_orders WHERE campaign_id = c.id AND payment_status IN ('paid', 'cod_pending')) AS revenuePaise
+               (SELECT COUNT(*) FROM merch_orders mo WHERE mo.campaign_id = c.id AND ${reportableSql}) AS ordersCount,
+               (SELECT COALESCE(SUM(mo.total_amount), 0) FROM merch_orders mo WHERE mo.campaign_id = c.id AND ${reportableSql}) AS revenuePaise
         FROM merch_campaigns c
         JOIN merch_influencers i ON i.id = c.influencer_id
         LEFT JOIN merch_products p ON p.id = c.target_product_id
@@ -10773,15 +10895,19 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
 
     const subject = `Merch influencer report - ${String(influencer.name || 'Influencer').trim()}`;
     const periodLabel = String(report.periodLabel || 'all available dates');
+    const summary = report.summary || {};
+    const codPendingCount = Number(summary.codPendingOrders || 0);
+    const paidCount = Number(summary.confirmedPaidOrders ?? Math.max(0, Number(summary.totalOrdersReferred || 0) - codPendingCount));
+    const orderBreakdownNote = codPendingCount > 0 ? ` (${paidCount} Paid, ${codPendingCount} COD Pending)` : '';
     const text = [
       `Merch influencer report for ${String(influencer.name || 'Influencer').trim()}.`,
       `Period: ${periodLabel}.`,
       '',
-      `Orders: ${report.summary?.totalOrdersReferred || 0}`,
-      `Revenue: ${formatMerchCurrency(report.summary?.totalSalesGenerated || 0)}`,
-      `Commission earned: ${formatMerchCurrency(report.summary?.totalCommissionEarned || 0)}`,
-      `Commission paid: ${formatMerchCurrency(report.summary?.commissionPaid || 0)}`,
-      `Pending balance: ${formatMerchCurrency(report.summary?.commissionPending || 0)}`,
+      `Orders: ${summary.totalOrdersReferred || 0}${orderBreakdownNote}`,
+      `Revenue: ${formatMerchCurrency(summary.totalSalesGenerated || 0)}`,
+      `Commission earned: ${formatMerchCurrency(summary.totalCommissionEarned || 0)}`,
+      `Commission paid: ${formatMerchCurrency(summary.commissionPaid || 0)}`,
+      `Pending balance: ${formatMerchCurrency(summary.commissionPending || 0)}`,
       '',
       'A detailed report is attached below for your records.',
     ].join('\n');
@@ -10861,12 +10987,16 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       ? report.couponPerformance.map((c) => c.code).filter(Boolean).join(', ')
       : 'None';
 
+    const codPendingCount = Number(summary.codPendingOrders || 0);
+    const paidCount = Number(summary.confirmedPaidOrders ?? Math.max(0, Number(summary.totalOrdersReferred || 0) - codPendingCount));
+    const orderBreakdownNote = codPendingCount > 0 ? ` (${paidCount} Paid, ${codPendingCount} COD Pending)` : '';
+
     const textLines = [
       `*H2 House of Health - Influencer Performance Report*`,
       `Hello ${String(influencer.name || 'Partner').trim()}! Here is your latest performance report summary:`,
       ``,
       `📅 *Period:* ${periodLabel}`,
-      `📦 *Orders Referred:* ${summary.totalOrdersReferred || 0}`,
+      `📦 *Orders Referred:* ${summary.totalOrdersReferred || 0}${orderBreakdownNote}`,
       `💰 *Sales Generated:* ${formatMerchCurrency(summary.totalSalesGenerated || 0)}`,
       `🏷️ *Active Coupons:* ${couponList}`,
       `💵 *Commission Earned:* ${formatMerchCurrency(summary.totalCommissionEarned || 0)}`,
@@ -11528,13 +11658,66 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
 
   // ─── ADMIN: Get order detail ───
   app.get('/api/merch/admin/orders/:id', requireAdmin, (req, res) => {
+    const includeTests = req.query?.includeTests === 'true' || req.query?.includeTests === '1';
+    const includeUnconfirmed = req.query?.includeUnconfirmed === 'true' || req.query?.includeUnconfirmed === '1';
     const order = db.prepare('SELECT * FROM merch_orders WHERE id = ?').get(req.params.id);
-    if (order && !isVisibleMerchOrder(order)) {
+    if (order && !isVisibleMerchOrder(order, { includeTests, includeUnpaid: includeUnconfirmed })) {
       return res.status(404).json({ error: 'Order not found' });
     }
     if (!order) return res.status(404).json({ error: 'Order not found' });
     const items = db.prepare('SELECT * FROM merch_order_items WHERE order_id = ?').all(order.id);
     res.json({ order: buildMerchOrderRecord(order, items), items });
+  });
+
+  // ─── ADMIN: Mark or unmark an order as internal test for audit & report exclusion ───
+  app.patch('/api/merch/admin/orders/:id/internal-test', requireAdmin, (req, res) => {
+    const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      return res.status(400).json({ error: 'Invalid order id' });
+    }
+
+    const existingOrder = db.prepare('SELECT * FROM merch_orders WHERE id = ?').get(orderId);
+    if (!existingOrder) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
+
+    const rawFlag = req.body?.isInternalTest ?? req.body?.is_internal_test;
+    let nextFlag = null;
+    if (typeof rawFlag === 'boolean') {
+      nextFlag = rawFlag;
+    } else if (rawFlag === 1 || rawFlag === '1' || rawFlag === 'true') {
+      nextFlag = true;
+    } else if (rawFlag === 0 || rawFlag === '0' || rawFlag === 'false') {
+      nextFlag = false;
+    }
+    if (nextFlag === null) {
+      return res.status(400).json({ error: 'isInternalTest boolean flag is required' });
+    }
+
+    const reason = String(req.body?.reason ?? req.body?.internalTestReason ?? '').trim();
+    if (nextFlag && !reason) {
+      return res.status(400).json({ error: 'An audit reason is required when marking an order as an internal test.' });
+    }
+
+    const markedBy = String(req.user?.email || req.user?.name || req.user?.sub || 'admin').trim();
+    const auditReason = nextFlag ? reason : (reason || 'Unmarked as internal test by admin');
+
+    db.prepare(`
+      UPDATE merch_orders
+      SET is_internal_test = ?,
+          internal_test_reason = ?,
+          internal_test_marked_by = ?,
+          internal_test_marked_at = datetime('now'),
+          updated_at = datetime('now')
+      WHERE id = ?
+    `).run(nextFlag ? 1 : 0, auditReason, markedBy, orderId);
+
+    const updatedOrder = db.prepare('SELECT * FROM merch_orders WHERE id = ?').get(orderId);
+    const items = db.prepare('SELECT * FROM merch_order_items WHERE order_id = ?').all(orderId);
+    return res.json({
+      success: true,
+      order: buildMerchOrderRecord(updatedOrder, items),
+    });
   });
 
   // ─── ADMIN: Update order status ───

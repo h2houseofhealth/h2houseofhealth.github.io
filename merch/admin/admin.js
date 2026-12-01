@@ -1360,14 +1360,61 @@
     `;
   }
 
+  function isTestMerchOrderRecord(order) {
+    if (!order) return false;
+    if (order.isInternalTest === true || Number(order.is_internal_test || 0) === 1) return true;
+    const orderNum = String(order.orderNumber || order.order_number || '').trim().toUpperCase();
+    const custName = String(order.customerName || order.customer_name || '').trim().toLowerCase();
+    const guestName = String(order.guestName || order.guest_name || '').trim().toLowerCase();
+    const custEmail = String(order.customerEmail || order.customer_email || order.email || '').trim().toLowerCase();
+    const guestEmail = String(order.guestEmail || order.guest_email || '').trim().toLowerCase();
+    const rpOrderId = String(order.razorpayOrderId || order.razorpay_order_id || '').trim().toLowerCase();
+    const rpPaymentId = String(order.razorpayPaymentId || order.razorpay_payment_id || '').trim().toLowerCase();
+    const totalAmt = Number(order.totalAmount ?? order.total_amount ?? 0);
+    return orderNum.includes('TEST') || orderNum.includes('SMOKE') ||
+      rpOrderId.startsWith('order_test_') || rpPaymentId.startsWith('pay_test_') ||
+      (custName.includes('test') && !custName.includes('walk-in')) ||
+      (guestName.includes('test') && !guestName.includes('walk-in')) ||
+      (custEmail.includes('test') && !custEmail.startsWith('walkin-')) ||
+      (guestEmail.includes('test') && !guestEmail.startsWith('walkin-')) ||
+      (custEmail.endsWith('@example.com') && !custEmail.startsWith('walkin-')) ||
+      (guestEmail.endsWith('@example.com') && !guestEmail.startsWith('walkin-')) ||
+      (custEmail.endsWith('@h2houseofhealth.local') && !custEmail.startsWith('walkin-') && !custEmail.startsWith('customer-')) ||
+      (guestEmail.endsWith('@h2houseofhealth.local') && !guestEmail.startsWith('walkin-') && !guestEmail.startsWith('customer-')) ||
+      (totalAmt > 0 && totalAmt <= 100);
+  }
+
+  function isReportableInfluencerOrder(order) {
+    if (!order) return false;
+    if (isTestMerchOrderRecord(order)) return false;
+    const orderStatus = String(order.orderStatus || order.status || 'pending').trim().toLowerCase();
+    if (['cancelled', 'refunded', 'failed'].includes(orderStatus)) return false;
+    const paymentStatus = String(order.paymentStatus || order.payment_status || 'pending').trim().toLowerCase();
+    const paymentMethod = String(order.paymentMethod || order.payment_method || 'online').trim().toLowerCase();
+    const paymentId = String(order.razorpayPaymentId || order.razorpay_payment_id || order.paymentReference || '').trim();
+    if (paymentMethod === 'online' && paymentStatus === 'pending' && !paymentId) return false;
+    return paymentStatus === 'paid' || paymentStatus === 'cod_pending';
+  }
+
+  function formatInfluencerPaymentStatus(row = {}) {
+    const raw = String(row.paymentLabel || row.paymentStatus || row.payment_status || '').trim();
+    const norm = raw.toLowerCase();
+    if (norm === 'cod_pending') return 'COD Pending (Awaiting Collection)';
+    if (norm === 'paid') return 'Paid';
+    return raw || String(row.orderStatus || '-');
+  }
+
   function buildInfluencerReportModalBody(report) {
     const influencer = report?.influencer || {};
     const summary = report?.summary || {};
     const performance = report?.performance || {};
     const couponRows = Array.isArray(report?.couponPerformance) ? report.couponPerformance : [];
-    const orderRows = Array.isArray(report?.salesHistory?.items) ? report.salesHistory.items : [];
+    const orderRows = (Array.isArray(report?.salesHistory?.items) ? report.salesHistory.items : []).filter(isReportableInfluencerOrder);
     const periodLabel = report?.periodLabel || 'all available dates';
     const houseBalancePending = Number(summary.commissionPending || 0);
+    const totalConfirmedOrders = Number(summary.totalOrdersReferred ?? 0);
+    const codPendingCount = Number(summary.codPendingOrders ?? orderRows.filter((r) => String(r.paymentStatus || '').toLowerCase() === 'cod_pending').length);
+    const paidCount = Number(summary.confirmedPaidOrders ?? Math.max(0, totalConfirmedOrders - codPendingCount));
 
     return `
       <div class="admin-report-detail">
@@ -1380,7 +1427,7 @@
           <span class="admin-badge ${influencer.active ? 'admin-badge--active' : 'admin-badge--inactive'}">${influencer.active ? 'Active' : 'Inactive'}</span>
         </div>
         <div class="admin-grid admin-grid--stats">
-          <article class="admin-stat"><p class="admin-stat__label">Orders Referred</p><p class="admin-stat__value">${formatCount(summary.totalOrdersReferred)}</p></article>
+          <article class="admin-stat"><p class="admin-stat__label">Confirmed Orders</p><p class="admin-stat__value">${formatCount(totalConfirmedOrders)}</p>${codPendingCount > 0 ? `<span class="admin-table__muted" style="font-size:11px;">${formatCount(paidCount)} Paid &middot; ${formatCount(codPendingCount)} COD Pending</span>` : ''}</article>
           <article class="admin-stat"><p class="admin-stat__label">Sales Generated</p><p class="admin-stat__value">${money(summary.totalSalesGenerated)}</p></article>
           <article class="admin-stat"><p class="admin-stat__label">Commission Earned</p><p class="admin-stat__value">${money(summary.totalCommissionEarned)}</p></article>
           <article class="admin-stat"><p class="admin-stat__label">Commission Paid</p><p class="admin-stat__value">${money(summary.commissionPaid)}</p></article>
@@ -1397,7 +1444,7 @@
           </div></section>
         </div>
         <section class="admin-card" style="margin-top:16px;"><div class="admin-card__head"><h4 class="admin-card__title">Sales History</h4></div><div class="admin-card__body admin-table-wrap">
-          ${orderRows.length ? `<table class="admin-table"><thead><tr><th>Order</th><th>Date</th><th>Status</th><th>Total</th></tr></thead><tbody>${orderRows.map((row) => `<tr><td>${escapeHtml(row.orderNumber || row.id || '')}</td><td>${escapeHtml(dateLabel(row.orderDate || ''))}</td><td>${escapeHtml(row.orderStatus || '')}</td><td>${money(row.orderAmount || 0)}</td></tr>`).join('')}</tbody></table>` : '<p class="admin-table__muted">No attributed orders for this period.</p>'}
+          ${orderRows.length ? `<table class="admin-table"><thead><tr><th>Order</th><th>Date</th><th>Status</th><th>Payment</th><th>Total</th></tr></thead><tbody>${orderRows.map((row) => `<tr><td>${escapeHtml(row.orderNumber || row.id || '')}</td><td>${escapeHtml(dateLabel(row.orderDate || ''))}</td><td>${escapeHtml(row.orderStatus || '')}</td><td>${escapeHtml(formatInfluencerPaymentStatus(row))}</td><td>${money(row.orderAmount || 0)}</td></tr>`).join('')}</tbody></table>` : '<p class="admin-table__muted">No attributed orders for this period.</p>'}
         </div></section>
       </div>
     `;
@@ -1633,7 +1680,7 @@
     const performance = report?.performance || {};
     const commission = report?.commission || {};
     const couponRows = Array.isArray(report?.couponPerformance) ? report.couponPerformance : [];
-    const orderRows = Array.isArray(report?.salesHistory?.items) ? report.salesHistory.items : [];
+    const orderRows = (Array.isArray(report?.salesHistory?.items) ? report.salesHistory.items : []).filter(isReportableInfluencerOrder);
     const commissionRows = Array.isArray(report?.commissionHistory) ? report.commissionHistory : [];
     const trendRows = Array.isArray(analytics.monthlyTrend) ? analytics.monthlyTrend : [];
     const productRows = Array.isArray(performance.topSellingProducts) ? performance.topSellingProducts : [];
@@ -1690,10 +1737,10 @@
           </div>
 
           <div class="stats">
-            <div><span>Orders</span><strong>${escapeHtml(String(summary.totalOrdersReferred || influencer.totalOrders || 0))}</strong></div>
-            <div><span>Revenue</span><strong>${escapeHtml(money(summary.totalSalesGenerated || influencer.revenue || 0))}</strong></div>
-            <div><span>Commission Earned</span><strong>${escapeHtml(money(summary.totalCommissionEarned || commission.totalEarned || influencer.commission || 0))}</strong></div>
-            <div><span>Commission Paid</span><strong>${escapeHtml(money(summary.commissionPaid || commission.totalPaid || influencer.paidCommission || 0))}</strong></div>
+            <div><span>Confirmed Orders</span><strong>${escapeHtml(String(summary.totalOrdersReferred ?? influencer.totalOrders ?? 0))}${Number(summary.codPendingOrders || 0) > 0 ? ` (${Number(summary.confirmedPaidOrders ?? 0)} Paid, ${Number(summary.codPendingOrders || 0)} COD Pending)` : ''}</strong></div>
+            <div><span>Revenue</span><strong>${escapeHtml(money(summary.totalSalesGenerated ?? influencer.revenue ?? 0))}</strong></div>
+            <div><span>Commission Earned</span><strong>${escapeHtml(money(summary.totalCommissionEarned ?? commission.totalEarned ?? influencer.commission ?? 0))}</strong></div>
+            <div><span>Commission Paid</span><strong>${escapeHtml(money(summary.commissionPaid ?? commission.totalPaid ?? influencer.paidCommission ?? 0))}</strong></div>
           </div>
 
           <div class="grid-2">
@@ -1777,7 +1824,7 @@
                     <td>${escapeHtml(dateLabel(row.orderDate || row.createdAt || ''))}</td>
                     <td>${escapeHtml(row.customerName || '-')}</td>
                     <td>${escapeHtml(row.couponUsed || '-')}</td>
-                    <td>${escapeHtml(row.paymentStatus || row.orderStatus || '-')}</td>
+                    <td>${escapeHtml(formatInfluencerPaymentStatus(row))}</td>
                     <td>${escapeHtml(money(row.orderAmount || 0))}</td>
                   </tr>
                 `).join('') : '<tr><td colspan="6">No order history yet.</td></tr>'}
@@ -2333,6 +2380,7 @@
     modalType: '',
     modalEntityId: null,
     customersLoading: false,
+    ordersAuditMode: false,
     dashboardStatsLoading: true,
     dashboardStats: null,
     hypes: [],
@@ -3725,22 +3773,13 @@
     if (rangeEnd) rangeEnd.setDate(rangeEnd.getDate() + 1);
 
     return [...state.orders].filter((order) => {
-      // Exclude test orders and test payments from admin orders
-      const orderNum = String(order.orderNumber || order.order_number || '').toUpperCase();
-      const custName = String(order.customerName || order.customer_name || '').toLowerCase();
-      const custEmail = String(order.customerEmail || order.customer_email || order.email || '').toLowerCase();
-      const totalAmt = Number(order.totalAmount ?? order.total_amount ?? 0);
-      const isTest = orderNum.includes('TEST') || orderNum.includes('SMOKE') ||
-        (custName.includes('test') && !custName.includes('walk-in')) ||
-        (custEmail.includes('test') && !custEmail.startsWith('walkin-')) ||
-        (custEmail.endsWith('@example.com') && !custEmail.startsWith('walkin-')) ||
-        (custEmail.endsWith('@h2houseofhealth.local') && !custEmail.startsWith('walkin-') && !custEmail.startsWith('customer-')) ||
-        (totalAmt > 0 && totalAmt <= 100);
-      if (isTest) return false;
+      if (!state.ordersAuditMode) {
+        if (isTestMerchOrderRecord(order)) return false;
 
-      const paymentStatus = String(order.paymentStatus || order.payment_status || '').toLowerCase();
-      const isPaid = ['paid', 'cod_pending', 'refunded'].includes(paymentStatus);
-      if (!isPaid) return false;
+        const paymentStatus = String(order.paymentStatus || order.payment_status || '').toLowerCase();
+        const isPaid = ['paid', 'cod_pending', 'refunded'].includes(paymentStatus);
+        if (!isPaid) return false;
+      }
 
       const isTodayFilter = state.ordersStatus === 'today' || Boolean(state.ordersTodayOnly);
       let matchesStatus = false;
@@ -3792,10 +3831,21 @@
             </div>
             <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
               <span class="admin-badge ${statusClass(displayStatus)}" style="white-space:normal;text-align:center;max-width:100%;">${escapeHtml(getStatusLabel(displayStatus))}</span>
+              ${order.isInternalTest ? `<span class="admin-badge admin-badge--danger" style="font-size:10px;">INTERNAL TEST</span>` : ''}
               ${order.fulfillmentStatus || isAwaitingRestock ? `
                 <span class="admin-badge ${fulfillmentClass}" style="font-size:10px;">${escapeHtml(fulfillmentLabel)}</span>
               ` : ''}
             </div>
+          </div>
+          <div style="margin-top:8px;padding-top:8px;border-top:1px dashed rgba(0,0,0,0.08);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="admin-table__muted" style="font-size:11px;">
+              ${order.isInternalTest
+                ? `Audit: Marked internal test${order.internalTestReason ? ` — "${escapeHtml(order.internalTestReason)}"` : ''}${order.internalTestMarkedBy ? ` by ${escapeHtml(order.internalTestMarkedBy)}` : ''}`
+                : 'Audit: Regular customer order record'}
+            </span>
+            <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="toggle-order-internal-test" data-id="${order.id}" style="font-size:11px;padding:3px 8px;">
+              ${order.isInternalTest ? 'Unmark Internal Test' : 'Mark as Internal Test'}
+            </button>
           </div>
         </div>
         ${isShortageCardVisible ? `
@@ -4113,7 +4163,8 @@
             <h2 class="admin-section__title">Orders</h2>
             <p class="admin-section__desc">Track, filter, and advance the fulfillment pipeline with clean placeholder interactions.</p>
           </div>
-          <div style="display:flex;gap:10px;align-items:center;">
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <button class="admin-btn ${state.ordersAuditMode ? 'admin-btn--soft is-active' : 'admin-btn--ghost'}" type="button" data-action="toggle-orders-audit" title="Show internal test orders and unpaid/abandoned checkouts for admin audit">${state.ordersAuditMode ? '🔍 Audit View: Test & Unpaid Shown' : '🔍 Audit: Show Test & Unpaid'}</button>
             <button class="admin-btn admin-btn--primary" type="button" data-action="open-create-order-modal">➕ Create Order</button>
           </div>
         </div>
@@ -6208,7 +6259,7 @@
       ? (influencerReports.find((r) => Number(r.id) === Number(selectedReportInfluencer.id)) || selectedReportInfluencer)
       : null;
     const selectedInfOrders = selectedReportInfluencer
-      ? (state.orders || []).filter((o) => Number(o.influencerId) === Number(selectedReportInfluencer.id))
+      ? (state.orders || []).filter((o) => Number(o.influencerId) === Number(selectedReportInfluencer.id) && isReportableInfluencerOrder(o))
       : [];
     const displayedMonthlyReports = selectedReportInfluencerId
       ? monthlyInfluencerReports.filter((r) => Number(r.influencerId || r.id) === selectedReportInfluencerId)
@@ -6382,7 +6433,7 @@
                 </div>
 
                 <div class="admin-grid admin-grid--stats" style="margin-bottom:18px;">
-                  <article class="admin-stat"><p class="admin-stat__label">Orders Referred</p><p class="admin-stat__value">${formatCount(selectedInfStats.orders || selectedInfStats.totalOrders || 0)}</p></article>
+                  <article class="admin-stat"><p class="admin-stat__label">Confirmed Orders</p><p class="admin-stat__value">${formatCount(selectedInfStats.orders ?? selectedInfStats.totalOrders ?? 0)}</p>${Number(selectedInfStats.codPendingOrders || 0) > 0 ? `<span class="admin-table__muted" style="font-size:11px;">${formatCount(selectedInfStats.paidOrders ?? 0)} Paid &middot; ${formatCount(selectedInfStats.codPendingOrders || 0)} COD Pending</span>` : ''}</article>
                   <article class="admin-stat"><p class="admin-stat__label">Sales Generated</p><p class="admin-stat__value">${money(selectedInfStats.revenue || 0)}</p></article>
                   <article class="admin-stat"><p class="admin-stat__label">Commission Earned</p><p class="admin-stat__value">${money(selectedInfStats.commission || 0)}</p></article>
                   <article class="admin-stat"><p class="admin-stat__label">Commission Paid</p><p class="admin-stat__value">${money(selectedInfStats.paidCommission || 0)}</p></article>
@@ -6405,6 +6456,7 @@
                           <th>Customer</th>
                           <th>Coupon</th>
                           <th>Status</th>
+                          <th>Payment</th>
                           <th>Total</th>
                           <th>Commission</th>
                         </tr>
@@ -6417,6 +6469,7 @@
                             <td>${escapeHtml(ord.customerName || 'Customer')}</td>
                             <td>${escapeHtml(ord.couponCode || '—')}</td>
                             <td><span class="admin-badge admin-badge--neutral">${escapeHtml(getStatusLabel(ord.status))}</span></td>
+                            <td>${escapeHtml(formatInfluencerPaymentStatus(ord))}</td>
                             <td><strong>${money(ord.totalAmount || 0)}</strong></td>
                             <td>${money(ord.commissionAmountPaise || 0)}</td>
                           </tr>
@@ -8278,7 +8331,8 @@
       renderOrders();
     }
     try {
-      const result = await apiRequest('/api/merch/admin/orders');
+      const ordersQuery = state.ordersAuditMode ? '?includeTests=true&includeUnconfirmed=true' : '';
+      const result = await apiRequest(`/api/merch/admin/orders${ordersQuery}`);
       const newOrders = Array.isArray(result.orders) ? result.orders : [];
       const changed = JSON.stringify(newOrders) !== JSON.stringify(state.orders);
       state.orders = newOrders;
@@ -11400,6 +11454,41 @@
         state.ordersAppliedDateTo = '';
         state.ordersPage = 1;
         renderOrders();
+        return;
+      case 'toggle-orders-audit':
+        state.ordersAuditMode = !state.ordersAuditMode;
+        state.ordersPage = 1;
+        await loadOrderData();
+        return;
+      case 'toggle-order-internal-test':
+        if (order) {
+          const nextFlag = !Boolean(order.isInternalTest);
+          const promptMsg = nextFlag
+            ? `Enter audit reason for marking ${order.orderNumber} as an internal test transaction (will exclude from customer & influencer reports):`
+            : `Enter audit reason for unmarking ${order.orderNumber} as an internal test (optional):`;
+          const reasonInput = window.prompt(promptMsg, nextFlag ? 'Internal QA / team test transaction' : 'Verified real customer order');
+          if (reasonInput === null) return;
+          const trimmedReason = String(reasonInput || '').trim();
+          if (nextFlag && !trimmedReason) {
+            toast('Reason required', 'Please provide an audit reason when marking an order as an internal test.', 'warning');
+            return;
+          }
+          try {
+            await apiRequest(`/api/merch/admin/orders/${encodeURIComponent(order.id)}/internal-test`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ isInternalTest: nextFlag, reason: trimmedReason }),
+            });
+            toast(
+              nextFlag ? 'Marked as internal test' : 'Internal test flag removed',
+              `${order.orderNumber} audit classification updated.`,
+              'success'
+            );
+            await Promise.all([loadOrderData(), loadInfluencerData(), loadReportData()]);
+          } catch (err) {
+            toast('Update failed', err.message || 'Unable to update internal test classification.', 'danger');
+          }
+        }
         return;
       case 'update-order-status':
         if (order && target instanceof HTMLSelectElement) {

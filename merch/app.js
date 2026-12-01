@@ -3584,9 +3584,30 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     return state.influencerDashboard || null;
   }
 
+  function isReportableInfluencerOrderRow(row) {
+    if (!row) return false;
+    if (row.isInternalTest === true || Number(row.is_internal_test || 0) === 1) return false;
+    const orderStatus = String(row.orderStatus || row.status || 'pending').trim().toLowerCase();
+    if (['cancelled', 'refunded', 'failed'].includes(orderStatus)) return false;
+    const paymentStatus = String(row.paymentStatus || row.payment_status || 'pending').trim().toLowerCase();
+    const paymentMethod = String(row.paymentMethod || row.payment_method || 'online').trim().toLowerCase();
+    const paymentReference = String(row.paymentReference || row.razorpayPaymentId || row.razorpay_payment_id || '').trim();
+    if (paymentMethod === 'online' && paymentStatus === 'pending' && !paymentReference) return false;
+    return paymentStatus === 'paid' || paymentStatus === 'cod_pending';
+  }
+
+  function formatInfluencerOrderPaymentLabel(row) {
+    const raw = String(row?.paymentLabel || row?.paymentStatus || row?.payment_status || '').trim();
+    const norm = raw.toLowerCase();
+    if (norm === 'cod_pending') return 'COD Pending (Awaiting Collection)';
+    if (norm === 'paid') return 'Paid';
+    return raw || 'Pending';
+  }
+
   function getInfluencerSalesRows() {
     const dashboard = getInfluencerDashboardData();
-    const rows = Array.isArray(dashboard?.salesHistory?.items) ? [...dashboard.salesHistory.items] : [];
+    const rows = (Array.isArray(dashboard?.salesHistory?.items) ? dashboard.salesHistory.items : [])
+      .filter(isReportableInfluencerOrderRow);
     const search = String(state.influencerSalesSearch || '').trim().toLowerCase();
     const status = String(state.influencerSalesStatus || 'all').trim().toLowerCase();
     const from = String(state.influencerSalesFrom || '').trim();
@@ -3594,12 +3615,12 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
 
     return rows.filter((row) => {
       const rowStatus = String(row.orderStatus || row.paymentStatus || '').trim().toLowerCase();
-      if (status && status !== 'all' && rowStatus !== status) return false;
+      if (status && status !== 'all' && rowStatus !== status && String(row.paymentStatus || '').trim().toLowerCase() !== status) return false;
       if (from && String(row.orderDate || '').slice(0, 10) < from) return false;
       if (to && String(row.orderDate || '').slice(0, 10) > to) return false;
       if (state.influencerSalesMonth !== 'all' && String(row.orderDate || '').slice(0, 7) !== state.influencerSalesMonth) return false;
       if (!search) return true;
-      return [row.orderNumber, row.productSummary, row.customerName, row.couponUsed, row.orderStatus, row.paymentStatus]
+      return [row.orderNumber, row.productSummary, row.customerName, row.couponUsed, row.orderStatus, row.paymentStatus, row.paymentLabel]
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(search));
     });
@@ -3671,15 +3692,22 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     })).filter((item, index, items) => item.value && items.findIndex((entry) => entry.value === item.value) === index);
     const selectedMonth = monthOptions.find((item) => item.value === state.influencerSalesMonth) || null;
     const monthlyRows = getInfluencerSalesRows();
-    const activeMonthlyRows = monthlyRows.filter((row) => !['cancelled', 'refunded', 'failed'].includes(String(row.orderStatus || row.paymentStatus || '').toLowerCase()));
+    const activeMonthlyRows = monthlyRows.filter(isReportableInfluencerOrderRow);
+    const activeMonthlyPaidCount = activeMonthlyRows.filter((row) => String(row.paymentStatus || '').toLowerCase() === 'paid').length;
+    const activeMonthlyCodCount = activeMonthlyRows.filter((row) => String(row.paymentStatus || '').toLowerCase() === 'cod_pending').length;
     const activeMonthlySales = activeMonthlyRows.reduce((total, row) => total + Number(row.orderAmount || 0), 0);
     const monthlyCommission = activeMonthlyRows.reduce((total, row) => total + Number(row.commissionEarned || 0), 0);
     const monthlyCouponUsage = activeMonthlyRows.filter((row) => row.couponUsed).length;
     const isMonthlyView = Boolean(selectedMonth);
+    const overallCodCount = Number(summary.codPendingOrders || 0);
+    const overallPaidCount = Number(summary.confirmedPaidOrders ?? Math.max(0, Number(summary.totalOrdersReferred || 0) - overallCodCount));
+    const ordersNote = isMonthlyView
+      ? (activeMonthlyCodCount > 0 ? `${selectedMonth.label}: ${activeMonthlyPaidCount} Paid, ${activeMonthlyCodCount} COD Pending.` : `${selectedMonth.label} confirmed orders.`)
+      : (overallCodCount > 0 ? `${overallPaidCount} Paid, ${overallCodCount} COD Pending (awaiting collection).` : 'Confirmed paid & valid COD orders.');
     const primaryCouponUnavailable = isCouponUnavailable(primaryCoupon);
     const kpis = [
-      { label: 'Total Sales Generated', value: formatMoneyFromPaise(isMonthlyView ? activeMonthlySales : summary.totalSalesGenerated || 0), note: isMonthlyView ? `${selectedMonth.label} active sales.` : 'Live merch sales linked to your coupons.' },
-      { label: 'Total Orders Referred', value: (isMonthlyView ? activeMonthlyRows.length : Number(summary.totalOrdersReferred || 0)).toLocaleString('en-IN'), note: isMonthlyView ? `${selectedMonth.label} active orders.` : 'Attributed orders across merch checkout.' },
+      { label: 'Total Sales Generated', value: formatMoneyFromPaise(isMonthlyView ? activeMonthlySales : summary.totalSalesGenerated || 0), note: isMonthlyView ? `${selectedMonth.label} confirmed sales.` : 'Confirmed merch sales linked to your coupons.' },
+      { label: 'Total Orders Referred', value: (isMonthlyView ? activeMonthlyRows.length : Number(summary.totalOrdersReferred || 0)).toLocaleString('en-IN'), note: ordersNote },
       { label: 'Total Commission Earned', value: formatMoneyFromPaise(isMonthlyView ? monthlyCommission : summary.totalCommissionEarned || 0), note: isMonthlyView ? `${selectedMonth.label} calculated commission.` : 'Calculated from active influencer commission.' },
       { label: 'Commission Pending', value: formatMoneyFromPaise(isMonthlyView ? monthlyCommission : summary.commissionPending || 0), note: isMonthlyView ? `${selectedMonth.label} commission awaiting payout.` : 'Awaiting payout from the admin team.' },
       { label: 'Commission Paid', value: formatMoneyFromPaise(isMonthlyView ? 0 : summary.commissionPaid || 0), note: isMonthlyView ? 'Monthly payout details are recorded separately.' : 'Already processed and recorded.' },
@@ -5051,6 +5079,10 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       const dashboard = state.influencerDashboard || {};
       const summary = dashboard.summary || {};
       const salesRows = getInfluencerSalesRows();
+      const paidFallbackCount = salesRows.filter((r) => String(r.paymentStatus || '').toLowerCase() === 'paid').length;
+      const codFallbackCount = salesRows.filter((r) => String(r.paymentStatus || '').toLowerCase() === 'cod_pending').length;
+      const fallbackSalesTotal = salesRows.reduce((sum, r) => sum + Number(r.orderAmount || 0), 0);
+      const fallbackCommissionTotal = salesRows.reduce((sum, r) => sum + Number(r.commissionEarned || 0), 0);
       const csvLines = [
         ['H2 HOUSE OF HEALTH - CREATOR PERFORMANCE REPORT'],
         ['Creator', state.currentUser?.name || 'Creator'],
@@ -5060,20 +5092,23 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         [],
         ['SUMMARY METRICS'],
         ['Metric', 'Value'],
-        ['Orders Referred', summary.totalOrdersReferred || 0],
-        ['Sales Generated', formatMoneyFromPaise(summary.totalSalesGenerated || 0)],
-        ['Commission Earned', formatMoneyFromPaise(summary.totalCommissionEarned || 0)],
-        ['Commission Paid', formatMoneyFromPaise(summary.commissionPaid || 0)],
-        ['Commission Pending', formatMoneyFromPaise(summary.commissionPending || 0)],
+        ['Orders Referred', summary.totalOrdersReferred ?? salesRows.length],
+        ['Confirmed Paid Orders', summary.confirmedPaidOrders ?? paidFallbackCount],
+        ['COD Pending Orders (Awaiting Collection)', summary.codPendingOrders ?? codFallbackCount],
+        ['Sales Generated', formatMoneyFromPaise(summary.totalSalesGenerated ?? fallbackSalesTotal)],
+        ['Commission Earned', formatMoneyFromPaise(summary.totalCommissionEarned ?? fallbackCommissionTotal)],
+        ['Commission Paid', formatMoneyFromPaise(summary.commissionPaid ?? 0)],
+        ['Commission Pending', formatMoneyFromPaise(summary.commissionPending ?? Math.max(0, (summary.totalCommissionEarned ?? fallbackCommissionTotal) - (summary.commissionPaid ?? 0)))],
         [],
         ['REFERRAL ORDERS'],
-        ['Order Number', 'Date', 'Customer', 'Coupon Used', 'Status', 'Order Amount', 'Commission Earned'],
+        ['Order Number', 'Date', 'Customer', 'Coupon Used', 'Status', 'Payment Status', 'Order Amount', 'Commission Earned'],
         ...salesRows.map((row) => [
           row.orderNumber || row.id || '',
           row.orderDate || '',
           row.customerName || 'Customer',
           row.couponUsed || '',
           row.orderStatus || '',
+          formatInfluencerOrderPaymentLabel(row),
           formatMoneyFromPaise(row.orderAmount || 0),
           formatMoneyFromPaise(row.commissionEarned || 0),
         ]),
