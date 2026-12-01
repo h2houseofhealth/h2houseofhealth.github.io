@@ -1354,7 +1354,8 @@
     return `
       <button class="admin-action-link" type="button" data-action="edit-influencer" data-id="${id}">Edit Influencer</button>
       <button class="admin-action-link" type="button" data-action="view-influencer-report" data-id="${id}">View Report</button>
-      <button class="admin-action-link" type="button" data-action="download-influencer-report" data-id="${id}">Download Report</button>
+      <button class="admin-action-link" type="button" data-action="download-influencer-report-pdf" data-id="${id}">Download PDF</button>
+      <button class="admin-action-link" type="button" data-action="download-influencer-report-csv" data-id="${id}">Download CSV</button>
       <button class="admin-action-link" type="button" data-action="email-influencer-report" data-id="${id}">Send to Email</button>
       <button class="admin-action-link" type="button" data-action="whatsapp-influencer-report" data-id="${id}">Send via WhatsApp</button>
     `;
@@ -1404,50 +1405,317 @@
     return raw || String(row.orderStatus || '-');
   }
 
-  function buildInfluencerReportModalBody(report) {
+  function formatInfluencerCommissionRateSummary(influencer, couponRows = []) {
+    const ratePct = Number(influencer?.commissionRate || 0);
+    const flatPerOrder = Number(influencer?.commissionPerOrderPaise || 0);
+    if (flatPerOrder > 0 && ratePct <= 0) return `${money(flatPerOrder)} / order`;
+    if (ratePct > 0) return `${ratePct}%`;
+    const notes = (Array.isArray(couponRows) ? couponRows : [])
+      .filter((c) => c && c.code)
+      .map((c) => {
+        if (String(c.commissionType || '').toLowerCase() === 'percentage' && Number(c.commissionRate || 0) > 0) {
+          return `${c.code}: ${Number(c.commissionRate)}%`;
+        }
+        if (Number(c.commissionPerOrderPaise || 0) > 0) {
+          return `${c.code}: ${money(c.commissionPerOrderPaise)}`;
+        }
+        return `${c.code}: Category/Product rule`;
+      });
+    return notes.length ? notes.join(' · ') : 'Coupon / Product Rule';
+  }
+
+  function buildInfluencerReportSectionsHtml(report) {
     const influencer = report?.influencer || {};
     const summary = report?.summary || {};
-    const performance = report?.performance || {};
+    const commission = report?.commission || {};
     const couponRows = Array.isArray(report?.couponPerformance) ? report.couponPerformance : [];
     const orderRows = (Array.isArray(report?.salesHistory?.items) ? report.salesHistory.items : []).filter(isReportableInfluencerOrder);
+    const productBreakdown = Array.isArray(report?.productBreakdown) ? report.productBreakdown : [];
+    const itemRows = Array.isArray(report?.attributedItemRows) ? report.attributedItemRows : [];
+    const reconciliation = report?.reconciliation || {};
+    const commissionRows = Array.isArray(report?.commissionHistory) ? report.commissionHistory : [];
     const periodLabel = report?.periodLabel || 'all available dates';
-    const houseBalancePending = Number(summary.commissionPending || 0);
+    const generatedLabel = report?.generatedAt ? `${dateLabel(report.generatedAt)} ${timeLabel(report.generatedAt)}` : `${dateLabel(new Date().toISOString())} ${timeLabel(new Date().toISOString())}`;
+
     const totalConfirmedOrders = Number(summary.totalOrdersReferred ?? 0);
     const codPendingCount = Number(summary.codPendingOrders ?? orderRows.filter((r) => String(r.paymentStatus || '').toLowerCase() === 'cod_pending').length);
     const paidCount = Number(summary.confirmedPaidOrders ?? Math.max(0, totalConfirmedOrders - codPendingCount));
+    const totalSales = Number(summary.totalSalesGenerated ?? 0);
+    const totalCommission = Number(summary.totalCommissionEarned ?? commission.totalEarned ?? 0);
+    const totalPaid = Number(summary.commissionPaid ?? commission.totalPaid ?? 0);
+    const houseBalancePending = Number(summary.commissionPending ?? commission.pending ?? Math.max(0, totalCommission - totalPaid));
+    const conversionRate = summary.conversionRate ?? report?.performance?.conversionRate ?? 0;
+    const avgOrderValue = Number(summary.averageOrderValue ?? report?.performance?.averageOrderValue ?? 0);
+    const commissionRateSummary = formatInfluencerCommissionRateSummary(influencer, couponRows);
+
+    const productTotalUnits = productBreakdown.reduce((s, r) => s + Number(r.unitsSold || 0), 0);
+    const productTotalGross = productBreakdown.reduce((s, r) => s + Number(r.grossSales || 0), 0);
+    const productTotalDiscount = productBreakdown.reduce((s, r) => s + Number(r.allocatedDiscount || 0), 0);
+    const productTotalNet = productBreakdown.reduce((s, r) => s + Number(r.netSales || 0), 0);
+
+    const historyTotalQty = itemRows.reduce((s, r) => s + Number(r.quantity || 0), 0);
+    const historyTotalLine = itemRows.reduce((s, r) => s + Number(r.lineTotal || 0), 0);
+    const historyTotalOrderAmt = itemRows.filter((r) => r.isPrimaryOrderRow).reduce((s, r) => s + Number(r.orderAmount || 0), 0);
+    const historyTotalCommission = itemRows.filter((r) => r.isPrimaryOrderRow).reduce((s, r) => s + Number(r.commissionEarned || 0), 0);
 
     return `
       <div class="admin-report-detail">
-        <div class="admin-report-detail__intro">
-          <div>
-            <p class="admin-kicker">${escapeHtml(periodLabel)}</p>
-            <h4>${escapeHtml(influencer.name || 'Influencer')} <span>${escapeHtml(influencer.handle || '')}</span></h4>
-            <p>${escapeHtml(influencer.email || 'No email on file')}</p>
+        <!-- SECTION A: Influencer Overview -->
+        <section class="admin-card admin-inf-report-section">
+          <div class="admin-card__head">
+            <h4 class="admin-card__title">Section A: Influencer Overview</h4>
+            <span class="admin-badge ${influencer.active ? 'admin-badge--active' : 'admin-badge--inactive'}">${influencer.active ? 'Active' : 'Inactive'}</span>
           </div>
-          <span class="admin-badge ${influencer.active ? 'admin-badge--active' : 'admin-badge--inactive'}">${influencer.active ? 'Active' : 'Inactive'}</span>
+          <div class="admin-card__body">
+            <div class="admin-inf-overview-grid">
+              <div><span class="admin-table__muted">Influencer Name</span><strong>${escapeHtml(influencer.name || 'Influencer')}</strong></div>
+              <div><span class="admin-table__muted">Social Media Handle</span><strong>${escapeHtml(influencer.handle || 'Not provided')}</strong></div>
+              <div><span class="admin-table__muted">Email</span><strong>${escapeHtml(influencer.email || 'Not provided')}</strong></div>
+              <div><span class="admin-table__muted">Phone Number</span><strong>${escapeHtml(influencer.phone || 'Not provided')}</strong></div>
+              <div><span class="admin-table__muted">Reporting Period</span><strong>${escapeHtml(periodLabel)}</strong></div>
+              <div><span class="admin-table__muted">Report Generated</span><strong>${escapeHtml(generatedLabel)}</strong></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION B: Performance Summary -->
+        <section class="admin-card admin-inf-report-section" style="margin-top:14px;">
+          <div class="admin-card__head">
+            <h4 class="admin-card__title">Section B: Performance Summary</h4>
+          </div>
+          <div class="admin-card__body">
+            <div class="admin-grid admin-grid--stats admin-inf-kpi-grid">
+              <article class="admin-stat"><p class="admin-stat__label">Total Referred Orders</p><p class="admin-stat__value">${formatCount(totalConfirmedOrders)}</p><span class="admin-table__muted" style="font-size:11px;">${formatCount(paidCount)} Paid &middot; ${formatCount(codPendingCount)} COD Pending</span></article>
+              <article class="admin-stat"><p class="admin-stat__label">Confirmed Paid Orders</p><p class="admin-stat__value">${formatCount(paidCount)}</p><span class="admin-table__muted" style="font-size:11px;">${money(summary.paidSalesGenerated || 0)}</span></article>
+              <article class="admin-stat"><p class="admin-stat__label">COD Pending Orders</p><p class="admin-stat__value">${formatCount(codPendingCount)}</p><span class="admin-table__muted" style="font-size:11px;">${money(summary.codPendingSalesValue || 0)}</span></article>
+              <article class="admin-stat"><p class="admin-stat__label">Total Sales Generated</p><p class="admin-stat__value">${money(totalSales)}</p><span class="admin-table__muted" style="font-size:11px;">GST inclusive</span></article>
+              <article class="admin-stat"><p class="admin-stat__label">Total Commission Earned</p><p class="admin-stat__value">${money(totalCommission)}</p></article>
+              <article class="admin-stat"><p class="admin-stat__label">Commission Paid</p><p class="admin-stat__value">${money(totalPaid)}</p></article>
+              <article class="admin-stat"><p class="admin-stat__label">Commission Pending</p><p class="admin-stat__value">${money(houseBalancePending)}</p><span class="admin-table__muted" style="font-size:11px;">Awaiting payout</span></article>
+              <article class="admin-stat"><p class="admin-stat__label">Conversion Rate</p><p class="admin-stat__value">${escapeHtml(String(conversionRate))}%</p></article>
+              <article class="admin-stat"><p class="admin-stat__label">Average Order Value</p><p class="admin-stat__value">${money(avgOrderValue)}</p></article>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION C: Product Performance Breakdown (immediately after Performance Summary) -->
+        <section class="admin-card admin-inf-report-section" style="margin-top:14px;">
+          <div class="admin-card__head">
+            <div>
+              <h4 class="admin-card__title">Section C: Product Performance Breakdown</h4>
+              <p class="admin-card__sub">Actual products, categories, and variants sold through eligible attributed orders</p>
+            </div>
+          </div>
+          <div class="admin-card__body admin-table-wrap">
+            ${productBreakdown.length ? `
+              <table class="admin-table">
+                <thead>
+                  <tr>
+                    <th>Product Name</th>
+                    <th>Category</th>
+                    <th>Variant</th>
+                    <th style="text-align:right;">Units Sold</th>
+                    <th style="text-align:right;">Item Subtotal</th>
+                    <th style="text-align:right;">Discount</th>
+                    <th style="text-align:right;">Sales Generated</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${productBreakdown.map((row) => `
+                    <tr>
+                      <td>
+                        <strong>${escapeHtml(row.productName || 'Unknown Product')}</strong>
+                        ${row.sku ? `<br><span class="admin-table__muted" style="font-size:11px;">SKU: ${escapeHtml(row.sku)}</span>` : ''}
+                        ${row.hasMissingMapping ? `<br><span class="admin-badge admin-badge--warning" style="font-size:10px;">${escapeHtml((row.mappingFlags || ['Missing mapping']).join(', '))}</span>` : ''}
+                      </td>
+                      <td>${escapeHtml(row.category || 'Unavailable')}</td>
+                      <td>${escapeHtml(row.variant || 'Unavailable')}</td>
+                      <td style="text-align:right;">${formatCount(row.unitsSold || 0)}</td>
+                      <td style="text-align:right;">${money(row.grossSales || 0)}</td>
+                      <td style="text-align:right;">${Number(row.allocatedDiscount || 0) > 0 ? `-${money(row.allocatedDiscount)}` : money(0)}</td>
+                      <td style="text-align:right;"><strong>${money(row.netSales || 0)}</strong></td>
+                    </tr>
+                  `).join('')}
+                  <tr style="background:rgba(174,84,49,0.06);font-weight:700;">
+                    <td colspan="3">Totals (${formatCount(productBreakdown.length)} variant row${productBreakdown.length === 1 ? '' : 's'})</td>
+                    <td style="text-align:right;">${formatCount(productTotalUnits)}</td>
+                    <td style="text-align:right;">${money(productTotalGross)}</td>
+                    <td style="text-align:right;">${productTotalDiscount > 0 ? `-${money(productTotalDiscount)}` : money(0)}</td>
+                    <td style="text-align:right;">${money(productTotalNet)}</td>
+                  </tr>
+                </tbody>
+              </table>
+              <div class="admin-inf-reconcile-note">
+                <strong>Reconciliation:</strong>
+                Item Subtotals (${money(reconciliation.productGrossSubtotal ?? productTotalGross)})
+                &minus; Allocated Discounts (${money(reconciliation.allocatedDiscountsTotal ?? productTotalDiscount)})
+                = Net Product Sales (${money(reconciliation.productNetSalesTotal ?? productTotalNet)})
+                ${Number(reconciliation.shippingTotal || 0) > 0 ? ` + Shipping (${money(reconciliation.shippingTotal)})` : ''}
+                ${Number(reconciliation.unitemizedOrderSalesTotal || 0) > 0 ? ` + Unitemized Orders (${money(reconciliation.unitemizedOrderSalesTotal)})` : ''}
+                = <strong>Eligible Order Sales (${money(totalSales)})</strong>.
+                Prices are GST-inclusive (Included GST: ${money(reconciliation.gstIncludedTotal || 0)}).
+              </div>
+            ` : '<p class="admin-table__muted">No eligible product purchases recorded for this period.</p>'}
+          </div>
+        </section>
+
+        <!-- SECTION D: Attributed Sales History -->
+        <section class="admin-card admin-inf-report-section" style="margin-top:14px;">
+          <div class="admin-card__head">
+            <div>
+              <h4 class="admin-card__title">Section D: Attributed Sales History</h4>
+              <p class="admin-card__sub">Itemized breakdown across ${formatCount(orderRows.length)} eligible order${orderRows.length === 1 ? '' : 's'} (order totals shown once per order)</p>
+            </div>
+          </div>
+          <div class="admin-card__body admin-table-wrap">
+            ${itemRows.length ? `
+              <table class="admin-table">
+                <thead>
+                  <tr>
+                    <th>Order #</th>
+                    <th>Date</th>
+                    <th>Customer</th>
+                    <th>Product Name</th>
+                    <th>Category</th>
+                    <th>Variant</th>
+                    <th style="text-align:right;">Qty</th>
+                    <th style="text-align:right;">Unit Price</th>
+                    <th style="text-align:right;">Line Total</th>
+                    <th style="text-align:right;">Order Total</th>
+                    <th>Payment</th>
+                    <th>Fulfillment</th>
+                    <th style="text-align:right;">Commission</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${itemRows.map((row) => `
+                    <tr${row.isPrimaryOrderRow ? '' : ' style="background:rgba(0,0,0,0.015);"'}>
+                      <td>
+                        <strong>${escapeHtml(row.orderNumber || '')}</strong>
+                        ${row.orderItemCount > 1 ? `<br><span class="admin-table__muted" style="font-size:11px;">Item ${row.itemIndex}/${row.orderItemCount}</span>` : ''}
+                        ${row.couponUsed && row.isPrimaryOrderRow ? `<br><span class="admin-table__muted" style="font-size:11px;">Coupon: ${escapeHtml(row.couponUsed)}</span>` : ''}
+                      </td>
+                      <td>${escapeHtml(dateLabel(row.orderDate || ''))}</td>
+                      <td>${row.isPrimaryOrderRow ? escapeHtml(row.customerName || '-') : '<span class="admin-table__muted">Same order</span>'}</td>
+                      <td>
+                        ${escapeHtml(row.productName || '-')}
+                        ${row.hasMissingMapping ? `<br><span class="admin-badge admin-badge--warning" style="font-size:10px;">${escapeHtml((row.mappingFlags || ['Missing mapping']).join(', '))}</span>` : ''}
+                      </td>
+                      <td>${escapeHtml(row.category || '-')}</td>
+                      <td>${escapeHtml(row.variant || '-')}</td>
+                      <td style="text-align:right;">${formatCount(row.quantity || 0)}</td>
+                      <td style="text-align:right;">${money(row.unitPrice || 0)}</td>
+                      <td style="text-align:right;">${money(row.lineTotal || 0)}</td>
+                      <td style="text-align:right;">${row.isPrimaryOrderRow ? `<strong>${money(row.orderAmount || 0)}</strong>` : '<span class="admin-table__muted">&mdash;</span>'}</td>
+                      <td>${row.isPrimaryOrderRow ? escapeHtml(formatInfluencerPaymentStatus(row)) : '<span class="admin-table__muted">&mdash;</span>'}</td>
+                      <td>${row.isPrimaryOrderRow ? `<span class="admin-badge admin-badge--neutral">${escapeHtml(getStatusLabel(row.orderStatus))}</span>` : '<span class="admin-table__muted">&mdash;</span>'}</td>
+                      <td style="text-align:right;">${row.isPrimaryOrderRow ? money(row.commissionEarned || 0) : '<span class="admin-table__muted">&mdash;</span>'}</td>
+                    </tr>
+                  `).join('')}
+                  <tr style="background:rgba(174,84,49,0.06);font-weight:700;">
+                    <td colspan="6">Totals (${formatCount(orderRows.length)} eligible order${orderRows.length === 1 ? '' : 's'})</td>
+                    <td style="text-align:right;">${formatCount(historyTotalQty)}</td>
+                    <td style="text-align:right;">&mdash;</td>
+                    <td style="text-align:right;">${money(historyTotalLine)}</td>
+                    <td style="text-align:right;">${money(historyTotalOrderAmt)}</td>
+                    <td colspan="2"></td>
+                    <td style="text-align:right;">${money(historyTotalCommission)}</td>
+                  </tr>
+                </tbody>
+              </table>
+            ` : '<p class="admin-table__muted">No attributed orders for this period.</p>'}
+          </div>
+        </section>
+
+        <div class="admin-card-grid admin-card-grid--2" style="margin-top:14px;">
+          <!-- SECTION E: Coupon Performance -->
+          <section class="admin-card admin-inf-report-section">
+            <div class="admin-card__head">
+              <h4 class="admin-card__title">Section E: Coupon Performance</h4>
+            </div>
+            <div class="admin-card__body admin-table-wrap">
+              ${couponRows.length ? `
+                <table class="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Coupon Code</th>
+                      <th>Coupon Type</th>
+                      <th style="text-align:right;">Usage Count</th>
+                      <th style="text-align:right;">Sales Through Coupon</th>
+                      <th style="text-align:right;">Commission</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${couponRows.map((row) => `
+                      <tr>
+                        <td><strong>${escapeHtml(row.code || '')}</strong></td>
+                        <td>${escapeHtml(String(row.couponType || 'public').toUpperCase())} (${escapeHtml(row.discountType || 'flat')})</td>
+                        <td style="text-align:right;">${formatCount(row.usageCount || 0)}</td>
+                        <td style="text-align:right;">${money(row.revenueGenerated || 0)}</td>
+                        <td style="text-align:right;">${money(row.commissionEarned || 0)}</td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+                <p class="admin-table__muted" style="margin-top:8px;font-size:11px;">Coupon usage reflects only orders where a coupon code was explicitly applied; link-attributed orders without coupon usage remain separate.</p>
+              ` : '<p class="admin-table__muted">No coupon activity for this period.</p>'}
+            </div>
+          </section>
+
+          <!-- SECTION F: Commission Summary -->
+          <section class="admin-card admin-inf-report-section">
+            <div class="admin-card__head">
+              <h4 class="admin-card__title">Section F: Commission Summary</h4>
+            </div>
+            <div class="admin-card__body">
+              <div class="admin-inf-commission-grid">
+                <div><span class="admin-table__muted">Commission Rate / Rule</span><strong>${escapeHtml(commissionRateSummary)}</strong></div>
+                <div><span class="admin-table__muted">Total Commission Earned</span><strong>${money(totalCommission)}</strong></div>
+                <div><span class="admin-table__muted">Commission Paid</span><strong>${money(totalPaid)}</strong></div>
+                <div><span class="admin-table__muted">Commission Pending</span><strong>${money(houseBalancePending)}</strong></div>
+              </div>
+            </div>
+          </section>
         </div>
-        <div class="admin-grid admin-grid--stats">
-          <article class="admin-stat"><p class="admin-stat__label">Confirmed Orders</p><p class="admin-stat__value">${formatCount(totalConfirmedOrders)}</p>${codPendingCount > 0 ? `<span class="admin-table__muted" style="font-size:11px;">${formatCount(paidCount)} Paid &middot; ${formatCount(codPendingCount)} COD Pending</span>` : ''}</article>
-          <article class="admin-stat"><p class="admin-stat__label">Sales Generated</p><p class="admin-stat__value">${money(summary.totalSalesGenerated)}</p></article>
-          <article class="admin-stat"><p class="admin-stat__label">Commission Earned</p><p class="admin-stat__value">${money(summary.totalCommissionEarned)}</p></article>
-          <article class="admin-stat"><p class="admin-stat__label">Commission Paid</p><p class="admin-stat__value">${money(summary.commissionPaid)}</p></article>
-          <article class="admin-stat"><p class="admin-stat__label">House Balance Pending</p><p class="admin-stat__value">${money(houseBalancePending)}</p></article>
-        </div>
-        <div class="admin-card-grid admin-card-grid--2" style="margin-top:16px;">
-          <section class="admin-card"><div class="admin-card__head"><h4 class="admin-card__title">Performance</h4></div><div class="admin-card__body">
-            <p class="admin-list__item-sub">Conversion rate: <strong>${escapeHtml(String(summary.conversionRate ?? performance.conversionRate ?? '0'))}%</strong></p>
-            <p class="admin-list__item-sub">Average order value: <strong>${money(summary.averageOrderValue ?? performance.averageOrderValue)}</strong></p>
-            <p class="admin-list__item-sub">Repeat customer rate: <strong>${escapeHtml(String(performance.repeatCustomerPercentage ?? '0'))}%</strong></p>
-          </div></section>
-          <section class="admin-card"><div class="admin-card__head"><h4 class="admin-card__title">Coupon Performance</h4></div><div class="admin-card__body admin-table-wrap">
-            ${couponRows.length ? `<table class="admin-table"><thead><tr><th>Coupon</th><th>Usage</th><th>Revenue</th></tr></thead><tbody>${couponRows.map((row) => `<tr><td>${escapeHtml(row.code || '')}</td><td>${formatCount(row.usageCount)}</td><td>${money(row.revenueGenerated)}</td></tr>`).join('')}</tbody></table>` : '<p class="admin-table__muted">No coupon activity for this period.</p>'}
-          </div></section>
-        </div>
-        <section class="admin-card" style="margin-top:16px;"><div class="admin-card__head"><h4 class="admin-card__title">Sales History</h4></div><div class="admin-card__body admin-table-wrap">
-          ${orderRows.length ? `<table class="admin-table"><thead><tr><th>Order</th><th>Date</th><th>Status</th><th>Payment</th><th>Total</th></tr></thead><tbody>${orderRows.map((row) => `<tr><td>${escapeHtml(row.orderNumber || row.id || '')}</td><td>${escapeHtml(dateLabel(row.orderDate || ''))}</td><td>${escapeHtml(row.orderStatus || '')}</td><td>${escapeHtml(formatInfluencerPaymentStatus(row))}</td><td>${money(row.orderAmount || 0)}</td></tr>`).join('')}</tbody></table>` : '<p class="admin-table__muted">No attributed orders for this period.</p>'}
-        </div></section>
+
+        <!-- SECTION G: Commission Payment History -->
+        <section class="admin-card admin-inf-report-section" style="margin-top:14px;">
+          <div class="admin-card__head">
+            <h4 class="admin-card__title">Section G: Commission Payment History</h4>
+          </div>
+          <div class="admin-card__body admin-table-wrap">
+            ${commissionRows.length ? `
+              <table class="admin-table">
+                <thead>
+                  <tr>
+                    <th>Payment Date</th>
+                    <th style="text-align:right;">Amount Paid</th>
+                    <th>Payment Reference</th>
+                    <th>Payment Method</th>
+                    <th>Payment Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${commissionRows.map((row) => `
+                    <tr>
+                      <td>${escapeHtml(dateLabel(row.paymentDate || ''))}</td>
+                      <td style="text-align:right;"><strong>${money(row.amount || 0)}</strong></td>
+                      <td>${escapeHtml(row.referenceNumber || '—')}</td>
+                      <td>${escapeHtml(row.paymentMethod || '—')}</td>
+                      <td>${escapeHtml(row.status || 'pending')}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            ` : '<p class="admin-table__muted">No commission payments have been recorded yet.</p>'}
+          </div>
+        </section>
       </div>
     `;
+  }
+
+  function buildInfluencerReportModalBody(report) {
+    return buildInfluencerReportSectionsHtml(report);
   }
 
   async function viewInfluencerReport(influencer, month = '') {
@@ -1463,12 +1731,13 @@
       const report = result?.report || result;
       openModal({
         title: `${report?.influencer?.name || influencer.name || 'Influencer'} Report`,
-        subtitle: 'Individual influencer report',
+        subtitle: 'Individual influencer performance report',
         body: buildInfluencerReportModalBody(report),
         footer: `
           <div style="display:flex;justify-content:space-between;align-items:center;width:100%;flex-wrap:wrap;gap:8px;">
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report" data-id="${influencer.id}">📥 Download Report</button>
+              <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="download-influencer-report-pdf" data-id="${influencer.id}">📄 Download PDF</button>
+              <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report-csv" data-id="${influencer.id}">📊 Download CSV</button>
               <button class="admin-btn admin-btn--soft admin-btn--sm" type="button" data-action="email-influencer-report" data-id="${influencer.id}">✉️ Send to Email</button>
               <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="whatsapp-influencer-report" data-id="${influencer.id}" style="background:#25D366;border-color:#25D366;color:#fff;">💬 Send via WhatsApp</button>
             </div>
@@ -1887,34 +2156,64 @@
     return `merch-influencer-report-${slug}.${extension}`;
   }
 
-  async function downloadInfluencerReport(influencer, month = '') {
-    return await downloadInfluencerReportCsv(influencer, month);
+  async function downloadInfluencerReport(influencer, month = '', format = 'pdf') {
+    const normalized = String(format || 'pdf').toLowerCase();
+    if (normalized === 'csv') {
+      return await downloadInfluencerReportCsv(influencer, month);
+    }
+    return await downloadInfluencerReportPdf(influencer, month);
   }
 
-  async function downloadInfluencerReportCsv(influencer, month = '') {
+  async function downloadInfluencerReportByFormat(influencer, month = '', format = 'csv') {
     if (!influencer) return;
+    const normalized = String(format || 'csv').toLowerCase() === 'pdf' ? 'pdf' : 'csv';
     try {
-      const query = month ? `?month=${encodeURIComponent(month)}&format=csv` : '?format=csv';
+      const params = new URLSearchParams();
+      if (month) params.set('month', month);
+      params.set('format', normalized);
       let token = '';
       try {
         token = localStorage.getItem('booking_portal_auth_token') || '';
       } catch {}
-      const response = await fetch(`/api/merch/admin/influencers/${encodeURIComponent(influencer.id)}/report/download${query}`, {
+      const response = await fetch(`/api/merch/admin/influencers/${encodeURIComponent(influencer.id)}/report/download?${params.toString()}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
+        credentials: 'include',
       });
       if (!response.ok) {
-        throw new Error(`Failed to download report (${response.status})`);
+        let message = `Failed to download ${normalized.toUpperCase()} report (${response.status})`;
+        try {
+          const errJson = await response.json();
+          if (errJson?.message) message = errJson.message;
+        } catch {}
+        throw new Error(message);
       }
-      const csvText = await response.text();
-      downloadMerchReportFile(
-        buildInfluencerReportFilename(influencer, 'csv'),
-        csvText,
-        'text/csv;charset=utf-8'
-      );
-      toast('Download ready', `${influencer.name}'s report has been downloaded.`, 'success');
+      if (normalized === 'pdf') {
+        const pdfBlob = await response.blob();
+        downloadMerchReportFile(
+          buildInfluencerReportFilename(influencer, 'pdf'),
+          pdfBlob,
+          'application/pdf'
+        );
+      } else {
+        const csvText = await response.text();
+        downloadMerchReportFile(
+          buildInfluencerReportFilename(influencer, 'csv'),
+          csvText,
+          'text/csv;charset=utf-8'
+        );
+      }
+      toast('Download ready', `${influencer.name}'s ${normalized.toUpperCase()} report has been downloaded.`, 'success');
     } catch (error) {
-      toast('Download failed', error.message || 'Unable to download the influencer report.', 'warning');
+      toast('Download failed', error.message || `Unable to download the influencer ${normalized.toUpperCase()} report.`, 'warning');
     }
+  }
+
+  async function downloadInfluencerReportPdf(influencer, month = '') {
+    return await downloadInfluencerReportByFormat(influencer, month, 'pdf');
+  }
+
+  async function downloadInfluencerReportCsv(influencer, month = '') {
+    return await downloadInfluencerReportByFormat(influencer, month, 'csv');
   }
 
   async function emailInfluencerReport(influencer, month = '', targetBtn = null) {
@@ -2352,6 +2651,9 @@
     reportTo: toISODate(today),
     reportFormat: 'csv',
     reportInfluencerId: '',
+    selectedInfluencerReport: null,
+    selectedInfluencerReportId: 0,
+    selectedInfluencerReportLoading: false,
     settings: {
       storeName: 'House Merch',
       supportEmail: 'support@h2health.in',
@@ -6427,58 +6729,26 @@
                   </div>
                   <div style="display:flex;gap:6px;flex-wrap:wrap;">
                     <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="view-influencer-report" data-id="${selectedReportInfluencer.id}">👁️ View Full Report</button>
-                    <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report" data-id="${selectedReportInfluencer.id}">📥 Download Report</button>
+                    <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="download-influencer-report-pdf" data-id="${selectedReportInfluencer.id}">📄 Download PDF</button>
+                    <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report-csv" data-id="${selectedReportInfluencer.id}">📊 Download CSV</button>
                     <button class="admin-btn admin-btn--soft admin-btn--sm" type="button" data-action="email-influencer-report" data-id="${selectedReportInfluencer.id}">✉️ Send via Email</button>
                     <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="whatsapp-influencer-report" data-id="${selectedReportInfluencer.id}" style="background:#25D366;border-color:#25D366;color:#fff;">💬 Send via WhatsApp</button>
                   </div>
                 </div>
 
-                <div class="admin-grid admin-grid--stats" style="margin-bottom:18px;">
-                  <article class="admin-stat"><p class="admin-stat__label">Confirmed Orders</p><p class="admin-stat__value">${formatCount(selectedInfStats.orders ?? selectedInfStats.totalOrders ?? 0)}</p>${Number(selectedInfStats.codPendingOrders || 0) > 0 ? `<span class="admin-table__muted" style="font-size:11px;">${formatCount(selectedInfStats.paidOrders ?? 0)} Paid &middot; ${formatCount(selectedInfStats.codPendingOrders || 0)} COD Pending</span>` : ''}</article>
-                  <article class="admin-stat"><p class="admin-stat__label">Sales Generated</p><p class="admin-stat__value">${money(selectedInfStats.revenue || 0)}</p></article>
-                  <article class="admin-stat"><p class="admin-stat__label">Commission Earned</p><p class="admin-stat__value">${money(selectedInfStats.commission || 0)}</p></article>
-                  <article class="admin-stat"><p class="admin-stat__label">Commission Paid</p><p class="admin-stat__value">${money(selectedInfStats.paidCommission || 0)}</p></article>
-                  <article class="admin-stat"><p class="admin-stat__label">Pending Balance</p><p class="admin-stat__value">${money(selectedInfStats.pendingCommission ?? Math.max(0, Number(selectedInfStats.commission || 0) - Number(selectedInfStats.paidCommission || 0)))}</p></article>
-                </div>
-
-                <div style="margin-bottom:18px;">
-                  <h4 style="font-size:13px;font-weight:700;margin:0 0 8px;text-transform:uppercase;letter-spacing:0.5px;color:#6b7280;">Assigned Coupons</h4>
-                  <div class="admin-chip-row">${renderCouponChips(selectedInfStats.coupons || selectedReportInfluencer.coupons || [])}</div>
-                </div>
-
-                <div class="admin-table-wrap">
-                  <h4 style="font-size:13px;font-weight:700;margin:0 0 10px;text-transform:uppercase;letter-spacing:0.5px;color:#6b7280;">Attributed Orders (${selectedInfOrders.length})</h4>
-                  ${selectedInfOrders.length ? `
-                    <table class="admin-table">
-                      <thead>
-                        <tr>
-                          <th>Order</th>
-                          <th>Date</th>
-                          <th>Customer</th>
-                          <th>Coupon</th>
-                          <th>Status</th>
-                          <th>Payment</th>
-                          <th>Total</th>
-                          <th>Commission</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        ${selectedInfOrders.map((ord) => `
-                          <tr>
-                            <td><strong>${escapeHtml(ord.orderNumber || ord.id)}</strong></td>
-                            <td>${escapeHtml(dateLabel(ord.createdAt || ord.orderDate || ''))}</td>
-                            <td>${escapeHtml(ord.customerName || 'Customer')}</td>
-                            <td>${escapeHtml(ord.couponCode || '—')}</td>
-                            <td><span class="admin-badge admin-badge--neutral">${escapeHtml(getStatusLabel(ord.status))}</span></td>
-                            <td>${escapeHtml(formatInfluencerPaymentStatus(ord))}</td>
-                            <td><strong>${money(ord.totalAmount || 0)}</strong></td>
-                            <td>${money(ord.commissionAmountPaise || 0)}</td>
-                          </tr>
-                        `).join('')}
-                      </tbody>
-                    </table>
-                  ` : '<p class="admin-table__muted">No attributed orders recorded in the current filter.</p>'}
-                </div>
+                ${state.selectedInfluencerReport && Number(state.selectedInfluencerReportId) === selectedReportInfluencerId
+                  ? buildInfluencerReportSectionsHtml(state.selectedInfluencerReport)
+                  : (state.selectedInfluencerReportLoading
+                    ? renderEmptyState('Loading detailed report', 'Fetching product-level breakdown and attributed sales history...')
+                    : `
+                      <div class="admin-grid admin-grid--stats" style="margin-bottom:18px;">
+                        <article class="admin-stat"><p class="admin-stat__label">Confirmed Orders</p><p class="admin-stat__value">${formatCount(selectedInfStats.orders ?? selectedInfStats.totalOrders ?? 0)}</p>${Number(selectedInfStats.codPendingOrders || 0) > 0 ? `<span class="admin-table__muted" style="font-size:11px;">${formatCount(selectedInfStats.paidOrders ?? 0)} Paid &middot; ${formatCount(selectedInfStats.codPendingOrders || 0)} COD Pending</span>` : ''}</article>
+                        <article class="admin-stat"><p class="admin-stat__label">Sales Generated</p><p class="admin-stat__value">${money(selectedInfStats.revenue || 0)}</p></article>
+                        <article class="admin-stat"><p class="admin-stat__label">Commission Earned</p><p class="admin-stat__value">${money(selectedInfStats.commission || 0)}</p></article>
+                        <article class="admin-stat"><p class="admin-stat__label">Commission Paid</p><p class="admin-stat__value">${money(selectedInfStats.paidCommission || 0)}</p></article>
+                        <article class="admin-stat"><p class="admin-stat__label">Pending Balance</p><p class="admin-stat__value">${money(selectedInfStats.pendingCommission ?? Math.max(0, Number(selectedInfStats.commission || 0) - Number(selectedInfStats.paidCommission || 0)))}</p></article>
+                      </div>
+                    `)}
               </div>
             ` : `
               <div class="admin-card__body admin-table-wrap">
@@ -6507,7 +6777,8 @@
                           <td style="white-space:nowrap;">
                             <div style="display:flex;gap:4px;flex-wrap:wrap;">
                               <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="view-influencer-report" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="View individual report details">👁️ View</button>
-                              <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="Download report">📥 Download</button>
+                              <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="download-influencer-report-pdf" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="Download branded PDF report">📄 PDF</button>
+                              <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report-csv" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="Download structured CSV report">📊 CSV</button>
                               <button class="admin-btn admin-btn--soft admin-btn--sm" type="button" data-action="email-influencer-report" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="Send report via Email">✉️ Email</button>
                               <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="whatsapp-influencer-report" data-id="${row.id}" style="padding:2px 8px;font-size:11px;background:#25D366;border-color:#25D366;color:#fff;" title="Send report via WhatsApp">💬 WhatsApp</button>
                             </div>
@@ -8411,6 +8682,35 @@
     } finally {
       state.influencersLoading = false;
       renderInfluencers();
+    }
+  }
+
+  async function loadSelectedInfluencerReport(influencerId) {
+    const id = Number(influencerId || 0);
+    if (!id) {
+      state.selectedInfluencerReport = null;
+      state.selectedInfluencerReportId = 0;
+      state.selectedInfluencerReportLoading = false;
+      renderReports();
+      return;
+    }
+    state.selectedInfluencerReportLoading = true;
+    state.selectedInfluencerReportId = id;
+    renderReports();
+    try {
+      const result = await fetchInfluencerReport(id, '');
+      if (Number(state.reportInfluencerId || 0) === id) {
+        state.selectedInfluencerReport = result?.report || result || null;
+      }
+    } catch (error) {
+      if (Number(state.reportInfluencerId || 0) === id) {
+        state.selectedInfluencerReport = null;
+      }
+    } finally {
+      if (Number(state.reportInfluencerId || 0) === id) {
+        state.selectedInfluencerReportLoading = false;
+        renderReports();
+      }
     }
   }
 
@@ -11863,6 +12163,7 @@
         }
         return;
       case 'download-influencer-report':
+      case 'download-influencer-report-pdf':
       case 'download-influencer-report-csv':
       case 'download-influencer-report-html': {
         const targetInfluencer = influencer ||
@@ -11870,7 +12171,8 @@
           (Array.isArray(state.reports?.influencerReports) && state.reports.influencerReports.find((item) => Number(item.id) === Number(target?.dataset?.id || id))) ||
           { id: Number(target?.dataset?.id || id), name: target?.dataset?.name || 'Influencer' };
         if (targetInfluencer && targetInfluencer.id) {
-          await downloadInfluencerReport(targetInfluencer);
+          const requestedFormat = action === 'download-influencer-report-csv' ? 'csv' : 'pdf';
+          await downloadInfluencerReport(targetInfluencer, '', requestedFormat);
         }
         return;
       }
@@ -11896,6 +12198,8 @@
       }
       case 'reset-report-influencer':
         state.reportInfluencerId = '';
+        state.selectedInfluencerReport = null;
+        state.selectedInfluencerReportId = 0;
         renderReports();
         return;
       case 'export-report':
@@ -12057,10 +12361,12 @@
       return;
     }
     if (inputKey === 'reportFrom' || inputKey === 'reportTo' || inputKey === 'reportFormat' || inputKey === 'reportInfluencerId') {
-      renderReports();
-      if (inputKey !== 'reportInfluencerId') {
-        loadReportData();
+      if (inputKey === 'reportInfluencerId') {
+        loadSelectedInfluencerReport(state.reportInfluencerId);
+        return;
       }
+      renderReports();
+      loadReportData();
       return;
     }
   }

@@ -4163,3 +4163,66 @@ textarea,
     grid-column: 1 / -1;
   }
 }
+
+/* Influencer Performance Report Sections A-G */
+.admin-inf-report-section {
+  border: 1px solid rgba(174, 84, 49, 0.22);
+}
+
+.admin-inf-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.admin-inf-overview-grid > div,
+.admin-inf-commission-grid > div {
+  border: 1px solid rgba(174, 84, 49, 0.18);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: #fff;
+}
+
+.admin-inf-overview-grid strong,
+.admin-inf-commission-grid strong {
+  display: block;
+  margin-top: 3px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.admin-inf-kpi-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.admin-inf-commission-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.admin-inf-reconcile-note {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(174, 84, 49, 0.22);
+  background: rgba(174, 84, 49, 0.05);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--admin-text);
+}
+
+@media (max-width: 900px) {
+  .admin-inf-overview-grid,
+  .admin-inf-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .admin-inf-overview-grid,
+  .admin-inf-kpi-grid,
+  .admin-inf-commission-grid {
+    grid-template-columns: 1fr;
+  }
+}

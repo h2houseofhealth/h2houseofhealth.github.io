@@ -11,6 +11,11 @@ const express = require('express');
 const FormData = require('form-data');
 const ShiprocketService = require('./shiprocket');
 const bcrypt = require('bcryptjs');
+const {
+  H2_BRAND_INFO,
+  getH2BrandAssets,
+  renderBrandHtmlToPdfBuffer,
+} = require('./utils/h2-brand-pdf');
 const router = express.Router();
 
 const FIXED_ADMIN_EMAIL = 'h2houseofhealth@gmail.com';
@@ -3036,12 +3041,153 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       .slice(0, 10);
   }
 
-  function buildInfluencerDashboard(influencer, { page = 1, pageSize = 8, search = '', status = '', startDate = '', endDate = '' } = {}) {
+  function formatMerchCategoryLabel(rawCategory) {
+    const cleaned = String(rawCategory || '').trim();
+    if (!cleaned) return '';
+    return cleaned
+      .replace(/[-_]+/g, ' ')
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+      .join(' ');
+  }
+
+  function allocateProportionalPaise(totalPaise, weights = []) {
+    const safeTotal = Math.max(0, Math.round(Number(totalPaise || 0)));
+    const safeWeights = (Array.isArray(weights) ? weights : []).map((w) => Math.max(0, Number(w || 0)));
+    const weightSum = safeWeights.reduce((acc, w) => acc + w, 0);
+    if (!safeTotal || !safeWeights.length || weightSum <= 0) {
+      return safeWeights.map(() => 0);
+    }
+    const rawShares = safeWeights.map((w, index) => {
+      const exact = (safeTotal * w) / weightSum;
+      const floored = Math.floor(exact);
+      return { index, floored, remainder: exact - floored };
+    });
+    const allocated = rawShares.map((s) => s.floored);
+    let remaining = safeTotal - allocated.reduce((acc, v) => acc + v, 0);
+    const byRemainder = rawShares
+      .slice()
+      .sort((a, b) => b.remainder - a.remainder || a.index - b.index);
+    for (let i = 0; i < byRemainder.length && remaining > 0; i += 1) {
+      allocated[byRemainder[i].index] += 1;
+      remaining -= 1;
+    }
+    return allocated;
+  }
+
+  function resolveInfluencerOrderItemMetadata(item, variantBySkuMap = new Map()) {
+    const snapshotSku = String(item.snapshotSku || '').trim();
+    const snapshotProdName = String(item.snapshotProductName || '').trim();
+    const snapshotVariant = String(item.snapshotVariantLabel || '').trim();
+
+    const rawVarId = Number(item.resolvedVariantId || 0);
+    const rawVarSku = String(item.variantSku || '').trim();
+    const rawProdId = Number(item.resolvedProductId || 0);
+    const rawProdName = String(item.resolvedProductName || '').trim();
+
+    const idMatchesSnapshotSku = !snapshotSku || !rawVarSku || rawVarSku.toUpperCase() === snapshotSku.toUpperCase();
+    const idMatchesSnapshotName = !snapshotProdName || !rawProdName || rawProdName.toLowerCase() === snapshotProdName.toLowerCase();
+    const useIdLookup = Number.isInteger(rawVarId) && rawVarId > 0 && idMatchesSnapshotSku && idMatchesSnapshotName;
+
+    const skuLookup = (!useIdLookup && snapshotSku)
+      ? (variantBySkuMap.get(snapshotSku.toUpperCase()) || null)
+      : null;
+
+    const effectiveVariantId = useIdLookup ? rawVarId : (skuLookup ? Number(skuLookup.variantId) : null);
+    const effectiveProductId = useIdLookup
+      ? (Number.isInteger(rawProdId) && rawProdId > 0 ? rawProdId : null)
+      : (skuLookup ? Number(skuLookup.productId) : null);
+    const resolvedProdName = useIdLookup
+      ? rawProdName
+      : (skuLookup ? String(skuLookup.productName || '').trim() : '');
+    const resolvedProdCategory = useIdLookup
+      ? item.resolvedProductCategory
+      : (skuLookup ? skuLookup.productCategory : '');
+    const color = useIdLookup
+      ? String(item.variantColor || '').trim()
+      : (skuLookup ? String(skuLookup.color || '').trim() : '');
+    const size = useIdLookup
+      ? String(item.variantSize || '').trim()
+      : (skuLookup ? String(skuLookup.size || '').trim() : '');
+    const isCombo = useIdLookup
+      ? Number(item.isCombo || 0) === 1
+      : (skuLookup ? Number(skuLookup.isCombo || 0) === 1 : false);
+    const variantSku = useIdLookup
+      ? String(rawVarSku || snapshotSku).trim()
+      : String((skuLookup && skuLookup.sku) || snapshotSku).trim();
+
+    const hasVariantRecord = Number.isInteger(effectiveVariantId) && effectiveVariantId > 0;
+    const hasProductRecord = Number.isInteger(effectiveProductId) && effectiveProductId > 0;
+    const mappingFlags = [];
+
+    if (!hasProductRecord) mappingFlags.push('Missing product record');
+    if (!hasVariantRecord) mappingFlags.push('Missing variant record');
+
+    const productName = resolvedProdName || snapshotProdName || 'Unknown Product (Unavailable)';
+    if (!resolvedProdName && !snapshotProdName) {
+      mappingFlags.push('Missing product name');
+    }
+
+    const formattedCategory = hasProductRecord ? formatMerchCategoryLabel(resolvedProdCategory) : '';
+    const category = formattedCategory || 'Unavailable (missing mapping)';
+    if (!formattedCategory) {
+      mappingFlags.push('Missing category mapping');
+    }
+
+    let variant = '';
+    if (hasVariantRecord) {
+      const parts = [color, size].filter(Boolean);
+      variant = parts.length ? parts.join(' / ') : (snapshotVariant || (isCombo ? 'Standard Combo' : (variantSku || 'Unavailable (missing variant)')));
+    } else if (snapshotVariant) {
+      variant = `${snapshotVariant} (Unmapped)`;
+    } else {
+      variant = 'Unavailable (missing mapping)';
+    }
+
+    const quantity = Math.max(0, Math.round(Number(item.quantity || 0)));
+    const unitPrice = Math.max(0, Math.round(Number(item.unitPrice || 0)));
+    const computedLine = unitPrice * quantity;
+    const lineTotal = Math.max(0, Math.round(Number(item.lineTotal ?? computedLine)));
+
+    return {
+      id: Number(item.id || 0),
+      orderId: Number(item.orderId || 0),
+      productId: hasProductRecord ? effectiveProductId : null,
+      variantId: hasVariantRecord ? effectiveVariantId : null,
+      productName,
+      category,
+      variant,
+      sku: variantSku,
+      quantity,
+      unitPrice,
+      lineTotal,
+      rawItemCommissionPaise: Math.max(0, Math.round(Number(item.commissionAmountPaise || 0))),
+      hasMissingMapping: mappingFlags.length > 0,
+      mappingFlags: [...new Set(mappingFlags)],
+    };
+  }
+
+  function buildInfluencerDashboard(influencer, { page = 1, pageSize = 8, search = '', status = '', startDate = '', endDate = '', includeAllOrders = false } = {}) {
     if (!influencer || !Number(influencer.id)) return null;
     const influencerId = Number(influencer.id);
     const commissionPerOrderPaise = Math.max(0, Math.round(Number(influencer.commissionPerOrderPaise || influencer.commission_per_order_paise || 0)));
+    const periodStart = String(startDate || '').trim();
+    const periodEnd = String(endDate || '').trim();
 
     const reportableSql = buildReportableInfluencerOrderSql('mo');
+    const periodClauses = [];
+    const periodParams = [];
+    if (periodStart) {
+      periodClauses.push("substr(mo.created_at, 1, 10) >= ?");
+      periodParams.push(periodStart);
+    }
+    if (periodEnd) {
+      periodClauses.push("substr(mo.created_at, 1, 10) <= ?");
+      periodParams.push(periodEnd);
+    }
+    const periodSqlSuffix = periodClauses.length ? ` AND ${periodClauses.join(' AND ')}` : '';
+
     const coupons = db.prepare(`
       SELECT c.id, c.code, c.description, c.discount_type AS discountType, c.discount_value AS discountValue,
              c.commission_type AS commissionType, c.commission_rate AS commissionRate,
@@ -3062,8 +3208,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         FROM merch_orders mo
         WHERE mo.influencer_id = ?
           AND (mo.coupon_id = ? OR LOWER(TRIM(mo.coupon_code)) = LOWER(TRIM(?)))
-          AND ${reportableSql}
-      `).get(influencerId, Number(coupon.id), String(coupon.code || ''));
+          AND ${reportableSql}${periodSqlSuffix}
+      `).get(influencerId, Number(coupon.id), String(coupon.code || ''), ...periodParams);
       const maxRedemptions = Number(coupon.maxRedemptions || 0);
       const usageCount = Number(usageStats.total || 0);
       return {
@@ -3072,6 +3218,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         description: String(coupon.description || ''),
         discountType: String(coupon.discountType || ''),
         discountValue: Number(coupon.discountValue || 0),
+        couponType: String(coupon.couponType || 'public'),
         commissionType: String(coupon.commissionType || 'flat'),
         commissionRate: Number(coupon.commissionRate || 0),
         commissionPerOrderPaise: Number(coupon.commissionPerOrderPaise || 0),
@@ -3096,6 +3243,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
              mo.payment_method AS paymentMethod, mo.razorpay_order_id AS razorpayOrderId,
              mo.razorpay_payment_id AS paymentReference,
              mo.is_internal_test AS isInternalTest, mo.internal_test_reason AS internalTestReason,
+             mo.subtotal, mo.gst_amount AS gstAmount, mo.shipping_charge AS shippingCharge,
              mo.total_amount AS totalAmount, mo.discount_amount AS discountAmount, mo.commission_amount_paise AS commissionAmountPaise,
              mo.coupon_id AS couponId, mo.coupon_code AS couponCode, mo.created_at AS createdAt
       FROM merch_orders mo
@@ -3103,41 +3251,201 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       ORDER BY datetime(mo.created_at) DESC, mo.id DESC
     `).all(influencerId);
     // Filter strictly to eligible confirmed orders BEFORE building any KPIs, charts, product metrics, or sales history.
-    const orderRows = rawOrderRows.filter((order) => isReportableInfluencerOrder(order));
-    const orderIds = orderRows.map((order) => Number(order.id));
+    const eligibleOrderRows = rawOrderRows.filter((order) => {
+      if (!isReportableInfluencerOrder(order)) return false;
+      const orderDay = String(order.createdAt || '').slice(0, 10);
+      if (periodStart && orderDay && orderDay < periodStart) return false;
+      if (periodEnd && orderDay && orderDay > periodEnd) return false;
+      return true;
+    });
+    const orderIds = eligibleOrderRows.map((order) => Number(order.id));
     const itemRows = orderIds.length
       ? db.prepare(`
-          SELECT order_id AS orderId, product_name AS productName, quantity, line_total AS lineTotal
-          FROM merch_order_items
-          WHERE order_id IN (${orderIds.map(() => '?').join(', ')})
+          SELECT moi.id,
+                 moi.order_id AS orderId,
+                 moi.variant_id AS variantId,
+                 moi.product_name AS snapshotProductName,
+                 moi.variant_label AS snapshotVariantLabel,
+                 moi.sku AS snapshotSku,
+                 moi.unit_price AS unitPrice,
+                 moi.quantity AS quantity,
+                 moi.line_total AS lineTotal,
+                 moi.commission_amount_paise AS commissionAmountPaise,
+                 mv.id AS resolvedVariantId,
+                 mv.product_id AS resolvedVariantProductId,
+                 mv.size AS variantSize,
+                 mv.color AS variantColor,
+                 mv.sku AS variantSku,
+                 mp.id AS resolvedProductId,
+                 mp.name AS resolvedProductName,
+                 mp.slug AS resolvedProductSlug,
+                 mp.category AS resolvedProductCategory,
+                 mp.is_combo AS isCombo
+          FROM merch_order_items moi
+          LEFT JOIN merch_variants mv ON mv.id = moi.variant_id
+          LEFT JOIN merch_products mp ON mp.id = mv.product_id
+          WHERE moi.order_id IN (${orderIds.map(() => '?').join(', ')})
+          ORDER BY moi.order_id ASC, moi.id ASC
         `).all(...orderIds)
       : [];
+    const variantBySkuMap = new Map();
+    if (itemRows.length) {
+      const catalogSkus = db.prepare(`
+        SELECT mv.id AS variantId, mv.product_id AS productId, mv.sku, mv.size, mv.color,
+               mp.name AS productName, mp.category AS productCategory, mp.is_combo AS isCombo
+        FROM merch_variants mv
+        JOIN merch_products mp ON mp.id = mv.product_id
+        ORDER BY mv.is_active DESC, mv.id ASC
+      `).all();
+      for (const row of catalogSkus) {
+        const skuKey = String(row.sku || '').trim().toUpperCase();
+        if (skuKey && !variantBySkuMap.has(skuKey)) {
+          variantBySkuMap.set(skuKey, row);
+        }
+      }
+    }
     const itemsByOrderId = new Map();
-    for (const item of itemRows) {
-      const id = Number(item.orderId);
+    for (const rawItem of itemRows) {
+      const resolved = resolveInfluencerOrderItemMetadata(rawItem, variantBySkuMap);
+      const id = Number(resolved.orderId);
       if (!itemsByOrderId.has(id)) itemsByOrderId.set(id, []);
-      itemsByOrderId.get(id).push(item);
+      itemsByOrderId.get(id).push(resolved);
     }
 
     const monthlyMap = new Map();
-    const productMap = new Map();
+    const topProductMap = new Map();
+    const productBreakdownMap = new Map();
     const customerEmailCounts = new Map();
-    const allOrders = orderRows.map((order) => {
-      const items = itemsByOrderId.get(Number(order.id)) || [];
+
+    let unitemizedOrderCount = 0;
+    let itemizedOrderCount = 0;
+    let totalUnitsSold = 0;
+    let productGrossSubtotal = 0;
+    let allocatedDiscountsTotal = 0;
+    let productNetSalesTotal = 0;
+    let unallocatedDiscountsTotal = 0;
+    let unitemizedOrderSalesTotal = 0;
+    let itemSubtotalAdjustmentTotal = 0;
+    let shippingTotal = 0;
+    let gstIncludedTotal = 0;
+    let eligibleOrderSubtotalSum = 0;
+    let eligibleOrderDiscountSum = 0;
+    let missingMappingItemCount = 0;
+
+    const allOrders = eligibleOrderRows.map((order) => {
+      const rawItems = itemsByOrderId.get(Number(order.id)) || [];
       const orderStatus = String(order.status || 'pending').toLowerCase();
       const paymentStatus = String(order.paymentStatus || 'pending').toLowerCase();
       const paymentMethod = String(order.paymentMethod || 'online').toLowerCase();
       const isCodPending = paymentStatus === 'cod_pending';
       const paymentLabel = isCodPending ? 'COD Pending (Awaiting Collection)' : 'Paid';
       const commissionEarned = Math.max(0, Number(order.commissionAmountPaise || 0));
+      const orderSubtotal = Math.max(0, Math.round(Number(order.subtotal || 0)));
+      const orderDiscount = Math.max(0, Math.round(Number(order.discountAmount || 0)));
+      const orderShipping = Math.max(0, Math.round(Number(order.shippingCharge || 0)));
+      const orderGstIncluded = Math.max(0, Math.round(Number(order.gstAmount || 0)));
+      const orderAmount = Math.max(0, Math.round(Number(order.totalAmount || 0)));
+
+      eligibleOrderSubtotalSum += orderSubtotal;
+      eligibleOrderDiscountSum += orderDiscount;
+      shippingTotal += orderShipping;
+      gstIncludedTotal += orderGstIncluded;
+
+      const itemsLineSum = rawItems.reduce((sum, item) => sum + Number(item.lineTotal || 0), 0);
+      const canAllocateDiscount = rawItems.length > 0 && itemsLineSum > 0 && orderDiscount <= itemsLineSum;
+      const discountShares = canAllocateDiscount
+        ? allocateProportionalPaise(orderDiscount, rawItems.map((item) => item.lineTotal))
+        : rawItems.map(() => null);
+
+      const rawItemCommSum = rawItems.reduce((sum, item) => sum + Number(item.rawItemCommissionPaise || 0), 0);
+      const fallbackItemCommShares = (rawItems.length > 0 && commissionEarned > 0 && rawItemCommSum === 0)
+        ? allocateProportionalPaise(commissionEarned, rawItems.map((item) => Math.max(1, Number(item.lineTotal || 0))))
+        : null;
+
+      if (rawItems.length > 0) {
+        itemizedOrderCount += 1;
+        if (!canAllocateDiscount && orderDiscount > 0) {
+          unallocatedDiscountsTotal += orderDiscount;
+        }
+        if (orderSubtotal !== itemsLineSum) {
+          itemSubtotalAdjustmentTotal += (orderSubtotal - itemsLineSum);
+        }
+        // Handle any discrepancy between (subtotal + shipping - discount) and recorded total_amount (e.g. rounding floor)
+        const expectedOrderTotal = orderSubtotal + orderShipping - orderDiscount;
+        if (orderAmount !== expectedOrderTotal) {
+          itemSubtotalAdjustmentTotal += (orderAmount - expectedOrderTotal);
+        }
+      } else {
+        unitemizedOrderCount += 1;
+        unitemizedOrderSalesTotal += Math.max(0, orderAmount - orderShipping);
+        missingMappingItemCount += 1;
+      }
+
+      const items = rawItems.map((item, idx) => {
+        const allocatedDiscount = discountShares[idx];
+        const netSales = allocatedDiscount !== null
+          ? Math.max(0, Number(item.lineTotal || 0) - allocatedDiscount)
+          : Number(item.lineTotal || 0);
+        const itemCommission = fallbackItemCommShares
+          ? fallbackItemCommShares[idx]
+          : Number(item.rawItemCommissionPaise || 0);
+
+        totalUnitsSold += item.quantity;
+        productGrossSubtotal += item.lineTotal;
+        if (allocatedDiscount !== null) allocatedDiscountsTotal += allocatedDiscount;
+        productNetSalesTotal += netSales;
+        if (item.hasMissingMapping) missingMappingItemCount += 1;
+
+        const breakdownKey = `${item.productId || `unmapped:${item.productName.toLowerCase()}`}::${item.variantId || `unmapped:${item.variant.toLowerCase()}`}::${item.hasMissingMapping ? '1' : '0'}`;
+        const existingBreakdown = productBreakdownMap.get(breakdownKey) || {
+          productId: item.productId,
+          variantId: item.variantId,
+          productName: item.productName,
+          category: item.category,
+          variant: item.variant,
+          sku: item.sku,
+          unitsSold: 0,
+          orderIds: new Set(),
+          grossSales: 0,
+          allocatedDiscount: 0,
+          netSales: 0,
+          hasMissingMapping: item.hasMissingMapping,
+          mappingFlags: [...item.mappingFlags],
+        };
+        existingBreakdown.unitsSold += item.quantity;
+        existingBreakdown.orderIds.add(Number(order.id));
+        existingBreakdown.grossSales += item.lineTotal;
+        existingBreakdown.allocatedDiscount += allocatedDiscount !== null ? allocatedDiscount : 0;
+        existingBreakdown.netSales += netSales;
+        if (item.hasMissingMapping) {
+          existingBreakdown.hasMissingMapping = true;
+          existingBreakdown.mappingFlags = [...new Set([...existingBreakdown.mappingFlags, ...item.mappingFlags])];
+        }
+        productBreakdownMap.set(breakdownKey, existingBreakdown);
+
+        const topKey = String(item.productName || 'Merch Product');
+        const topStats = topProductMap.get(topKey) || { name: topKey, quantity: 0, revenue: 0 };
+        topStats.quantity += Number(item.quantity || 0);
+        topStats.revenue += Number(item.lineTotal || 0);
+        topProductMap.set(topKey, topStats);
+
+        return {
+          ...item,
+          allocatedDiscount,
+          netSales,
+          commissionEarned: itemCommission,
+        };
+      });
+
       const productSummary = items.length
-        ? items.map((item) => `${String(item.productName || 'Item')} x${Number(item.quantity || 0)}`).join(', ')
-        : 'Merch order';
+        ? items.map((item) => `${item.productName}${item.variant && item.variant !== 'Standard' ? ` (${item.variant})` : ''} x${item.quantity}`).join(', ')
+        : 'Unavailable (no order items recorded)';
+
       const orderDate = order.createdAt || null;
       const monthKey = String(orderDate || '').slice(0, 7);
       if (monthKey) {
         const entry = monthlyMap.get(monthKey) || { sales: 0, commission: 0, orders: 0 };
-        entry.sales += Number(order.totalAmount || 0);
+        entry.sales += orderAmount;
         entry.commission += commissionEarned;
         entry.orders += 1;
         monthlyMap.set(monthKey, entry);
@@ -3146,13 +3454,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       if (normalizedEmail) {
         customerEmailCounts.set(normalizedEmail, (customerEmailCounts.get(normalizedEmail) || 0) + 1);
       }
-      for (const item of items) {
-        const key = String(item.productName || 'Merch Product');
-        const stats = productMap.get(key) || { name: key, quantity: 0, revenue: 0 };
-        stats.quantity += Number(item.quantity || 0);
-        stats.revenue += Number(item.lineTotal || 0);
-        productMap.set(key, stats);
-      }
+
       return {
         id: Number(order.id),
         orderNumber: String(order.orderNumber || ''),
@@ -3160,7 +3462,11 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         productSummary,
         customerName: maskCustomerName(order.customerName, Boolean(Number(order.isGuest || 0))),
         couponUsed: String(order.couponCode || ''),
-        orderAmount: Number(order.totalAmount || 0),
+        orderSubtotal,
+        orderDiscount,
+        orderShipping,
+        orderGstIncluded,
+        orderAmount,
         commissionEarned,
         orderStatus,
         paymentStatus,
@@ -3168,19 +3474,36 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         paymentReference: String(order.paymentReference || ''),
         isCodPending,
         paymentLabel,
+        hasMissingItems: items.length === 0,
+        hasMissingMapping: items.length === 0 || items.some((i) => i.hasMissingMapping),
+        items,
       };
     });
 
+    const productBreakdown = [...productBreakdownMap.values()]
+      .map((entry) => ({
+        productId: entry.productId,
+        variantId: entry.variantId,
+        productName: entry.productName,
+        category: entry.category,
+        variant: entry.variant,
+        sku: entry.sku,
+        unitsSold: entry.unitsSold,
+        orderCount: entry.orderIds.size,
+        grossSales: entry.grossSales,
+        allocatedDiscount: entry.allocatedDiscount,
+        netSales: entry.netSales,
+        hasMissingMapping: entry.hasMissingMapping,
+        mappingFlags: entry.mappingFlags,
+      }))
+      .sort((a, b) => b.netSales - a.netSales || b.unitsSold - a.unitsSold || a.productName.localeCompare(b.productName) || a.variant.localeCompare(b.variant));
+
     const searchTerm = String(search || '').trim().toLowerCase();
     const statusTerm = String(status || '').trim().toLowerCase();
-    const start = String(startDate || '').trim();
-    const end = String(endDate || '').trim();
     const filteredOrders = allOrders.filter((order) => {
       if (statusTerm && statusTerm !== 'all' && String(order.orderStatus || '').toLowerCase() !== statusTerm && String(order.paymentStatus || '').toLowerCase() !== statusTerm) {
         return false;
       }
-      if (start && String(order.orderDate || '').slice(0, 10) < start) return false;
-      if (end && String(order.orderDate || '').slice(0, 10) > end) return false;
       if (!searchTerm) return true;
       return [order.orderNumber, order.productSummary, order.customerName, order.couponUsed, order.orderStatus, order.paymentStatus, order.paymentLabel]
         .filter(Boolean)
@@ -3188,11 +3511,82 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     });
 
     const pageNumber = Math.max(1, Number(page || 1));
-    const pageLimit = Math.max(1, Math.min(20, Number(pageSize || 8)));
+    const pageLimit = includeAllOrders ? Math.max(1, filteredOrders.length || 1) : Math.max(1, Math.min(20, Number(pageSize || 8)));
     const pageCount = Math.max(1, Math.ceil(filteredOrders.length / pageLimit));
     const currentPage = Math.min(pageNumber, pageCount);
     const offset = (currentPage - 1) * pageLimit;
-    const pagedOrders = filteredOrders.slice(offset, offset + pageLimit);
+    const pagedOrders = includeAllOrders ? filteredOrders : filteredOrders.slice(offset, offset + pageLimit);
+
+    const attributedItemRows = [];
+    for (const order of (includeAllOrders ? filteredOrders : pagedOrders)) {
+      if (order.items.length) {
+        order.items.forEach((item, idx) => {
+          attributedItemRows.push({
+            orderId: order.id,
+            orderNumber: order.orderNumber,
+            orderDate: order.orderDate,
+            customerName: order.customerName,
+            couponUsed: order.couponUsed,
+            productName: item.productName,
+            category: item.category,
+            variant: item.variant,
+            sku: item.sku,
+            quantity: item.quantity,
+            unitPrice: item.unitPrice,
+            lineTotal: item.lineTotal,
+            allocatedDiscount: item.allocatedDiscount,
+            itemNetSales: item.netSales,
+            orderSubtotal: order.orderSubtotal,
+            orderDiscount: order.orderDiscount,
+            orderShipping: order.orderShipping,
+            orderAmount: order.orderAmount,
+            paymentStatus: order.paymentStatus,
+            paymentLabel: order.paymentLabel,
+            orderStatus: order.orderStatus,
+            isCodPending: order.isCodPending,
+            commissionEarned: order.commissionEarned,
+            itemCommissionEarned: item.commissionEarned,
+            isPrimaryOrderRow: idx === 0,
+            itemIndex: idx + 1,
+            orderItemCount: order.items.length,
+            hasMissingMapping: item.hasMissingMapping,
+            mappingFlags: item.mappingFlags,
+          });
+        });
+      } else {
+        attributedItemRows.push({
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          orderDate: order.orderDate,
+          customerName: order.customerName,
+          couponUsed: order.couponUsed,
+          productName: 'Unavailable (no order items recorded)',
+          category: 'Unavailable',
+          variant: 'Unavailable',
+          sku: '',
+          quantity: 0,
+          unitPrice: 0,
+          lineTotal: 0,
+          allocatedDiscount: null,
+          itemNetSales: 0,
+          orderSubtotal: order.orderSubtotal,
+          orderDiscount: order.orderDiscount,
+          orderShipping: order.orderShipping,
+          orderAmount: order.orderAmount,
+          paymentStatus: order.paymentStatus,
+          paymentLabel: order.paymentLabel,
+          orderStatus: order.orderStatus,
+          isCodPending: order.isCodPending,
+          commissionEarned: order.commissionEarned,
+          itemCommissionEarned: order.commissionEarned,
+          isPrimaryOrderRow: true,
+          itemIndex: 1,
+          orderItemCount: 1,
+          hasMissingMapping: true,
+          mappingFlags: ['No order items recorded'],
+        });
+      }
+    }
 
     const confirmedOrders = allOrders;
     const paidOnlyOrders = confirmedOrders.filter((order) => String(order.paymentStatus || '').toLowerCase() === 'paid');
@@ -3216,6 +3610,35 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const repeatCustomerCount = [...customerEmailCounts.values()].filter((count) => count > 1).length;
     const repeatCustomerPercentage = totalOrdersReferred ? Math.round((repeatCustomerCount / totalOrdersReferred) * 1000) / 10 : 0;
 
+    const reconciledNetTotal =
+      productNetSalesTotal -
+      unallocatedDiscountsTotal +
+      unitemizedOrderSalesTotal +
+      itemSubtotalAdjustmentTotal +
+      shippingTotal;
+
+    const reconciliation = {
+      eligibleOrderCount: totalOrdersReferred,
+      itemizedOrderCount,
+      unitemizedOrderCount,
+      totalUnitsSold,
+      productGrossSubtotal,
+      allocatedDiscountsTotal,
+      productNetSalesTotal,
+      unallocatedDiscountsTotal,
+      unitemizedOrderSalesTotal,
+      itemSubtotalAdjustmentTotal,
+      shippingTotal,
+      gstIncludedTotal,
+      eligibleOrderSubtotalSum,
+      eligibleOrderDiscountSum,
+      eligibleOrderSalesGenerated: salesGenerated,
+      reconciledNetTotal,
+      reconcilesToOrderSales: reconciledNetTotal === salesGenerated,
+      missingMappingItemCount,
+      discountAllocationMethod: 'Proportional to item gross line total using largest-remainder paise rounding when order items exist and order discount does not exceed item subtotal.',
+    };
+
     const monthlyTrend = [...monthlyMap.entries()]
       .sort(([left], [right]) => String(left).localeCompare(String(right)))
       .map(([month, values]) => ({
@@ -3227,7 +3650,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       }))
       .slice(-12);
 
-    const topProducts = [...productMap.values()]
+    const topProducts = [...topProductMap.values()]
       .sort((left, right) => right.revenue - left.revenue || right.quantity - left.quantity)
       .slice(0, 5);
 
@@ -3271,9 +3694,13 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         conversionRate,
         averageOrderValue,
       },
+      productBreakdown,
+      reconciliation,
+      attributedItemRows,
       analytics: {
         monthlyTrend,
         topProducts,
+        productBreakdown,
         bestCoupon: bestCoupon ? {
           code: bestCoupon.code,
           revenueGenerated: bestCoupon.revenueGenerated,
@@ -3290,12 +3717,12 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         SELECT c.id, c.slug, c.name, c.coupon_code AS couponCode, c.target_product_id AS targetProductId,
                c.target_variant_id AS targetVariantId, c.target_variant_ids AS targetVariantIds, c.is_active AS isActive, c.created_at AS createdAt,
                (SELECT COUNT(*) FROM merch_campaign_clicks WHERE campaign_id = c.id) AS clicksCount,
-               (SELECT COUNT(*) FROM merch_orders mo WHERE mo.campaign_id = c.id AND ${reportableSql}) AS ordersCount,
-               (SELECT COALESCE(SUM(mo.total_amount), 0) FROM merch_orders mo WHERE mo.campaign_id = c.id AND ${reportableSql}) AS revenuePaise
+               (SELECT COUNT(*) FROM merch_orders mo WHERE mo.campaign_id = c.id AND ${reportableSql}${periodSqlSuffix}) AS ordersCount,
+               (SELECT COALESCE(SUM(mo.total_amount), 0) FROM merch_orders mo WHERE mo.campaign_id = c.id AND ${reportableSql}${periodSqlSuffix}) AS revenuePaise
         FROM merch_campaigns c
         WHERE c.influencer_id = ? AND c.is_active = 1
         ORDER BY c.created_at DESC
-      `).all(influencerId),
+      `).all(influencerId, ...periodParams, ...periodParams),
       couponPerformance: coupons,
       salesHistory: {
         page: currentPage,
@@ -3334,6 +3761,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
           sales: highestSalesMonth.sales,
         } : null,
         topSellingProducts: topProducts,
+        productBreakdown,
         averageOrderValue,
         repeatCustomerPercentage,
         conversionRate,
@@ -3347,7 +3775,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     if (!influencer) return null;
     const dashboard = buildInfluencerDashboard(influencer, {
       page: 1,
-      pageSize: 20,
+      pageSize: 1000,
+      includeAllOrders: true,
       search: options.search || '',
       status: options.status || '',
       startDate: options.startDate || '',
@@ -3362,190 +3791,725 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     };
   }
 
-  function buildInfluencerAdminReportHtml(report) {
+  function formatInfluencerReportDateTime(value) {
+    if (!value) return '-';
+    const raw = String(value).trim();
+    const parsed = new Date(raw.includes('T') ? raw : raw.replace(' ', 'T') + (raw.length === 19 ? 'Z' : ''));
+    if (Number.isNaN(parsed.getTime())) return raw;
+    return new Intl.DateTimeFormat('en-IN', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: 'Asia/Kolkata',
+    }).format(parsed);
+  }
+
+  function formatInfluencerReportDate(value) {
+    if (!value) return '-';
+    const raw = String(value).trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(raw)) {
+      const parsed = new Date(`${raw.slice(0, 10)}T00:00:00Z`);
+      if (!Number.isNaN(parsed.getTime())) {
+        return new Intl.DateTimeFormat('en-IN', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+          timeZone: 'UTC',
+        }).format(parsed);
+      }
+    }
+    return raw;
+  }
+
+  function formatInfluencerCommissionRateDisplay(influencer, couponRows = []) {
+    const ratePct = Number(influencer?.commissionRate || 0);
+    const flatPerOrder = Number(influencer?.commissionPerOrderPaise || 0);
+    if (flatPerOrder > 0 && ratePct <= 0) {
+      return `${formatMerchCurrency(flatPerOrder)} / order`;
+    }
+    if (ratePct > 0) {
+      return `${ratePct}%`;
+    }
+    const couponNotes = (Array.isArray(couponRows) ? couponRows : [])
+      .filter((c) => c && c.code)
+      .map((c) => {
+        if (String(c.commissionType || '').toLowerCase() === 'percentage' && Number(c.commissionRate || 0) > 0) {
+          return `${c.code}: ${Number(c.commissionRate)}%`;
+        }
+        if (Number(c.commissionPerOrderPaise || 0) > 0) {
+          return `${c.code}: ${formatMerchCurrency(c.commissionPerOrderPaise)}`;
+        }
+        return `${c.code}: Category/Product rule`;
+      });
+    return couponNotes.length ? couponNotes.join(' · ') : 'Coupon / Product Rule';
+  }
+
+  function buildInfluencerAdminReportHtml(report, { forPdf = false } = {}) {
     const influencer = report?.influencer || {};
     const summary = report?.summary || {};
-    const analytics = report?.analytics || {};
-    const performance = report?.performance || {};
     const commission = report?.commission || {};
     const couponRows = Array.isArray(report?.couponPerformance) ? report.couponPerformance : [];
     const orderRows = Array.isArray(report?.salesHistory?.items) ? report.salesHistory.items : [];
+    const productBreakdown = Array.isArray(report?.productBreakdown) ? report.productBreakdown : [];
+    const itemRows = Array.isArray(report?.attributedItemRows) ? report.attributedItemRows : [];
+    const reconciliation = report?.reconciliation || {};
     const commissionRows = Array.isArray(report?.commissionHistory) ? report.commissionHistory : [];
-    const trendRows = Array.isArray(analytics.monthlyTrend) ? analytics.monthlyTrend : [];
-    const productRows = Array.isArray(performance.topSellingProducts) ? performance.topSellingProducts : [];
     const generatedAt = report?.generatedAt || new Date().toISOString();
     const periodLabel = report?.periodLabel || 'all available dates';
+    const { logoDataUri, pageBgDataUri } = getH2BrandAssets();
 
-    const totalOrders = summary.totalOrdersReferred ?? influencer.totalOrders ?? 0;
-    const paidOrdersCount = summary.confirmedPaidOrders ?? Math.max(0, totalOrders - Number(summary.codPendingOrders || 0));
+    const totalOrders = Number(summary.totalOrdersReferred ?? influencer.totalOrders ?? 0);
+    const paidOrdersCount = Number(summary.confirmedPaidOrders ?? Math.max(0, totalOrders - Number(summary.codPendingOrders || 0)));
     const codOrdersCount = Number(summary.codPendingOrders || 0);
-    const ordersDisplay = codOrdersCount > 0 ? `${totalOrders} (${paidOrdersCount} Paid, ${codOrdersCount} COD Pending)` : totalOrders;
-    const totalSales = summary.totalSalesGenerated ?? influencer.revenue ?? 0;
-    const totalCommission = summary.totalCommissionEarned ?? commission.totalEarned ?? influencer.commission ?? 0;
-    const totalPaid = summary.commissionPaid ?? commission.totalPaid ?? influencer.paidCommission ?? 0;
-    const totalPending = summary.commissionPending ?? commission.pending ?? Math.max(0, Number(totalCommission) - Number(totalPaid));
+    const ordersBreakdownNote = codOrdersCount > 0 ? `${paidOrdersCount} Paid, ${codOrdersCount} COD Pending` : `${paidOrdersCount} Paid · 0 COD Pending`;
+    const totalSales = Number(summary.totalSalesGenerated ?? influencer.revenue ?? 0);
+    const totalCommission = Number(summary.totalCommissionEarned ?? commission.totalEarned ?? influencer.commission ?? 0);
+    const totalPaid = Number(summary.commissionPaid ?? commission.totalPaid ?? influencer.paidCommission ?? 0);
+    const totalPending = Number(summary.commissionPending ?? commission.pending ?? Math.max(0, totalCommission - totalPaid));
+    const conversionRate = summary.conversionRate ?? 0;
+    const avgOrderValue = Number(summary.averageOrderValue || 0);
+    const commissionRateDisplay = formatInfluencerCommissionRateDisplay(influencer, couponRows);
+    const accountStatus = Number(influencer.active ?? 1) === 1 ? 'Active' : 'Inactive';
 
     const summaryCards = [
-      ['Confirmed Orders', ordersDisplay],
-      ['Sales Generated', formatMerchCurrency(totalSales)],
-      ['Commission Earned', formatMerchCurrency(totalCommission)],
-      ['Commission Paid', formatMerchCurrency(totalPaid)],
-      ['Commission Pending (Awaiting Payout)', formatMerchCurrency(totalPending)],
+      ['Total Referred Orders', `${totalOrders}`, ordersBreakdownNote],
+      ['Confirmed Paid Orders', `${paidOrdersCount}`, formatMerchCurrency(summary.paidSalesGenerated ?? 0)],
+      ['COD Pending Orders', `${codOrdersCount}`, formatMerchCurrency(summary.codPendingSalesValue ?? 0)],
+      ['Total Sales Generated', formatMerchCurrency(totalSales), 'Eligible order total (GST incl.)'],
+      ['Total Commission Earned', formatMerchCurrency(totalCommission), 'From eligible orders'],
+      ['Commission Paid', formatMerchCurrency(totalPaid), 'Processed payouts'],
+      ['Commission Pending (Awaiting Payout)', formatMerchCurrency(totalPending), 'Awaiting admin payout'],
+      ['Conversion Rate', `${conversionRate}%`, `${summary.couponUsage ?? 0} coupon redemptions`],
+      ['Average Order Value', formatMerchCurrency(avgOrderValue), 'Across eligible orders'],
     ];
 
-    const renderRows = (rows, emptyMessage, colCount, renderRow) => (rows.length ? rows.map(renderRow).join('') : `<tr><td colspan="${colCount}">${escapeHtml(emptyMessage)}</td></tr>`);
+    const productTotalUnits = productBreakdown.reduce((s, r) => s + Number(r.unitsSold || 0), 0);
+    const productTotalGross = productBreakdown.reduce((s, r) => s + Number(r.grossSales || 0), 0);
+    const productTotalDiscount = productBreakdown.reduce((s, r) => s + Number(r.allocatedDiscount || 0), 0);
+    const productTotalNet = productBreakdown.reduce((s, r) => s + Number(r.netSales || 0), 0);
+
+    const historyTotalQty = itemRows.reduce((s, r) => s + Number(r.quantity || 0), 0);
+    const historyTotalLine = itemRows.reduce((s, r) => s + Number(r.lineTotal || 0), 0);
+    const historyTotalOrderAmt = itemRows.filter((r) => r.isPrimaryOrderRow).reduce((s, r) => s + Number(r.orderAmount || 0), 0);
+    const historyTotalCommission = itemRows.filter((r) => r.isPrimaryOrderRow).reduce((s, r) => s + Number(r.commissionEarned || 0), 0);
+
+    const renderFulfillmentStatus = (statusVal) => {
+      const s = String(statusVal || 'pending').trim().toLowerCase();
+      return s ? s.charAt(0).toUpperCase() + s.slice(1) : 'Pending';
+    };
 
     return `<!DOCTYPE html>
-      <html lang="en">
-        <head>
-          <meta charset="UTF-8" />
-          <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-          <title>${escapeHtml(`${String(influencer.name || 'Influencer')} report`)}</title>
-          <style>
-            body { font-family: Arial, sans-serif; color: #1f2937; margin: 24px; font-size: 13px; line-height: 1.45; }
-            h1, h2, h3, p { margin: 0 0 10px; }
-            h1 { font-size: 26px; line-height: 1.1; }
-            h2 { font-size: 18px; line-height: 1.15; }
-            h3 { font-size: 15px; line-height: 1.2; }
-            .muted { color: #6b7280; }
-            .grid { display: grid; gap: 12px; }
-            .meta, .cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
-            .meta div, .cards div { border: 1px solid #e5e7eb; border-radius: 14px; padding: 12px 14px; }
-            .cards strong { display: block; font-size: 14px; margin-top: 4px; }
-            .section { margin-top: 20px; }
-            table { border-collapse: collapse; width: 100%; }
-            th, td { border: 1px solid #e5e7eb; padding: 8px 10px; text-align: left; vertical-align: top; font-size: 12px; }
-            th { background: #f9fafb; }
-            .chips { display: flex; flex-wrap: wrap; gap: 8px; }
-            .chip { display: inline-flex; align-items: center; border: 1px solid #e5e7eb; border-radius: 999px; padding: 5px 9px; background: #fafafa; font-size: 11px; }
-          </style>
-        </head>
-        <body>
-          <div class="grid">
-            <div class="muted">Generated ${escapeHtml(new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(generatedAt)))}</div>
-            <h1>Influencer report</h1>
-            <p class="muted">${escapeHtml(periodLabel)}</p>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${escapeHtml(`${String(influencer.name || 'Influencer')} - Influencer Performance Report | H2 House of Health`)}</title>
+    <style>
+      :root {
+        --h2-terracotta: ${H2_BRAND_INFO.primaryColor};
+        --h2-terracotta-dark: ${H2_BRAND_INFO.primaryDark};
+        --h2-border: rgba(174, 84, 49, 0.35);
+        --h2-border-soft: rgba(174, 84, 49, 0.16);
+        --h2-tint: ${H2_BRAND_INFO.tintBg};
+        --ink: #111827;
+        --muted: #4b5563;
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; padding: 0; }
+      body {
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+        color: var(--ink);
+        background: ${forPdf ? '#ffffff' : '#f3f3f7'};
+        font-size: ${forPdf ? '11px' : '12.5px'};
+        line-height: 1.42;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      .report-sheet {
+        position: relative;
+        width: ${forPdf ? '100%' : 'min(210mm, calc(100% - 24px))'};
+        margin: ${forPdf ? '0' : '18px auto'};
+        background: #ffffff;
+        padding: ${forPdf ? '0' : '22mm 16mm 18mm'};
+        box-shadow: ${forPdf ? 'none' : '0 10px 32px rgba(0,0,0,.10)'};
+        overflow: ${forPdf ? 'visible' : 'hidden'};
+      }
+      ${!forPdf ? `
+      .report-sheet::before {
+        content: "";
+        position: absolute;
+        inset: 0 0 auto 0;
+        height: 46mm;
+        background: url('${pageBgDataUri}') no-repeat top center;
+        background-size: 100% auto;
+        pointer-events: none;
+        z-index: 0;
+      }
+      .report-sheet > * { position: relative; z-index: 1; }
+      ` : `
+      .pdf-letterhead-bg {
+        position: relative;
+        padding-top: 2mm;
+      }
+      .pdf-letterhead-bg::before {
+        content: "";
+        position: absolute;
+        inset: -8mm -8mm auto -8mm;
+        height: 42mm;
+        background: url('${pageBgDataUri}') no-repeat top left;
+        background-size: 100% auto;
+        opacity: 0.92;
+        pointer-events: none;
+        z-index: 0;
+      }
+      .pdf-letterhead-bg > * { position: relative; z-index: 1; }
+      `}
+      .letterhead {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 16px;
+        padding-bottom: 10px;
+        border-bottom: 2px solid var(--h2-terracotta);
+        margin-bottom: 12px;
+      }
+      .letterhead-company {
+        font-size: 14px;
+        font-weight: 700;
+        color: #111;
+      }
+      .letterhead-gst {
+        font-size: 11px;
+        color: var(--muted);
+        margin-top: 2px;
+      }
+      .letterhead-logo {
+        height: ${forPdf ? '44px' : '50px'};
+        width: auto;
+        max-width: 170px;
+        object-fit: contain;
+        display: block;
+      }
+      .doc-banner {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-end;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-bottom: 12px;
+      }
+      .doc-title {
+        margin: 0;
+        font-size: ${forPdf ? '17px' : '20px'};
+        font-weight: 800;
+        letter-spacing: 0.04em;
+        color: var(--h2-terracotta);
+        text-transform: uppercase;
+      }
+      .doc-subtitle {
+        font-size: 11px;
+        color: var(--muted);
+        margin-top: 2px;
+      }
+      .doc-meta-pill {
+        border: 1px solid var(--h2-border);
+        background: var(--h2-tint);
+        padding: 6px 10px;
+        font-size: 10.5px;
+        text-align: right;
+      }
+      .section {
+        margin-top: 13px;
+        margin-bottom: 12px;
+      }
+      .section-heading {
+        background: var(--h2-terracotta);
+        color: #fff;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+        padding: 6px 10px;
+        margin: 0 0 8px 0;
+        break-after: avoid;
+        page-break-after: avoid;
+      }
+      .overview-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+        border: 1px solid var(--h2-border);
+        background: #fff;
+        padding: 9px 11px;
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+      .overview-item span {
+        display: block;
+        font-size: 9.5px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+      }
+      .overview-item strong {
+        display: block;
+        font-size: 11.5px;
+        color: var(--ink);
+        margin-top: 2px;
+        overflow-wrap: anywhere;
+      }
+      .kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+      .kpi-card {
+        border: 1px solid var(--h2-border);
+        background: #fff;
+        padding: 8px 10px;
+        break-inside: avoid;
+      }
+      .kpi-card__label {
+        display: block;
+        font-size: 9.5px;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+        color: var(--muted);
+      }
+      .kpi-card__value {
+        display: block;
+        font-size: 14px;
+        font-weight: 800;
+        color: var(--ink);
+        margin-top: 2px;
+      }
+      .kpi-card__note {
+        display: block;
+        font-size: 9.5px;
+        color: var(--muted);
+        margin-top: 2px;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin: 0;
+        table-layout: fixed;
+      }
+      thead {
+        display: table-header-group;
+      }
+      tr {
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+      th, td {
+        border: 1px solid var(--h2-border);
+        padding: ${forPdf ? '5px 6px' : '7px 8px'};
+        text-align: left;
+        vertical-align: top;
+        font-size: ${forPdf ? '9.5px' : '11.5px'};
+        overflow-wrap: break-word;
+        word-break: normal;
+      }
+      th {
+        background: var(--h2-tint);
+        color: var(--h2-terracotta-dark);
+        font-weight: 700;
+        text-transform: uppercase;
+        font-size: ${forPdf ? '8.2px' : '10px'};
+        letter-spacing: 0.02em;
+        white-space: normal;
+      }
+      td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+      th.num { text-align: right; white-space: normal; }
+      .history-table th, .history-table td {
+        padding: ${forPdf ? '4px 3.5px' : '6px 6px'};
+        font-size: ${forPdf ? '8px' : '11px'};
+      }
+      .history-table th {
+        font-size: ${forPdf ? '7.2px' : '9.5px'};
+        letter-spacing: 0.01em;
+      }
+      .history-table td.num {
+        font-size: ${forPdf ? '7.8px' : '11px'};
+      }
+      .total-row td {
+        background: var(--h2-tint);
+        font-weight: 700;
+        border-top: 1.5px solid var(--h2-terracotta);
+      }
+      .cont-row td {
+        background: #fcfaf8;
+      }
+      .muted-sub {
+        color: var(--muted);
+        font-size: 9.5px;
+        display: block;
+        margin-top: 1px;
+      }
+      .flag-badge {
+        display: inline-block;
+        margin-top: 2px;
+        padding: 1px 5px;
+        font-size: 8.5px;
+        font-weight: 700;
+        color: #9a3412;
+        background: #ffedd5;
+        border: 1px solid #fdba74;
+        border-radius: 3px;
+      }
+      .reconciliation-box {
+        margin-top: 7px;
+        border: 1px solid var(--h2-border);
+        background: var(--h2-tint);
+        padding: 7px 10px;
+        font-size: ${forPdf ? '9.5px' : '11px'};
+        line-height: 1.45;
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+      .empty-state {
+        border: 1px solid var(--h2-border);
+        background: #fff;
+        padding: 10px 12px;
+        color: var(--muted);
+        font-size: 11px;
+      }
+      .commission-summary-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 8px;
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+      .note-strip {
+        margin-top: 6px;
+        font-size: 9.8px;
+        color: var(--muted);
+      }
+      .invoice-company-footer {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 20px;
+        margin-top: 18px;
+        padding-top: 10px;
+        border-top: 1.5px solid var(--h2-border);
+        font-size: 10.5px;
+        line-height: 1.5;
+        color: #111;
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+      .invoice-company-footer div:last-child { text-align: right; }
+      .page-break-detailed {
+        ${forPdf ? 'break-before: page; page-break-before: always;' : 'margin-top: 16px;'}
+      }
+      .continuation-bar {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding-bottom: 6px;
+        margin-bottom: 10px;
+        border-bottom: 1.5px solid var(--h2-terracotta);
+        font-size: 10px;
+        color: var(--muted);
+      }
+      @media screen and (max-width: 720px) {
+        .report-sheet { width: 100%; margin: 0; padding: 132px 14px 20px; box-shadow: none; }
+        .overview-grid, .kpi-grid, .commission-summary-grid, .invoice-company-footer { grid-template-columns: 1fr; }
+        .invoice-company-footer div:last-child { text-align: left; }
+        table { display: block; overflow-x: auto; table-layout: auto; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="report-sheet">
+      <div class="${forPdf ? 'pdf-letterhead-bg' : ''}">
+        <header class="letterhead">
+          <div>
+            <div class="letterhead-company">${escapeHtml(H2_BRAND_INFO.companyName)}</div>
+            <div class="letterhead-gst">GSTIN: ${escapeHtml(H2_BRAND_INFO.gstin)} &middot; ${escapeHtml(H2_BRAND_INFO.brandName)}</div>
           </div>
-
-          <div class="meta">
-            <div><strong>${escapeHtml(influencer.name || 'Unnamed influencer')}</strong><br />${escapeHtml(influencer.handle || 'No handle')}</div>
-            <div><strong>Status</strong><br />${escapeHtml(Number(influencer.active ?? 1) === 1 ? 'Active' : 'Inactive')}</div>
-            <div><strong>Email</strong><br />${escapeHtml(influencer.email || 'Not added yet')}</div>
-            <div><strong>Phone</strong><br />${escapeHtml(influencer.phone || 'Not added yet')}</div>
+          <div>
+            <img class="letterhead-logo" src="${logoDataUri}" alt="${escapeHtml(H2_BRAND_INFO.brandName)}" />
           </div>
+        </header>
 
-          <div class="cards">
-            ${summaryCards.map(([label, value]) => `<div><span class="muted">${escapeHtml(label)}</span><strong>${escapeHtml(String(value))}</strong></div>`).join('')}
+        <div class="doc-banner">
+          <div>
+            <h1 class="doc-title">Influencer Performance Report</h1>
+            <div class="doc-subtitle">${escapeHtml(influencer.name || 'Influencer')}${influencer.handle ? ` (${escapeHtml(influencer.handle)})` : ''} &middot; Period: ${escapeHtml(periodLabel)}</div>
           </div>
+          <div class="doc-meta-pill">
+            <strong>Generated:</strong> ${escapeHtml(formatInfluencerReportDateTime(generatedAt))} IST<br />
+            <strong>Currency:</strong> INR (&#8377;)
+          </div>
+        </div>
 
-          <div class="section">
-            <h2>Coupon Performance</h2>
-            <div class="chips">
-              ${couponRows.length ? couponRows.map((coupon) => `<span class="chip">${escapeHtml(coupon.code || '')}${coupon.usageCount != null ? ` · ${escapeHtml(String(coupon.usageCount))} uses` : ''}</span>`).join('') : '<span class="muted">No coupon history yet.</span>'}
+        <section class="section">
+          <h2 class="section-heading">Section A: Influencer Overview</h2>
+          <div class="overview-grid">
+            <div class="overview-item"><span>Influencer Name</span><strong>${escapeHtml(influencer.name || 'Unnamed influencer')}</strong></div>
+            <div class="overview-item"><span>Social Media Handle</span><strong>${escapeHtml(influencer.handle || 'Not provided')}</strong></div>
+            <div class="overview-item"><span>Account Status</span><strong>${escapeHtml(accountStatus)}</strong></div>
+            <div class="overview-item"><span>Email</span><strong>${escapeHtml(influencer.email || 'Not provided')}</strong></div>
+            <div class="overview-item"><span>Phone Number</span><strong>${escapeHtml(influencer.phone || 'Not provided')}</strong></div>
+            <div class="overview-item"><span>Reporting Period &amp; Generated</span><strong>${escapeHtml(periodLabel)} &middot; ${escapeHtml(formatInfluencerReportDateTime(generatedAt))}</strong></div>
+          </div>
+        </section>
+
+        <section class="section">
+          <h2 class="section-heading">Section B: Performance Summary</h2>
+          <div class="kpi-grid">
+            ${summaryCards.map(([label, value, note]) => `
+              <div class="kpi-card">
+                <span class="kpi-card__label">${escapeHtml(label)}</span>
+                <strong class="kpi-card__value">${escapeHtml(String(value))}</strong>
+                <span class="kpi-card__note">${escapeHtml(String(note))}</span>
+              </div>
+            `).join('')}
+          </div>
+        </section>
+
+        <section class="section">
+          <h2 class="section-heading">Section C: Product Performance Breakdown</h2>
+          ${productBreakdown.length ? `
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:26%;">Product Name</th>
+                  <th style="width:11%;">Category</th>
+                  <th style="width:15%;">Variant</th>
+                  <th class="num" style="width:8%;">Units Sold</th>
+                  <th class="num" style="width:13%;">Item Subtotal</th>
+                  <th class="num" style="width:12%;">Discount</th>
+                  <th class="num" style="width:15%;">Sales Generated</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${productBreakdown.map((row) => `
+                  <tr>
+                    <td>
+                      <strong>${escapeHtml(row.productName || 'Unknown Product')}</strong>
+                      ${row.sku ? `<span class="muted-sub">SKU: ${escapeHtml(row.sku)}</span>` : ''}
+                      ${row.hasMissingMapping ? `<span class="flag-badge">${escapeHtml((row.mappingFlags || ['Missing mapping']).join(', '))}</span>` : ''}
+                    </td>
+                    <td>${escapeHtml(row.category || 'Unavailable')}</td>
+                    <td>${escapeHtml(row.variant || 'Unavailable')}</td>
+                    <td class="num">${escapeHtml(String(row.unitsSold || 0))}</td>
+                    <td class="num">${escapeHtml(formatMerchCurrency(row.grossSales || 0))}</td>
+                    <td class="num">${Number(row.allocatedDiscount || 0) > 0 ? `- ${escapeHtml(formatMerchCurrency(row.allocatedDiscount))}` : escapeHtml(formatMerchCurrency(0))}</td>
+                    <td class="num"><strong>${escapeHtml(formatMerchCurrency(row.netSales || 0))}</strong></td>
+                  </tr>
+                `).join('')}
+                <tr class="total-row">
+                  <td colspan="3">Product Breakdown Totals (${productBreakdown.length} variant line${productBreakdown.length === 1 ? '' : 's'})</td>
+                  <td class="num">${escapeHtml(String(productTotalUnits))}</td>
+                  <td class="num">${escapeHtml(formatMerchCurrency(productTotalGross))}</td>
+                  <td class="num">${productTotalDiscount > 0 ? `- ${escapeHtml(formatMerchCurrency(productTotalDiscount))}` : escapeHtml(formatMerchCurrency(0))}</td>
+                  <td class="num">${escapeHtml(formatMerchCurrency(productTotalNet))}</td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="reconciliation-box">
+              <strong>Order Reconciliation:</strong>
+              Item Subtotals (${escapeHtml(formatMerchCurrency(reconciliation.productGrossSubtotal ?? productTotalGross))})
+              &minus; Allocated Discounts (${escapeHtml(formatMerchCurrency(reconciliation.allocatedDiscountsTotal ?? productTotalDiscount))})
+              = Net Product Sales (${escapeHtml(formatMerchCurrency(reconciliation.productNetSalesTotal ?? productTotalNet))})
+              ${Number(reconciliation.shippingTotal || 0) > 0 ? ` + Shipping (${escapeHtml(formatMerchCurrency(reconciliation.shippingTotal))})` : ''}
+              ${Number(reconciliation.unitemizedOrderSalesTotal || 0) > 0 ? ` + Unitemized Orders (${escapeHtml(formatMerchCurrency(reconciliation.unitemizedOrderSalesTotal))})` : ''}
+              ${Number(reconciliation.unallocatedDiscountsTotal || 0) > 0 ? ` &minus; Unallocated Discounts (${escapeHtml(formatMerchCurrency(reconciliation.unallocatedDiscountsTotal))})` : ''}
+              &rArr; <strong>Total Eligible Order Sales Generated: ${escapeHtml(formatMerchCurrency(totalSales))}</strong>
+              <span class="muted-sub">Prices are GST-inclusive (Included GST across eligible orders: ${escapeHtml(formatMerchCurrency(reconciliation.gstIncludedTotal || 0))}). Product discounts allocated proportionally by item gross line total.</span>
+            </div>
+          ` : '<div class="empty-state">No eligible product purchases recorded in this reporting period.</div>'}
+        </section>
+      </div>
+
+      <div class="page-break-detailed">
+        ${forPdf ? `
+          <div class="continuation-bar">
+            <span><strong>${escapeHtml(H2_BRAND_INFO.brandName)}</strong> &middot; Influencer Performance Report</span>
+            <span>${escapeHtml(influencer.name || 'Influencer')} &middot; ${escapeHtml(periodLabel)}</span>
+          </div>
+        ` : ''}
+
+        <section class="section">
+          <h2 class="section-heading">Section D: Attributed Sales History</h2>
+          ${itemRows.length ? `
+            <table class="history-table">
+              <thead>
+                <tr>
+                  <th style="width:9%;">Order #</th>
+                  <th style="width:6%;">Date</th>
+                  <th style="width:7.5%;">Customer</th>
+                  <th style="width:12.5%;">Product Name</th>
+                  <th style="width:7.5%;">Category</th>
+                  <th style="width:7.5%;">Variant</th>
+                  <th class="num" style="width:3.5%;">Qty</th>
+                  <th class="num" style="width:8%;">Unit Price</th>
+                  <th class="num" style="width:8%;">Line Total</th>
+                  <th class="num" style="width:8%;">Order Total</th>
+                  <th style="width:8%;">Payment</th>
+                  <th style="width:7.5%;">Status</th>
+                  <th class="num" style="width:7%;">Comm.</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${itemRows.map((row) => `
+                  <tr class="${row.isPrimaryOrderRow ? '' : 'cont-row'}">
+                    <td>
+                      <strong>${escapeHtml(row.orderNumber || '')}</strong>
+                      ${row.orderItemCount > 1 ? `<span class="muted-sub">Item ${row.itemIndex}/${row.orderItemCount}</span>` : ''}
+                      ${row.couponUsed && row.isPrimaryOrderRow ? `<span class="muted-sub">Coupon: ${escapeHtml(row.couponUsed)}</span>` : ''}
+                    </td>
+                    <td>${escapeHtml(formatInfluencerReportDate(row.orderDate))}</td>
+                    <td>${row.isPrimaryOrderRow ? escapeHtml(row.customerName || '-') : '<span class="muted-sub">Same order</span>'}</td>
+                    <td>
+                      ${escapeHtml(row.productName || '-')}
+                      ${row.hasMissingMapping ? `<span class="flag-badge">${escapeHtml((row.mappingFlags || ['Missing mapping']).join(', '))}</span>` : ''}
+                    </td>
+                    <td>${escapeHtml(row.category || '-')}</td>
+                    <td>${escapeHtml(row.variant || '-')}</td>
+                    <td class="num">${escapeHtml(String(row.quantity || 0))}</td>
+                    <td class="num">${escapeHtml(formatMerchCurrency(row.unitPrice || 0))}</td>
+                    <td class="num">${escapeHtml(formatMerchCurrency(row.lineTotal || 0))}</td>
+                    <td class="num">${row.isPrimaryOrderRow ? `<strong>${escapeHtml(formatMerchCurrency(row.orderAmount || 0))}</strong>` : '<span class="muted-sub">&mdash;</span>'}</td>
+                    <td>${row.isPrimaryOrderRow ? escapeHtml(row.paymentLabel || (row.isCodPending ? 'COD Pending (Awaiting Collection)' : 'Paid')) : '<span class="muted-sub">&mdash;</span>'}</td>
+                    <td>${row.isPrimaryOrderRow ? escapeHtml(renderFulfillmentStatus(row.orderStatus)) : '<span class="muted-sub">&mdash;</span>'}</td>
+                    <td class="num">${row.isPrimaryOrderRow ? escapeHtml(formatMerchCurrency(row.commissionEarned || 0)) : '<span class="muted-sub">&mdash;</span>'}</td>
+                  </tr>
+                `).join('')}
+                <tr class="total-row">
+                  <td colspan="6">Attributed Orders Totals (${orderRows.length} eligible order${orderRows.length === 1 ? '' : 's'})</td>
+                  <td class="num">${escapeHtml(String(historyTotalQty))}</td>
+                  <td class="num">&mdash;</td>
+                  <td class="num">${escapeHtml(formatMerchCurrency(historyTotalLine))}</td>
+                  <td class="num">${escapeHtml(formatMerchCurrency(historyTotalOrderAmt))}</td>
+                  <td colspan="2"></td>
+                  <td class="num">${escapeHtml(formatMerchCurrency(historyTotalCommission))}</td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="note-strip">For multi-product orders, Order Total and Commission Earned are shown once on the primary item row to prevent double-counting.</div>
+          ` : '<div class="empty-state">No eligible attributed orders recorded for this reporting period.</div>'}
+        </section>
+
+        <section class="section">
+          <h2 class="section-heading">Section E: Coupon Performance</h2>
+          ${couponRows.length ? `
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:22%;">Coupon Code</th>
+                  <th style="width:24%;">Coupon Type</th>
+                  <th class="num" style="width:14%;">Usage Count</th>
+                  <th class="num" style="width:20%;">Sales Generated Through Coupon</th>
+                  <th class="num" style="width:20%;">Commission Generated</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${couponRows.map((coupon) => {
+                  const dtype = String(coupon.discountType || 'flat').toLowerCase();
+                  const discountNote = dtype === 'percentage' || dtype === 'percent'
+                    ? `${Number(coupon.discountValue || 0)}% off`
+                    : `${formatMerchCurrency(Math.round(Number(coupon.discountValue || 0) * 100))} off`;
+                  return `
+                    <tr>
+                      <td><strong>${escapeHtml(coupon.code || '')}</strong><span class="muted-sub">${coupon.active ? 'Active' : 'Inactive'}</span></td>
+                      <td>${escapeHtml(String(coupon.couponType || 'public').toUpperCase())} &middot; ${escapeHtml(discountNote)}</td>
+                      <td class="num">${escapeHtml(String(coupon.usageCount || 0))}</td>
+                      <td class="num">${escapeHtml(formatMerchCurrency(coupon.revenueGenerated || 0))}</td>
+                      <td class="num">${escapeHtml(formatMerchCurrency(coupon.commissionEarned || 0))}</td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+            <div class="note-strip">Note: Coupon usage tracks only eligible orders where a coupon code was explicitly applied; link-attributed orders without coupon redemption remain separate.</div>
+          ` : '<div class="empty-state">No coupon codes assigned or redeemed for this influencer.</div>'}
+        </section>
+
+        <section class="section">
+          <h2 class="section-heading">Section F: Commission Summary</h2>
+          <div class="commission-summary-grid">
+            <div class="kpi-card">
+              <span class="kpi-card__label">Commission Rate / Structure</span>
+              <strong class="kpi-card__value" style="font-size:12px;">${escapeHtml(commissionRateDisplay)}</strong>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-card__label">Total Commission Earned</span>
+              <strong class="kpi-card__value">${escapeHtml(formatMerchCurrency(totalCommission))}</strong>
+              <span class="kpi-card__note">${escapeHtml(ordersBreakdownNote)}</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-card__label">Commission Paid</span>
+              <strong class="kpi-card__value">${escapeHtml(formatMerchCurrency(totalPaid))}</strong>
+              <span class="kpi-card__note">Already settled payouts</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-card__label">Commission Pending (Awaiting Payout)</span>
+              <strong class="kpi-card__value">${escapeHtml(formatMerchCurrency(totalPending))}</strong>
+              <span class="kpi-card__note">Payable creator balance</span>
             </div>
           </div>
+        </section>
 
-          <div class="section">
-            <h2>Monthly Trend</h2>
+        <section class="section">
+          <h2 class="section-heading">Section G: Commission Payment History</h2>
+          ${commissionRows.length ? `
             <table>
               <thead>
                 <tr>
-                  <th>Month</th>
-                  <th>Orders</th>
-                  <th>Sales</th>
-                  <th>Commission</th>
+                  <th style="width:16%;">Payment Date</th>
+                  <th class="num" style="width:18%;">Amount Paid</th>
+                  <th style="width:24%;">Payment Reference</th>
+                  <th style="width:18%;">Payment Method</th>
+                  <th style="width:12%;">Payment Status</th>
+                  <th style="width:12%;">Note</th>
                 </tr>
               </thead>
               <tbody>
-                ${renderRows(trendRows, 'No monthly activity yet.', 4, (row) => `
+                ${commissionRows.map((row) => `
                   <tr>
-                    <td>${escapeHtml(row.label || formatMerchReportMonth(row.month))}</td>
-                    <td>${escapeHtml(String(row.orders || 0))}</td>
-                    <td>${escapeHtml(formatMerchCurrency(row.sales || 0))}</td>
-                    <td>${escapeHtml(formatMerchCurrency(row.commission || 0))}</td>
-                  </tr>
-                `)}
-              </tbody>
-            </table>
-          </div>
-
-          <div class="section">
-            <h2>Top Products</h2>
-            <table>
-              <thead>
-                <tr>
-                  <th>Product</th>
-                  <th>Qty</th>
-                  <th>Revenue</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${renderRows(productRows, 'No product breakdown yet.', 3, (row) => `
-                  <tr>
-                    <td>${escapeHtml(row.name || '')}</td>
-                    <td>${escapeHtml(String(row.quantity || 0))}</td>
-                    <td>${escapeHtml(formatMerchCurrency(row.revenue || 0))}</td>
-                  </tr>
-                `)}
-              </tbody>
-            </table>
-          </div>
-
-          <div class="section">
-            <h2>Recent Orders</h2>
-            <table>
-              <thead>
-                <tr>
-                  <th>Order</th>
-                  <th>Date</th>
-                  <th>Customer</th>
-                  <th>Coupon</th>
-                  <th>Status</th>
-                  <th>Amount</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${renderRows(orderRows, 'No order history yet.', 6, (row) => `
-                  <tr>
-                    <td>${escapeHtml(row.orderNumber || row.id || '')}</td>
-                    <td>${escapeHtml(String(row.orderDate || '').slice(0, 10) || '-')}</td>
-                    <td>${escapeHtml(row.customerName || '-')}</td>
-                    <td>${escapeHtml(row.couponUsed || '-')}</td>
-                    <td>${escapeHtml(row.paymentLabel || (String(row.paymentStatus || '').toLowerCase() === 'cod_pending' ? 'COD Pending (Awaiting Collection)' : (row.paymentStatus || row.orderStatus || '-')))}</td>
-                    <td>${escapeHtml(formatMerchCurrency(row.orderAmount || 0))}</td>
-                  </tr>
-                `)}
-              </tbody>
-            </table>
-          </div>
-
-          <div class="section">
-            <h2>Commission History</h2>
-            <table>
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Amount</th>
-                  <th>Status</th>
-                  <th>Reference</th>
-                  <th>Note</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${renderRows(commissionRows, 'No commission payments recorded yet.', 5, (row) => `
-                  <tr>
-                    <td>${escapeHtml(String(row.paymentDate || '').slice(0, 10) || '-')}</td>
-                    <td>${escapeHtml(formatMerchCurrency(row.amount || 0))}</td>
-                    <td>${escapeHtml(row.status || '-')}</td>
+                    <td>${escapeHtml(formatInfluencerReportDate(row.paymentDate))}</td>
+                    <td class="num"><strong>${escapeHtml(formatMerchCurrency(row.amount || 0))}</strong></td>
                     <td>${escapeHtml(row.referenceNumber || '-')}</td>
+                    <td>${escapeHtml(row.paymentMethod || '-')}</td>
+                    <td>${escapeHtml(row.status || '-')}</td>
                     <td>${escapeHtml(row.note || '-')}</td>
                   </tr>
-                `)}
+                `).join('')}
               </tbody>
             </table>
+          ` : '<div class="empty-state">No commission payments have been recorded yet.</div>'}
+        </section>
+
+        <footer class="invoice-company-footer">
+          <div>
+            <strong>${escapeHtml(H2_BRAND_INFO.companyName)}</strong><br />
+            P: ${escapeHtml(H2_BRAND_INFO.phones)}<br />
+            E: ${escapeHtml(H2_BRAND_INFO.email)}
           </div>
-        </body>
-      </html>`;
+          <div>
+            A: ${escapeHtml(H2_BRAND_INFO.addressLine1)}<br />
+            ${escapeHtml(H2_BRAND_INFO.addressLine2)}<br />
+            W: ${escapeHtml(H2_BRAND_INFO.website)}
+          </div>
+        </footer>
+      </div>
+    </div>
+  </body>
+</html>`;
+  }
+
+  async function buildInfluencerReportPdfBuffer(report) {
+    const html = buildInfluencerAdminReportHtml(report, { forPdf: true });
+    const infName = String(report?.influencer?.name || 'Influencer').trim();
+    return renderBrandHtmlToPdfBuffer(html, {
+      footerLeftText: `${H2_BRAND_INFO.companyName} · Influencer Report (${infName}) · ${H2_BRAND_INFO.website}`,
+    });
   }
 
   function buildInfluencerReportCsv(report) {
@@ -3554,67 +4518,152 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const commission = report?.commission || {};
     const couponRows = Array.isArray(report?.couponPerformance) ? report.couponPerformance : [];
     const orderRows = Array.isArray(report?.salesHistory?.items) ? report.salesHistory.items : [];
+    const productBreakdown = Array.isArray(report?.productBreakdown) ? report.productBreakdown : [];
+    const itemRows = Array.isArray(report?.attributedItemRows) ? report.attributedItemRows : [];
+    const reconciliation = report?.reconciliation || {};
     const commissionRows = Array.isArray(report?.commissionHistory) ? report.commissionHistory : [];
     const periodLabel = report?.periodLabel || 'all available dates';
+    const totalCommission = Number(summary.totalCommissionEarned ?? commission.totalEarned ?? influencer.commission ?? 0);
+    const totalPaid = Number(summary.commissionPaid ?? commission.totalPaid ?? influencer.paidCommission ?? 0);
+    const totalPending = Number(summary.commissionPending ?? commission.pending ?? Math.max(0, totalCommission - totalPaid));
+    const commissionRateDisplay = formatInfluencerCommissionRateDisplay(influencer, couponRows);
+
+    const productTotalUnits = productBreakdown.reduce((s, r) => s + Number(r.unitsSold || 0), 0);
+    const productTotalGross = productBreakdown.reduce((s, r) => s + Number(r.grossSales || 0), 0);
+    const productTotalDiscount = productBreakdown.reduce((s, r) => s + Number(r.allocatedDiscount || 0), 0);
+    const productTotalNet = productBreakdown.reduce((s, r) => s + Number(r.netSales || 0), 0);
+
+    const historyTotalQty = itemRows.reduce((s, r) => s + Number(r.quantity || 0), 0);
+    const historyTotalLine = itemRows.reduce((s, r) => s + Number(r.lineTotal || 0), 0);
+    const historyTotalOrderAmt = itemRows.filter((r) => r.isPrimaryOrderRow).reduce((s, r) => s + Number(r.orderAmount || 0), 0);
+    const historyTotalCommission = itemRows.filter((r) => r.isPrimaryOrderRow).reduce((s, r) => s + Number(r.commissionEarned || 0), 0);
 
     const lines = [
       ['H2 HOUSE OF HEALTH - INFLUENCER PERFORMANCE REPORT'],
-      ['Influencer Name', influencer.name || ''],
-      ['Handle', influencer.handle || ''],
-      ['Email', influencer.email || ''],
-      ['Phone', influencer.phone || ''],
-      ['Status', Number(influencer.active ?? 1) === 1 ? 'Active' : 'Inactive'],
-      ['Period', periodLabel],
-      ['Generated At', report?.generatedAt || new Date().toISOString()],
       [],
-      ['SUMMARY METRICS'],
+      ['SECTION A: INFLUENCER OVERVIEW'],
+      ['Field', 'Value'],
+      ['Influencer Name', influencer.name || ''],
+      ['Social Media Handle', influencer.handle || ''],
+      ['Email', influencer.email || ''],
+      ['Phone Number', influencer.phone || ''],
+      ['Account Status', Number(influencer.active ?? 1) === 1 ? 'Active' : 'Inactive'],
+      ['Reporting Period', periodLabel],
+      ['Report Generated Date', report?.generatedAt || new Date().toISOString()],
+      [],
+      ['SECTION B: PERFORMANCE SUMMARY'],
       ['Metric', 'Value'],
       ['Total Orders Referred', summary.totalOrdersReferred ?? influencer.totalOrders ?? 0],
       ['Confirmed Paid Orders', summary.confirmedPaidOrders ?? Math.max(0, Number(summary.totalOrdersReferred ?? influencer.totalOrders ?? 0) - Number(summary.codPendingOrders || 0))],
       ['COD Pending Orders (Awaiting Collection)', summary.codPendingOrders ?? 0],
       ['Total Sales Generated', formatMerchCurrency(summary.totalSalesGenerated ?? influencer.revenue ?? 0)],
-      ['Total Commission Earned', formatMerchCurrency(summary.totalCommissionEarned ?? commission.totalEarned ?? influencer.commission ?? 0)],
-      ['Commission Paid', formatMerchCurrency(summary.commissionPaid ?? commission.totalPaid ?? influencer.paidCommission ?? 0)],
-      ['Commission Pending', formatMerchCurrency(summary.commissionPending ?? Math.max(0, Number(summary.totalCommissionEarned ?? 0) - Number(summary.commissionPaid ?? 0)))],
+      ['Total Commission Earned', formatMerchCurrency(totalCommission)],
+      ['Commission Paid', formatMerchCurrency(totalPaid)],
+      ['Commission Pending', formatMerchCurrency(totalPending)],
       ['Conversion Rate (%)', `${summary.conversionRate ?? '0'}%`],
       ['Average Order Value', formatMerchCurrency(summary.averageOrderValue ?? 0)],
       [],
-      ['COUPON PERFORMANCE'],
-      ['Coupon Code', 'Discount Type', 'Usage Count', 'Sales Generated', 'Commission Earned'],
+      ['SECTION C: PRODUCT PERFORMANCE BREAKDOWN'],
+      ['Product Name', 'Category', 'Variant', 'SKU', 'Units Sold', 'Item Subtotal (INR)', 'Allocated Discount (INR)', 'Sales Generated (INR)', 'Mapping Status'],
+      ...(productBreakdown.length ? [
+        ...productBreakdown.map((p) => [
+          p.productName || '',
+          p.category || 'Unavailable',
+          p.variant || 'Unavailable',
+          p.sku || '',
+          p.unitsSold || 0,
+          formatMerchCurrency(p.grossSales || 0),
+          formatMerchCurrency(p.allocatedDiscount || 0),
+          formatMerchCurrency(p.netSales || 0),
+          p.hasMissingMapping ? (p.mappingFlags || ['Missing mapping']).join('; ') : 'Verified',
+        ]),
+        [
+          'TOTAL',
+          '',
+          '',
+          '',
+          productTotalUnits,
+          formatMerchCurrency(productTotalGross),
+          formatMerchCurrency(productTotalDiscount),
+          formatMerchCurrency(productTotalNet),
+          `Eligible Order Sales Generated: ${formatMerchCurrency(summary.totalSalesGenerated ?? 0)}`,
+        ],
+        ...(Number(reconciliation.shippingTotal || 0) > 0 ? [['Shipping Charges Total', '', '', '', '', '', '', formatMerchCurrency(reconciliation.shippingTotal), '']] : []),
+        ...(Number(reconciliation.unitemizedOrderSalesTotal || 0) > 0 ? [['Unitemized Order Sales Total', '', '', '', '', '', '', formatMerchCurrency(reconciliation.unitemizedOrderSalesTotal), 'Orders with no merch_order_items rows']] : []),
+      ] : [['No product purchases in this period', '', '', '', 0, formatMerchCurrency(0), formatMerchCurrency(0), formatMerchCurrency(0), '']]),
+      [],
+      ['SECTION D: ATTRIBUTED SALES HISTORY'],
+      ['Order Number', 'Order Date', 'Customer Name', 'Coupon Used', 'Item #', 'Product Name', 'Category', 'Variant', 'Quantity', 'Unit Price', 'Line Total', 'Order Total', 'Payment Status', 'Fulfillment Status', 'Commission Earned', 'Mapping Flag'],
+      ...(itemRows.length ? [
+        ...itemRows.map((row) => [
+          row.orderNumber || row.orderId || '',
+          String(row.orderDate || '').slice(0, 10),
+          row.customerName || 'Customer',
+          row.couponUsed || '',
+          `${row.itemIndex || 1} of ${row.orderItemCount || 1}`,
+          row.productName || '',
+          row.category || '',
+          row.variant || '',
+          row.quantity || 0,
+          formatMerchCurrency(row.unitPrice || 0),
+          formatMerchCurrency(row.lineTotal || 0),
+          row.isPrimaryOrderRow ? formatMerchCurrency(row.orderAmount || 0) : '',
+          row.isPrimaryOrderRow ? (row.paymentLabel || (row.isCodPending ? 'COD Pending (Awaiting Collection)' : (row.paymentStatus || ''))) : '',
+          row.isPrimaryOrderRow ? (row.orderStatus || '') : '',
+          row.isPrimaryOrderRow ? formatMerchCurrency(row.commissionEarned || 0) : '',
+          row.hasMissingMapping ? (row.mappingFlags || ['Missing mapping']).join('; ') : '',
+        ]),
+        [
+          `TOTAL (${orderRows.length} orders)`,
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          historyTotalQty,
+          '',
+          formatMerchCurrency(historyTotalLine),
+          formatMerchCurrency(historyTotalOrderAmt),
+          '',
+          '',
+          formatMerchCurrency(historyTotalCommission),
+          '',
+        ],
+      ] : [['No order history in this period', '', '', '', '', '', '', '', 0, '', '', '', '', '', '', '']]),
+      [],
+      ['SECTION E: COUPON PERFORMANCE'],
+      ['Coupon Code', 'Coupon Type', 'Coupon Usage Count', 'Sales Generated Through Coupon', 'Commission Generated Through Coupon', 'Access Scope'],
       ...(couponRows.length ? couponRows.map((c) => [
         c.code || '',
         c.discountType || 'flat',
         c.usageCount || 0,
         formatMerchCurrency(c.revenueGenerated || 0),
         formatMerchCurrency(c.commissionEarned || c.commission || 0),
-      ]) : [['No coupon activity', '', '', '', '']]),
+        c.couponType || 'public',
+      ]) : [['No coupon activity', '', 0, formatMerchCurrency(0), formatMerchCurrency(0), '']]),
       [],
-      ['ATTRIBUTED SALES HISTORY'],
-      ['Order Number', 'Date', 'Customer Name', 'Coupon Used', 'Status', 'Payment Status', 'Order Amount', 'Commission Earned'],
-      ...(orderRows.length ? orderRows.map((o) => [
-        o.orderNumber || o.id || '',
-        String(o.orderDate || o.createdAt || '').slice(0, 10),
-        o.customerName || 'Customer',
-        o.couponUsed || '',
-        o.orderStatus || '',
-        o.paymentLabel || (String(o.paymentStatus || '').toLowerCase() === 'cod_pending' ? 'COD Pending (Awaiting Collection)' : (o.paymentStatus || '')),
-        formatMerchCurrency(o.orderAmount || 0),
-        formatMerchCurrency(o.commissionEarned || o.commissionAmount || 0),
-      ]) : [['No order history', '', '', '', '', '', '', '']]),
+      ['SECTION F: COMMISSION SUMMARY'],
+      ['Metric', 'Value'],
+      ['Commission Rate / Structure', commissionRateDisplay],
+      ['Total Commission Earned', formatMerchCurrency(totalCommission)],
+      ['Commission Paid', formatMerchCurrency(totalPaid)],
+      ['Commission Pending', formatMerchCurrency(totalPending)],
       [],
-      ['COMMISSION PAYMENT HISTORY'],
-      ['Date', 'Amount', 'Status', 'Payment Method', 'Reference Number', 'Note'],
+      ['SECTION G: COMMISSION PAYMENT HISTORY'],
+      ['Payment Date', 'Amount Paid', 'Payment Reference', 'Payment Method', 'Payment Status', 'Note'],
       ...(commissionRows.length ? commissionRows.map((p) => [
         String(p.paymentDate || '').slice(0, 10),
         formatMerchCurrency(p.amount || 0),
-        p.status || '',
-        p.paymentMethod || '',
         p.referenceNumber || '',
+        p.paymentMethod || '',
+        p.status || '',
         p.note || '',
-      ]) : [['No commission payments recorded', '', '', '', '', '']]),
+      ]) : [['No commission payments have been recorded yet.', '', '', '', '', '']]),
     ];
 
-    return lines.map((row) => row.map(escapeCsvValue).join(',')).join('\n');
+    return `\uFEFF${lines.map((row) => row.map(escapeCsvValue).join(',')).join('\n')}`;
   }
 
   function getMerchProductVariants(productIds = [], { includeInactive = false, includeDeleted = false } = {}) {
@@ -9279,7 +10328,45 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     return res.json(dashboard);
   });
 
-  app.get('/api/merch/influencer-dashboard/report', requireMerchAuth, (req, res) => {
+  async function sendFormattedInfluencerReportDownload(req, res, report, filenamePrefix = 'merch-influencer-report') {
+    const format = String(req.query?.format || 'csv').toLowerCase();
+    const influencerName = report?.influencer?.name || report?.influencer?.handle || `influencer-${report?.influencer?.id || 'report'}`;
+    const slug = String(influencerName)
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'influencer';
+
+    if (format === 'pdf') {
+      try {
+        const pdfBuffer = await buildInfluencerReportPdfBuffer(report);
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename="${filenamePrefix}-${slug}.pdf"`);
+        return res.send(pdfBuffer);
+      } catch (err) {
+        console.error('[Influencer Report PDF Error]:', err);
+        return res.status(500).json({ message: err?.message || 'Unable to generate influencer report PDF.' });
+      }
+    }
+
+    if (format === 'html') {
+      const html = buildInfluencerAdminReportHtml(report);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${filenamePrefix}-${slug}.html"`);
+      return res.send(html);
+    }
+
+    if (format === 'json') {
+      return res.json({ report });
+    }
+
+    const csv = buildInfluencerReportCsv(report);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filenamePrefix}-${slug}.csv"`);
+    return res.send(csv);
+  }
+
+  app.get('/api/merch/influencer-dashboard/report', requireMerchAuth, async (req, res) => {
     const influencer = getInfluencerByEmail(req.user?.email);
     if (!influencer || Number(influencer.active ?? 1) !== 1) {
       return res.status(403).json({ message: 'Influencer access is not available for this account' });
@@ -9296,28 +10383,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       return res.status(404).json({ message: 'Report data not found' });
     }
 
-    const format = String(req.query?.format || 'csv').toLowerCase();
-    const slug = String(influencer.name || influencer.handle || 'influencer')
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'influencer';
-
-    if (format === 'html') {
-      const html = buildInfluencerAdminReportHtml(report);
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="h2-creator-report-${slug}.html"`);
-      return res.send(html);
-    }
-
-    if (format === 'json') {
-      return res.json({ report });
-    }
-
-    const csv = buildInfluencerReportCsv(report);
-    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="h2-creator-report-${slug}.csv"`);
-    return res.send(csv);
+    return sendFormattedInfluencerReportDownload(req, res, report, 'h2-creator-report');
   });
 
   app.patch('/api/merch/profile', requireMerchAuth, (req, res) => {
@@ -10838,7 +11904,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     res.json({ report });
   });
 
-  app.get('/api/merch/admin/influencers/:id/report/download', requireAdmin, (req, res) => {
+  app.get('/api/merch/admin/influencers/:id/report/download', requireAdmin, async (req, res) => {
     const influencerId = Number(req.params.id);
     if (!Number.isInteger(influencerId) || influencerId <= 0) {
       return res.status(400).json({ message: 'Invalid influencer id' });
@@ -10854,24 +11920,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       return res.status(404).json({ message: 'Influencer not found' });
     }
 
-    const format = String(req.query?.format || 'csv').toLowerCase();
-    const slug = String(report.influencer?.name || report.influencer?.handle || `influencer-${influencerId}`)
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '') || `influencer-${influencerId}`;
-
-    if (format === 'html') {
-      const html = buildInfluencerAdminReportHtml(report);
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="merch-influencer-report-${slug}.html"`);
-      return res.send(html);
-    }
-
-    const csv = buildInfluencerReportCsv(report);
-    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="merch-influencer-report-${slug}.csv"`);
-    return res.send(csv);
+    return sendFormattedInfluencerReportDownload(req, res, report, 'merch-influencer-report');
   });
 
   app.post('/api/merch/admin/influencers/:id/report/email', requireAdmin, async (req, res) => {
