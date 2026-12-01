@@ -3057,6 +3057,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       const usageStats = db.prepare(`
         SELECT COUNT(*) AS total,
                COALESCE(SUM(mo.total_amount), 0) AS revenue,
+               COALESCE(SUM(mo.commission_amount_paise), 0) AS commissionEarned,
                COUNT(*) AS orders
         FROM merch_orders mo
         WHERE mo.influencer_id = ?
@@ -3082,6 +3083,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         usageCount,
         remainingUsage: Number.isFinite(maxRedemptions) && maxRedemptions > 0 ? Math.max(0, maxRedemptions - usageCount) : null,
         revenueGenerated: Number(usageStats.revenue || 0),
+        commissionEarned: Number(usageStats.commissionEarned || 0),
         ordersGenerated: Number(usageStats.orders || 0),
         createdAt: coupon.createdAt || null,
       };
@@ -3381,12 +3383,14 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const totalSales = summary.totalSalesGenerated ?? influencer.revenue ?? 0;
     const totalCommission = summary.totalCommissionEarned ?? commission.totalEarned ?? influencer.commission ?? 0;
     const totalPaid = summary.commissionPaid ?? commission.totalPaid ?? influencer.paidCommission ?? 0;
+    const totalPending = summary.commissionPending ?? commission.pending ?? Math.max(0, Number(totalCommission) - Number(totalPaid));
 
     const summaryCards = [
       ['Confirmed Orders', ordersDisplay],
       ['Sales Generated', formatMerchCurrency(totalSales)],
       ['Commission Earned', formatMerchCurrency(totalCommission)],
       ['Commission Paid', formatMerchCurrency(totalPaid)],
+      ['Commission Pending (Awaiting Payout)', formatMerchCurrency(totalPending)],
     ];
 
     const renderRows = (rows, emptyMessage, colCount, renderRow) => (rows.length ? rows.map(renderRow).join('') : `<tr><td colspan="${colCount}">${escapeHtml(emptyMessage)}</td></tr>`);

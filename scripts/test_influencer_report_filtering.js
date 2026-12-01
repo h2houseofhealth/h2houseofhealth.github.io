@@ -669,11 +669,39 @@ async function run() {
     const cCsv = await makeRequest(cApp, 'GET', `/api/merch/admin/influencers/${priyaId}/report/download?format=csv`, { token: cAdminToken });
     assert(cCsv.raw.includes('Confirmed Paid Orders,1'));
     assert(cCsv.raw.includes('COD Pending Orders (Awaiting Collection),1'));
+    assert(cCsv.raw.includes('PRIYA10,percent,2,'));
     assert(cCsv.raw.includes('HM-CASE1-PAID'));
     assert(cCsv.raw.includes('HM-CASE2-COD'));
     for (const excluded of ['HM-CASE3-INT', 'HM-CASE4-ABANDON', 'HM-CASE5-CANCEL', 'HM-CASE6-FAIL', 'HM-CASE7-REFUND', 'HM-CASE8-NOINF']) {
       assert(!cCsv.raw.includes(excluded), `CSV report must exclude ${excluded}`);
     }
+
+    // Record partial payout ₹1,000 (100000 paise) and verify zero double-counting of earned/paid/pending across all surfaces
+    const payoutRes = await makeRequest(cApp, 'POST', `/api/merch/admin/influencers/${priyaId}/payments`, {
+      token: cAdminToken,
+      body: {
+        influencerEmail: 'priya@creators.com',
+        amountPaise: 100000,
+        referenceNumber: 'UTR-TEST-001',
+        paymentMethod: 'Bank Transfer',
+        confirmed: true,
+        sendEmail: false,
+      },
+    });
+    assert.strictEqual(payoutRes.status, 201, `Payout failed: ${payoutRes.raw}`);
+    const dashAfterPay = await makeRequest(cApp, 'GET', '/api/merch/influencer-dashboard', { token: creatorToken });
+    assert.strictEqual(dashAfterPay.data.summary.totalCommissionEarned, 300000);
+    assert.strictEqual(dashAfterPay.data.summary.commissionPaid, 100000);
+    assert.strictEqual(dashAfterPay.data.summary.commissionPending, 200000);
+    const reportsAfterPay = await makeRequest(cApp, 'GET', '/api/merch/admin/reports', { token: cAdminToken });
+    const priyaReportAfterPay = reportsAfterPay.data.influencerReports.find((i) => i.id === Number(priyaId));
+    assert.strictEqual(priyaReportAfterPay.commission, 300000);
+    assert.strictEqual(priyaReportAfterPay.paidCommission, 100000);
+    assert.strictEqual(priyaReportAfterPay.pendingCommission, 200000);
+    const htmlAfterPay = await makeRequest(cApp, 'GET', `/api/merch/admin/influencers/${priyaId}/report/download?format=html`, { token: cAdminToken });
+    assert(htmlAfterPay.raw.includes('Commission Pending (Awaiting Payout)'), 'HTML includes Commission Pending card');
+    assert(htmlAfterPay.raw.includes('2,000'), 'HTML displays ₹2,000 pending payout balance');
+    ok('Payout reconciliation verified: commissionEarned=₹3,000, commissionPaid=₹1,000, commissionPending=₹2,000 across all surfaces without double-counting');
 
     const cEmail = await makeRequest(cApp, 'POST', `/api/merch/admin/influencers/${priyaId}/report/email`, {
       token: cAdminToken,

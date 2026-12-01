@@ -1741,6 +1741,7 @@
             <div><span>Revenue</span><strong>${escapeHtml(money(summary.totalSalesGenerated ?? influencer.revenue ?? 0))}</strong></div>
             <div><span>Commission Earned</span><strong>${escapeHtml(money(summary.totalCommissionEarned ?? commission.totalEarned ?? influencer.commission ?? 0))}</strong></div>
             <div><span>Commission Paid</span><strong>${escapeHtml(money(summary.commissionPaid ?? commission.totalPaid ?? influencer.paidCommission ?? 0))}</strong></div>
+            <div><span>Commission Pending</span><strong>${escapeHtml(money(summary.commissionPending ?? commission.pending ?? Math.max(0, Number(summary.totalCommissionEarned ?? commission.totalEarned ?? influencer.commission ?? 0) - Number(summary.commissionPaid ?? commission.totalPaid ?? influencer.paidCommission ?? 0))))}</strong></div>
           </div>
 
           <div class="grid-2">

@@ -3708,9 +3708,9 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     const kpis = [
       { label: 'Total Sales Generated', value: formatMoneyFromPaise(isMonthlyView ? activeMonthlySales : summary.totalSalesGenerated || 0), note: isMonthlyView ? `${selectedMonth.label} confirmed sales.` : 'Confirmed merch sales linked to your coupons.' },
       { label: 'Total Orders Referred', value: (isMonthlyView ? activeMonthlyRows.length : Number(summary.totalOrdersReferred || 0)).toLocaleString('en-IN'), note: ordersNote },
-      { label: 'Total Commission Earned', value: formatMoneyFromPaise(isMonthlyView ? monthlyCommission : summary.totalCommissionEarned || 0), note: isMonthlyView ? `${selectedMonth.label} calculated commission.` : 'Calculated from active influencer commission.' },
-      { label: 'Commission Pending', value: formatMoneyFromPaise(isMonthlyView ? monthlyCommission : summary.commissionPending || 0), note: isMonthlyView ? `${selectedMonth.label} commission awaiting payout.` : 'Awaiting payout from the admin team.' },
-      { label: 'Commission Paid', value: formatMoneyFromPaise(isMonthlyView ? 0 : summary.commissionPaid || 0), note: isMonthlyView ? 'Monthly payout details are recorded separately.' : 'Already processed and recorded.' },
+      { label: 'Total Commission Earned', value: formatMoneyFromPaise(isMonthlyView ? monthlyCommission : summary.totalCommissionEarned || 0), note: isMonthlyView ? `${selectedMonth.label} earned commission from confirmed orders.` : 'Calculated from confirmed eligible influencer orders.' },
+      { label: 'Commission Pending', value: formatMoneyFromPaise(summary.commissionPending ?? Math.max(0, Number(summary.totalCommissionEarned || 0) - Number(summary.commissionPaid || 0))), note: isMonthlyView ? 'Account payout balance awaiting admin transfer.' : 'Awaiting payout from the admin team.' },
+      { label: 'Commission Paid', value: formatMoneyFromPaise(summary.commissionPaid || 0), note: isMonthlyView ? 'Total account payouts recorded by admin.' : 'Already processed and recorded.' },
       { label: 'Active Coupons', value: Number(summary.activeCoupons || coupons.filter((coupon) => coupon.active).length || 0).toLocaleString('en-IN'), note: 'Assignable and currently live.' },
       { label: 'Coupon Usage', value: (isMonthlyView ? monthlyCouponUsage : Number(summary.couponUsage || 0)).toLocaleString('en-IN'), note: isMonthlyView ? `${selectedMonth.label} orders captured through your codes.` : 'Orders captured through your codes.' },
     ];
