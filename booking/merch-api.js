@@ -1880,12 +1880,25 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     `).all(...ids);
   }
 
-  function getInfluencerStatsRows(influencerIds = []) {
+  function getInfluencerStatsRows(influencerIds = [], { startDate = '', endDate = '' } = {}) {
     const ids = Array.from(new Set(
       influencerIds.map((value) => Number(value)).filter((value) => Number.isInteger(value) && value > 0)
     ));
     if (!ids.length) return [];
     const reportableSql = buildReportableInfluencerOrderSql('');
+    const periodClauses = [];
+    const periodParams = [];
+    const periodStart = String(startDate || '').trim();
+    const periodEnd = String(endDate || '').trim();
+    if (periodStart) {
+      periodClauses.push('substr(created_at, 1, 10) >= ?');
+      periodParams.push(periodStart);
+    }
+    if (periodEnd) {
+      periodClauses.push('substr(created_at, 1, 10) <= ?');
+      periodParams.push(periodEnd);
+    }
+    const periodSqlSuffix = periodClauses.length ? ` AND ${periodClauses.join(' AND ')}` : '';
     return db.prepare(`
       SELECT influencer_id AS influencerId,
              COUNT(*) AS totalOrders,
@@ -1896,9 +1909,9 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
              COALESCE(SUM(CASE WHEN coupon_id IS NOT NULL OR TRIM(COALESCE(coupon_code, '')) != '' THEN 1 ELSE 0 END), 0) AS couponUsage
       FROM merch_orders
       WHERE influencer_id IN (${ids.map(() => '?').join(', ')})
-        AND ${reportableSql}
+        AND ${reportableSql}${periodSqlSuffix}
       GROUP BY influencer_id
-    `).all(...ids);
+    `).all(...ids, ...periodParams);
   }
 
   function parseInfluencerSocialLinks(rawValue) {
@@ -3087,8 +3100,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const rawProdName = String(item.resolvedProductName || '').trim();
 
     const idMatchesSnapshotSku = !snapshotSku || !rawVarSku || rawVarSku.toUpperCase() === snapshotSku.toUpperCase();
-    const idMatchesSnapshotName = !snapshotProdName || !rawProdName || rawProdName.toLowerCase() === snapshotProdName.toLowerCase();
-    const useIdLookup = Number.isInteger(rawVarId) && rawVarId > 0 && idMatchesSnapshotSku && idMatchesSnapshotName;
+    // Allow valid variant_id lookup when product names change, while still blocking cross-SKU mismatches.
+    const useIdLookup = Number.isInteger(rawVarId) && rawVarId > 0 && idMatchesSnapshotSku;
 
     const skuLookup = (!useIdLookup && snapshotSku)
       ? (variantBySkuMap.get(snapshotSku.toUpperCase()) || null)
@@ -3251,8 +3264,9 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       ORDER BY datetime(mo.created_at) DESC, mo.id DESC
     `).all(influencerId);
     // Filter strictly to eligible confirmed orders BEFORE building any KPIs, charts, product metrics, or sales history.
-    const eligibleOrderRows = rawOrderRows.filter((order) => {
-      if (!isReportableInfluencerOrder(order)) return false;
+    const allTimeEligibleOrders = rawOrderRows.filter((order) => isReportableInfluencerOrder(order));
+    const hasDateFilter = Boolean(periodStart || periodEnd);
+    const eligibleOrderRows = allTimeEligibleOrders.filter((order) => {
       const orderDay = String(order.createdAt || '').slice(0, 10);
       if (periodStart && orderDay && orderDay < periodStart) return false;
       if (periodEnd && orderDay && orderDay > periodEnd) return false;
@@ -3596,13 +3610,28 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const codPendingSalesValue = codPendingOrders.reduce((sum, order) => sum + Number(order.orderAmount || 0), 0);
     const totalOrdersReferred = confirmedOrders.length;
     const commissionEarned = confirmedOrders.reduce((sum, order) => sum + Math.max(0, Number(order.commissionEarned || 0)), 0);
-    const commissionPayments = getInfluencerCommissionPayments(influencerId);
-    const commissionPaidFromPayments = commissionPayments
-      .filter((payment) => ['paid', 'processed', 'completed', 'settled'].includes(String(payment.status || '').toLowerCase()))
+    const lifetimeCommissionEarned = allTimeEligibleOrders.reduce((sum, order) => sum + Math.max(0, Number(order.commissionAmountPaise || 0)), 0);
+    const allCommissionPayments = getInfluencerCommissionPayments(influencerId);
+    const isSettledCommissionPayment = (payment) => ['paid', 'processed', 'completed', 'settled'].includes(String(payment?.status || '').toLowerCase());
+    const lifetimeCommissionPaidFromPayments = allCommissionPayments
+      .filter(isSettledCommissionPayment)
       .reduce((sum, payment) => sum + Number(payment.amountPaise || 0), 0);
     const commissionPaidRecorded = Math.max(0, Math.round(Number(influencer.paidCommission ?? influencer.paid_commission ?? 0)));
-    const commissionPaid = Math.max(commissionPaidFromPayments, commissionPaidRecorded);
-    const commissionPending = Math.max(0, commissionEarned - commissionPaid);
+    const lifetimeCommissionPaid = Math.max(lifetimeCommissionPaidFromPayments, commissionPaidRecorded);
+    // Preserve accurate lifetime outstanding commission balance rather than subtracting period payouts from period earnings.
+    const commissionPending = Math.max(0, lifetimeCommissionEarned - lifetimeCommissionPaid);
+    const commissionPayments = allCommissionPayments.filter((payment) => {
+      if (!hasDateFilter) return true;
+      const paymentDay = String(payment.paidAt || payment.createdAt || '').slice(0, 10);
+      if (!paymentDay) return false;
+      if (periodStart && paymentDay < periodStart) return false;
+      if (periodEnd && paymentDay > periodEnd) return false;
+      return true;
+    });
+    const periodCommissionPaidFromPayments = commissionPayments
+      .filter(isSettledCommissionPayment)
+      .reduce((sum, payment) => sum + Number(payment.amountPaise || 0), 0);
+    const commissionPaid = hasDateFilter ? periodCommissionPaidFromPayments : lifetimeCommissionPaid;
     const activeCoupons = coupons.filter((coupon) => Number(coupon.active) === 1).length;
     const couponUsage = confirmedOrders.filter((order) => Boolean(order.couponUsed)).length;
     const conversionRate = totalOrdersReferred ? Math.round((confirmedOrders.length / totalOrdersReferred) * 1000) / 10 : 0;
@@ -3656,7 +3685,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
 
     const bestCoupon = coupons.slice().sort((left, right) => right.revenueGenerated - left.revenueGenerated || right.usageCount - left.usageCount)[0] || null;
     const highestSalesMonth = monthlyTrend.slice().sort((left, right) => right.sales - left.sales)[0] || null;
-    const lastPayment = commissionPayments.find((payment) => ['paid', 'processed', 'completed', 'settled'].includes(String(payment.status || '').toLowerCase())) || null;
+    const lastPayment = allCommissionPayments.find(isSettledCommissionPayment) || null;
     const upcomingPaymentDate = commissionPending > 0 && (lastPayment?.paidAt || lastPayment?.createdAt)
       ? new Date(String(lastPayment.paidAt || lastPayment.createdAt).replace(' ', 'T'))
       : null;
@@ -3667,7 +3696,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const notifications = buildInfluencerNotifications({
       coupons,
       orders: allOrders,
-      payments: commissionPayments,
+      payments: allCommissionPayments,
     });
 
     return {
@@ -3678,7 +3707,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         revenue: salesGenerated,
         totalCommissionEarned: commissionEarned,
         couponUsage,
-      }, commissionPayments),
+      }, allCommissionPayments),
       summary: {
         totalSalesGenerated: salesGenerated,
         paidSalesGenerated,
@@ -3687,8 +3716,14 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         confirmedPaidOrders: paidOnlyOrders.length,
         codPendingOrders: codPendingOrders.length,
         totalCommissionEarned: commissionEarned,
+        periodCommissionEarned: commissionEarned,
         commissionPending,
         commissionPaid,
+        periodCommissionPaid: commissionPaid,
+        lifetimeCommissionEarned,
+        lifetimeCommissionPaid,
+        lifetimeCommissionPending: commissionPending,
+        hasDateFilter,
         activeCoupons,
         couponUsage,
         conversionRate,
@@ -3733,8 +3768,14 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       },
       commission: {
         totalEarned: commissionEarned,
+        periodEarned: commissionEarned,
         totalPaid: commissionPaid,
+        periodPaid: commissionPaid,
         pending: commissionPending,
+        lifetimeEarned: lifetimeCommissionEarned,
+        lifetimePaid: lifetimeCommissionPaid,
+        lifetimePending: commissionPending,
+        hasDateFilter,
         lastPaymentDate: lastPayment?.paidAt || lastPayment?.createdAt || null,
         upcomingPayment: upcomingPaymentDate && !Number.isNaN(upcomingPaymentDate.getTime())
           ? upcomingPaymentDate.toISOString()
@@ -3857,27 +3898,31 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const periodLabel = report?.periodLabel || 'all available dates';
     const { logoDataUri, pageBgDataUri } = getH2BrandAssets();
 
+    const isDateFiltered = Boolean(summary.hasDateFilter ?? commission.hasDateFilter ?? (periodLabel && periodLabel !== 'all available dates'));
     const totalOrders = Number(summary.totalOrdersReferred ?? influencer.totalOrders ?? 0);
     const paidOrdersCount = Number(summary.confirmedPaidOrders ?? Math.max(0, totalOrders - Number(summary.codPendingOrders || 0)));
     const codOrdersCount = Number(summary.codPendingOrders || 0);
     const ordersBreakdownNote = codOrdersCount > 0 ? `${paidOrdersCount} Paid, ${codOrdersCount} COD Pending` : `${paidOrdersCount} Paid · 0 COD Pending`;
     const totalSales = Number(summary.totalSalesGenerated ?? influencer.revenue ?? 0);
-    const totalCommission = Number(summary.totalCommissionEarned ?? commission.totalEarned ?? influencer.commission ?? 0);
-    const totalPaid = Number(summary.commissionPaid ?? commission.totalPaid ?? influencer.paidCommission ?? 0);
-    const totalPending = Number(summary.commissionPending ?? commission.pending ?? Math.max(0, totalCommission - totalPaid));
+    const totalCommission = Number(summary.periodCommissionEarned ?? summary.totalCommissionEarned ?? commission.periodEarned ?? commission.totalEarned ?? influencer.commission ?? 0);
+    const totalPaid = Number(summary.periodCommissionPaid ?? summary.commissionPaid ?? commission.periodPaid ?? commission.totalPaid ?? influencer.paidCommission ?? 0);
+    const lifetimeEarned = Number(summary.lifetimeCommissionEarned ?? commission.lifetimeEarned ?? totalCommission);
+    const lifetimePaid = Number(summary.lifetimeCommissionPaid ?? commission.lifetimePaid ?? totalPaid);
+    const totalPending = Number(summary.lifetimeCommissionPending ?? summary.commissionPending ?? commission.pending ?? Math.max(0, lifetimeEarned - lifetimePaid));
     const conversionRate = summary.conversionRate ?? 0;
     const avgOrderValue = Number(summary.averageOrderValue || 0);
     const commissionRateDisplay = formatInfluencerCommissionRateDisplay(influencer, couponRows);
     const accountStatus = Number(influencer.active ?? 1) === 1 ? 'Active' : 'Inactive';
+    const lifetimeBalanceNote = `Lifetime earned ${formatMerchCurrency(lifetimeEarned)} − Lifetime paid ${formatMerchCurrency(lifetimePaid)}`;
 
     const summaryCards = [
       ['Total Referred Orders', `${totalOrders}`, ordersBreakdownNote],
       ['Confirmed Paid Orders', `${paidOrdersCount}`, formatMerchCurrency(summary.paidSalesGenerated ?? 0)],
       ['COD Pending Orders', `${codOrdersCount}`, formatMerchCurrency(summary.codPendingSalesValue ?? 0)],
       ['Total Sales Generated', formatMerchCurrency(totalSales), 'Eligible order total (GST incl.)'],
-      ['Total Commission Earned', formatMerchCurrency(totalCommission), 'From eligible orders'],
-      ['Commission Paid', formatMerchCurrency(totalPaid), 'Processed payouts'],
-      ['Commission Pending (Awaiting Payout)', formatMerchCurrency(totalPending), 'Awaiting admin payout'],
+      [isDateFiltered ? 'Commission Earned (Selected Period)' : 'Total Commission Earned', formatMerchCurrency(totalCommission), isDateFiltered ? `Lifetime earned: ${formatMerchCurrency(lifetimeEarned)}` : 'From eligible orders'],
+      [isDateFiltered ? 'Commission Paid (In Period)' : 'Commission Paid', formatMerchCurrency(totalPaid), isDateFiltered ? `Lifetime paid: ${formatMerchCurrency(lifetimePaid)}` : 'Processed payouts'],
+      ['Commission Pending (Awaiting Payout)', formatMerchCurrency(totalPending), isDateFiltered ? `Lifetime balance (${lifetimeBalanceNote})` : 'Lifetime payable balance (Earned − Paid)'],
       ['Conversion Rate', `${conversionRate}%`, `${summary.couponUsage ?? 0} coupon redemptions`],
       ['Average Order Value', formatMerchCurrency(avgOrderValue), 'Across eligible orders'],
     ];
@@ -4439,25 +4484,26 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
               <strong class="kpi-card__value" style="font-size:12px;">${escapeHtml(commissionRateDisplay)}</strong>
             </div>
             <div class="kpi-card">
-              <span class="kpi-card__label">Total Commission Earned</span>
+              <span class="kpi-card__label">${escapeHtml(isDateFiltered ? 'Commission Earned (Selected Period)' : 'Total Commission Earned')}</span>
               <strong class="kpi-card__value">${escapeHtml(formatMerchCurrency(totalCommission))}</strong>
-              <span class="kpi-card__note">${escapeHtml(ordersBreakdownNote)}</span>
+              <span class="kpi-card__note">${escapeHtml(isDateFiltered ? `Lifetime earned: ${formatMerchCurrency(lifetimeEarned)}` : ordersBreakdownNote)}</span>
             </div>
             <div class="kpi-card">
-              <span class="kpi-card__label">Commission Paid</span>
+              <span class="kpi-card__label">${escapeHtml(isDateFiltered ? 'Commission Paid (In Period)' : 'Commission Paid')}</span>
               <strong class="kpi-card__value">${escapeHtml(formatMerchCurrency(totalPaid))}</strong>
-              <span class="kpi-card__note">Already settled payouts</span>
+              <span class="kpi-card__note">${escapeHtml(isDateFiltered ? `Lifetime paid: ${formatMerchCurrency(lifetimePaid)}` : 'Already settled payouts')}</span>
             </div>
             <div class="kpi-card">
-              <span class="kpi-card__label">Commission Pending (Awaiting Payout)</span>
+              <span class="kpi-card__label">Outstanding Commission Balance (Lifetime)</span>
               <strong class="kpi-card__value">${escapeHtml(formatMerchCurrency(totalPending))}</strong>
-              <span class="kpi-card__note">Payable creator balance</span>
+              <span class="kpi-card__note">${escapeHtml(lifetimeBalanceNote)}</span>
             </div>
           </div>
+          ${isDateFiltered ? `<div class="note-strip">Note: Period earnings (${formatMerchCurrency(totalCommission)}) and period payouts (${formatMerchCurrency(totalPaid)}) reflect ${escapeHtml(periodLabel)}. Outstanding balance (${formatMerchCurrency(totalPending)}) reflects total lifetime commission earned (${formatMerchCurrency(lifetimeEarned)}) minus lifetime payouts (${formatMerchCurrency(lifetimePaid)}).</div>` : ''}
         </section>
 
         <section class="section">
-          <h2 class="section-heading">Section G: Commission Payment History</h2>
+          <h2 class="section-heading">Section G: Commission Payment History${isDateFiltered ? ' (Selected Period)' : ''}</h2>
           ${commissionRows.length ? `
             <table>
               <thead>
@@ -4483,7 +4529,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
                 `).join('')}
               </tbody>
             </table>
-          ` : '<div class="empty-state">No commission payments have been recorded yet.</div>'}
+          ` : `<div class="empty-state">${isDateFiltered ? `No commission payments recorded during ${escapeHtml(periodLabel)}.` : 'No commission payments have been recorded yet.'}</div>`}
         </section>
 
         <footer class="invoice-company-footer">
@@ -4523,9 +4569,12 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const reconciliation = report?.reconciliation || {};
     const commissionRows = Array.isArray(report?.commissionHistory) ? report.commissionHistory : [];
     const periodLabel = report?.periodLabel || 'all available dates';
-    const totalCommission = Number(summary.totalCommissionEarned ?? commission.totalEarned ?? influencer.commission ?? 0);
-    const totalPaid = Number(summary.commissionPaid ?? commission.totalPaid ?? influencer.paidCommission ?? 0);
-    const totalPending = Number(summary.commissionPending ?? commission.pending ?? Math.max(0, totalCommission - totalPaid));
+    const isDateFiltered = Boolean(summary.hasDateFilter ?? commission.hasDateFilter ?? (periodLabel && periodLabel !== 'all available dates'));
+    const totalCommission = Number(summary.periodCommissionEarned ?? summary.totalCommissionEarned ?? commission.periodEarned ?? commission.totalEarned ?? influencer.commission ?? 0);
+    const totalPaid = Number(summary.periodCommissionPaid ?? summary.commissionPaid ?? commission.periodPaid ?? commission.totalPaid ?? influencer.paidCommission ?? 0);
+    const lifetimeEarned = Number(summary.lifetimeCommissionEarned ?? commission.lifetimeEarned ?? totalCommission);
+    const lifetimePaid = Number(summary.lifetimeCommissionPaid ?? commission.lifetimePaid ?? totalPaid);
+    const totalPending = Number(summary.lifetimeCommissionPending ?? summary.commissionPending ?? commission.pending ?? Math.max(0, lifetimeEarned - lifetimePaid));
     const commissionRateDisplay = formatInfluencerCommissionRateDisplay(influencer, couponRows);
 
     const productTotalUnits = productBreakdown.reduce((s, r) => s + Number(r.unitsSold || 0), 0);
@@ -4557,9 +4606,13 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       ['Confirmed Paid Orders', summary.confirmedPaidOrders ?? Math.max(0, Number(summary.totalOrdersReferred ?? influencer.totalOrders ?? 0) - Number(summary.codPendingOrders || 0))],
       ['COD Pending Orders (Awaiting Collection)', summary.codPendingOrders ?? 0],
       ['Total Sales Generated', formatMerchCurrency(summary.totalSalesGenerated ?? influencer.revenue ?? 0)],
-      ['Total Commission Earned', formatMerchCurrency(totalCommission)],
-      ['Commission Paid', formatMerchCurrency(totalPaid)],
-      ['Commission Pending', formatMerchCurrency(totalPending)],
+      [isDateFiltered ? 'Commission Earned (Selected Period)' : 'Total Commission Earned', formatMerchCurrency(totalCommission)],
+      [isDateFiltered ? 'Commission Paid (In Period)' : 'Commission Paid', formatMerchCurrency(totalPaid)],
+      ...(isDateFiltered ? [
+        ['Lifetime Commission Earned', formatMerchCurrency(lifetimeEarned)],
+        ['Lifetime Commission Paid', formatMerchCurrency(lifetimePaid)],
+      ] : []),
+      ['Outstanding Commission Balance (Lifetime)', formatMerchCurrency(totalPending)],
       ['Conversion Rate (%)', `${summary.conversionRate ?? '0'}%`],
       ['Average Order Value', formatMerchCurrency(summary.averageOrderValue ?? 0)],
       [],
@@ -4647,11 +4700,15 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       ['SECTION F: COMMISSION SUMMARY'],
       ['Metric', 'Value'],
       ['Commission Rate / Structure', commissionRateDisplay],
-      ['Total Commission Earned', formatMerchCurrency(totalCommission)],
-      ['Commission Paid', formatMerchCurrency(totalPaid)],
-      ['Commission Pending', formatMerchCurrency(totalPending)],
+      [isDateFiltered ? 'Commission Earned (Selected Period)' : 'Total Commission Earned', formatMerchCurrency(totalCommission)],
+      [isDateFiltered ? 'Commission Paid (In Period)' : 'Commission Paid', formatMerchCurrency(totalPaid)],
+      ...(isDateFiltered ? [
+        ['Lifetime Commission Earned', formatMerchCurrency(lifetimeEarned)],
+        ['Lifetime Commission Paid', formatMerchCurrency(lifetimePaid)],
+      ] : []),
+      ['Outstanding Commission Balance (Lifetime)', formatMerchCurrency(totalPending)],
       [],
-      ['SECTION G: COMMISSION PAYMENT HISTORY'],
+      [isDateFiltered ? 'SECTION G: COMMISSION PAYMENT HISTORY (SELECTED PERIOD)' : 'SECTION G: COMMISSION PAYMENT HISTORY'],
       ['Payment Date', 'Amount Paid', 'Payment Reference', 'Payment Method', 'Payment Status', 'Note'],
       ...(commissionRows.length ? commissionRows.map((p) => [
         String(p.paymentDate || '').slice(0, 10),
@@ -4660,7 +4717,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         p.paymentMethod || '',
         p.status || '',
         p.note || '',
-      ]) : [['No commission payments have been recorded yet.', '', '', '', '', '']]),
+      ]) : [[isDateFiltered ? `No commission payments recorded during ${periodLabel}.` : 'No commission payments have been recorded yet.', '', '', '', '', '']]),
     ];
 
     return `\uFEFF${lines.map((row) => row.map(escapeCsvValue).join(',')).join('\n')}`;
@@ -6006,6 +6063,18 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         display: formatMerchPrice(row.revenue),
       }));
 
+    const periodStart = String(startDate || '').trim();
+    const periodEnd = String(endDate || '').trim();
+    const hasInfluencerDateFilter = Boolean(periodStart || periodEnd);
+    const periodStatsByInfluencer = hasInfluencerDateFilter
+      ? new Map(
+          getInfluencerStatsRows(
+            influencers.map((influencer) => influencer.id),
+            { startDate: periodStart, endDate: periodEnd }
+          ).map((row) => [Number(row.influencerId), row])
+        )
+      : null;
+
     return {
       dateRange: {
         startDate,
@@ -6075,24 +6144,63 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
           couponUsage: row.couponUsage,
         })),
       influencerReports: influencers
-        .map((influencer) => ({
-          id: influencer.id,
-          name: influencer.name,
-          handle: influencer.handle,
-          coupons: influencer.coupons,
-          orders: influencer.totalOrders,
-          paidOrders: influencer.confirmedPaidOrders ?? influencer.totalOrders,
-          codPendingOrders: influencer.codPendingOrders || 0,
-          revenue: influencer.revenue,
-          couponUsage: influencer.couponUsage,
-          commissionRate: influencer.commissionRate,
-          commission: influencer.commission,
-          paidCommission: influencer.paidCommission || 0,
-          pendingCommission: Math.max(0, Number(influencer.commission || 0) - Number(influencer.paidCommission || 0)),
-          email: influencer.email || '',
-          phone: influencer.phone || '',
-          active: influencer.active,
-        }))
+        .map((influencer) => {
+          const periodStats = hasInfluencerDateFilter
+            ? (periodStatsByInfluencer.get(Number(influencer.id)) || {})
+            : null;
+          const ordersCount = hasInfluencerDateFilter ? Number(periodStats.totalOrders || 0) : Number(influencer.totalOrders || 0);
+          const paidOrdersCount = hasInfluencerDateFilter
+            ? Number(periodStats.paidOrders || 0)
+            : Number(influencer.confirmedPaidOrders ?? influencer.totalOrders ?? 0);
+          const codPendingOrdersCount = hasInfluencerDateFilter
+            ? Number(periodStats.codPendingOrders || 0)
+            : Number(influencer.codPendingOrders || 0);
+          const revenueTotal = hasInfluencerDateFilter ? Number(periodStats.revenue || 0) : Number(influencer.revenue || 0);
+          const couponUsageCount = hasInfluencerDateFilter ? Number(periodStats.couponUsage || 0) : Number(influencer.couponUsage || 0);
+          const periodCommission = hasInfluencerDateFilter
+            ? Math.max(0, Math.round(Number(periodStats.totalCommissionEarned || 0)))
+            : Number(influencer.commission || 0);
+          const lifetimeCommission = Number(influencer.commission || 0);
+          const lifetimePaid = Number(influencer.paidCommission || 0);
+          const lifetimePending = Math.max(0, lifetimeCommission - lifetimePaid);
+          const periodPaid = hasInfluencerDateFilter
+            ? (Array.isArray(influencer.payments) ? influencer.payments : [])
+                .filter((payment) => ['paid', 'processed', 'completed', 'settled'].includes(String(payment.status || '').toLowerCase()))
+                .filter((payment) => {
+                  const paymentDay = String(payment.paidAt || payment.createdAt || '').slice(0, 10);
+                  if (!paymentDay) return false;
+                  if (periodStart && paymentDay < periodStart) return false;
+                  if (periodEnd && paymentDay > periodEnd) return false;
+                  return true;
+                })
+                .reduce((sum, payment) => sum + Number(payment.amountPaise || 0), 0)
+            : lifetimePaid;
+
+          return {
+            id: influencer.id,
+            name: influencer.name,
+            handle: influencer.handle,
+            coupons: influencer.coupons,
+            orders: ordersCount,
+            paidOrders: paidOrdersCount,
+            codPendingOrders: codPendingOrdersCount,
+            revenue: revenueTotal,
+            couponUsage: couponUsageCount,
+            commissionRate: influencer.commissionRate,
+            commission: periodCommission,
+            periodCommission,
+            paidCommission: periodPaid,
+            periodPaidCommission: periodPaid,
+            pendingCommission: lifetimePending,
+            lifetimeCommission,
+            lifetimePaidCommission: lifetimePaid,
+            lifetimePendingCommission: lifetimePending,
+            hasDateFilter: hasInfluencerDateFilter,
+            email: influencer.email || '',
+            phone: influencer.phone || '',
+            active: influencer.active,
+          };
+        })
         .sort((left, right) => right.revenue - left.revenue || right.orders - left.orders),
       recentPayments,
       recentCouponUsage,
@@ -11952,15 +12060,19 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const codPendingCount = Number(summary.codPendingOrders || 0);
     const paidCount = Number(summary.confirmedPaidOrders ?? Math.max(0, Number(summary.totalOrdersReferred || 0) - codPendingCount));
     const orderBreakdownNote = codPendingCount > 0 ? ` (${paidCount} Paid, ${codPendingCount} COD Pending)` : '';
+    const isDateFiltered = Boolean(summary.hasDateFilter);
+    const periodEarnedAmt = Number(summary.periodCommissionEarned ?? summary.totalCommissionEarned ?? 0);
+    const periodPaidAmt = Number(summary.periodCommissionPaid ?? summary.commissionPaid ?? 0);
+    const lifetimeBalanceAmt = Number(summary.lifetimeCommissionPending ?? summary.commissionPending ?? 0);
     const text = [
       `Merch influencer report for ${String(influencer.name || 'Influencer').trim()}.`,
       `Period: ${periodLabel}.`,
       '',
       `Orders: ${summary.totalOrdersReferred || 0}${orderBreakdownNote}`,
       `Revenue: ${formatMerchCurrency(summary.totalSalesGenerated || 0)}`,
-      `Commission earned: ${formatMerchCurrency(summary.totalCommissionEarned || 0)}`,
-      `Commission paid: ${formatMerchCurrency(summary.commissionPaid || 0)}`,
-      `Pending balance: ${formatMerchCurrency(summary.commissionPending || 0)}`,
+      `${isDateFiltered ? 'Commission earned (period)' : 'Commission earned'}: ${formatMerchCurrency(periodEarnedAmt)}`,
+      `${isDateFiltered ? 'Commission paid (in period)' : 'Commission paid'}: ${formatMerchCurrency(periodPaidAmt)}`,
+      `Outstanding balance (lifetime): ${formatMerchCurrency(lifetimeBalanceAmt)}`,
       '',
       'A detailed report is attached below for your records.',
     ].join('\n');
@@ -12044,6 +12156,10 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const paidCount = Number(summary.confirmedPaidOrders ?? Math.max(0, Number(summary.totalOrdersReferred || 0) - codPendingCount));
     const orderBreakdownNote = codPendingCount > 0 ? ` (${paidCount} Paid, ${codPendingCount} COD Pending)` : '';
 
+    const isDateFiltered = Boolean(summary.hasDateFilter);
+    const periodEarnedAmt = Number(summary.periodCommissionEarned ?? summary.totalCommissionEarned ?? 0);
+    const periodPaidAmt = Number(summary.periodCommissionPaid ?? summary.commissionPaid ?? 0);
+    const lifetimeBalanceAmt = Number(summary.lifetimeCommissionPending ?? summary.commissionPending ?? 0);
     const textLines = [
       `*H2 House of Health - Influencer Performance Report*`,
       `Hello ${String(influencer.name || 'Partner').trim()}! Here is your latest performance report summary:`,
@@ -12052,9 +12168,9 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       `📦 *Orders Referred:* ${summary.totalOrdersReferred || 0}${orderBreakdownNote}`,
       `💰 *Sales Generated:* ${formatMerchCurrency(summary.totalSalesGenerated || 0)}`,
       `🏷️ *Active Coupons:* ${couponList}`,
-      `💵 *Commission Earned:* ${formatMerchCurrency(summary.totalCommissionEarned || 0)}`,
-      `✅ *Commission Paid:* ${formatMerchCurrency(summary.commissionPaid || 0)}`,
-      `⏳ *Pending Balance:* ${formatMerchCurrency(summary.commissionPending || 0)}`,
+      `💵 *${isDateFiltered ? 'Commission Earned (Period)' : 'Commission Earned'}:* ${formatMerchCurrency(periodEarnedAmt)}`,
+      `✅ *${isDateFiltered ? 'Commission Paid (In Period)' : 'Commission Paid'}:* ${formatMerchCurrency(periodPaidAmt)}`,
+      `⏳ *Outstanding Balance (Lifetime):* ${formatMerchCurrency(lifetimeBalanceAmt)}`,
       ``,
       `Thank you for being a valued H2 partner! Let us know if you need any assistance.`
     ];

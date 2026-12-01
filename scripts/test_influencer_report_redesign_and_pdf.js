@@ -407,6 +407,7 @@ async function run() {
       },
     });
     assert.strictEqual(payoutRes.status, 201);
+    db.prepare("UPDATE merch_influencer_commission_payments SET paid_at = '2026-11-25 12:00:00', created_at = '2026-11-25 12:00:00' WHERE reference_number = 'UTR-20261125-991'").run();
 
     const csvRes = await makeRequest(app, 'GET', `/api/merch/admin/influencers/${infId}/report/download?format=csv`, { token: adminToken });
     assert.strictEqual(csvRes.status, 200);
@@ -433,6 +434,98 @@ async function run() {
       assert(!csvRes.text.includes(excluded), `CSV report leaked excluded order: ${excluded}`);
     }
     ok('Structured CSV includes all 7 labeled sections, variant rows, payout history, and Excel BOM');
+
+    // 3b. Regression test: Date-filtered Admin Overview, Commission History, Period Paid vs Lifetime Balance, and Creator CSV
+    // In Period 1 (2026-11-10..2026-11-15), 3 orders earned ₹9,100 (910,000) and ₹0 payout occurred (payout was on 2026-11-25).
+    const p1RepRes = await makeRequest(app, 'GET', `/api/merch/admin/influencers/${infId}/report?startDate=2026-11-10&endDate=2026-11-15`, { token: adminToken });
+    assert.strictEqual(p1RepRes.status, 200);
+    const p1 = p1RepRes.data.report;
+    const expectedLifetimeCommBeforeExtra = expectedTotalComm; // 910,000
+    const expectedLifetimePendingBeforeExtra = expectedLifetimeCommBeforeExtra - 300000; // 610,000
+    assert.strictEqual(p1.summary.totalOrdersReferred, 3);
+    assert.strictEqual(p1.summary.periodCommissionEarned, expectedLifetimeCommBeforeExtra);
+    assert.strictEqual(p1.summary.periodCommissionPaid, 0, 'Payout on 2026-11-25 must not show as paid in Nov 10-15 period');
+    assert.strictEqual(p1.commissionHistory.length, 0, 'Commission history must filter to payments inside selected date range');
+    assert.strictEqual(p1.summary.commissionPending, expectedLifetimePendingBeforeExtra, 'Outstanding balance must equal lifetime earned minus lifetime paid');
+    assert.strictEqual(p1.summary.lifetimeCommissionPending, expectedLifetimePendingBeforeExtra);
+
+    // In Period 2 (2026-11-22..2026-11-28), 0 orders & ₹0 earned, WITH ₹3,000 payout settled on 2026-11-25.
+    const p2RepRes = await makeRequest(app, 'GET', `/api/merch/admin/influencers/${infId}/report?startDate=2026-11-22&endDate=2026-11-28`, { token: adminToken });
+    assert.strictEqual(p2RepRes.status, 200);
+    const p2 = p2RepRes.data.report;
+    assert.strictEqual(p2.summary.totalOrdersReferred, 0);
+    assert.strictEqual(p2.summary.periodCommissionEarned, 0);
+    assert.strictEqual(p2.summary.periodCommissionPaid, 300000, 'Payout on 2026-11-25 must count under Nov 22-28 period paid');
+    assert.strictEqual(p2.commissionHistory.length, 1);
+    assert.strictEqual(p2.commissionHistory[0].referenceNumber, 'UTR-20261125-991');
+    assert.strictEqual(p2.summary.commissionPending, expectedLifetimePendingBeforeExtra, 'Period with payouts for prior earnings must preserve lifetime outstanding balance (₹6,100), not clamp to 0');
+
+    const p2HtmlRes = await makeRequest(app, 'GET', `/api/merch/admin/influencers/${infId}/report/download?format=html&startDate=2026-11-22&endDate=2026-11-28`, { token: adminToken });
+    assert.strictEqual(p2HtmlRes.status, 200);
+    assert(p2HtmlRes.text.includes('Commission Earned (Selected Period)'), 'Date-filtered HTML clarifies period earnings');
+    assert(p2HtmlRes.text.includes('Commission Paid (In Period)'), 'Date-filtered HTML clarifies period payments');
+    assert(p2HtmlRes.text.includes('Lifetime earned'), 'Date-filtered HTML clarifies lifetime balance basis');
+
+    // Date-filtered Admin Overview (/api/merch/admin/reports)
+    const ovOctRes = await makeRequest(app, 'GET', '/api/merch/admin/reports?startDate=2026-11-10&endDate=2026-11-12', { token: adminToken });
+    assert.strictEqual(ovOctRes.status, 200);
+    const ovRowNov10 = ovOctRes.data.influencerReports.find((r) => Number(r.id) === Number(infId));
+    assert(ovRowNov10, 'Influencer present in date-filtered Admin Overview');
+    assert.strictEqual(ovRowNov10.orders, 2, 'Overview orders match Nov 10-12 period (HM-RD-001 & HM-RD-002)');
+    assert.strictEqual(ovRowNov10.revenue, 2184050 + 4557110);
+    assert.strictEqual(ovRowNov10.commission, 230000 + 530000);
+    assert.strictEqual(ovRowNov10.paidCommission, 0);
+    assert.strictEqual(ovRowNov10.pendingCommission, expectedLifetimePendingBeforeExtra);
+
+    const ovEmptyRes = await makeRequest(app, 'GET', '/api/merch/admin/reports?startDate=2026-12-01&endDate=2026-12-10', { token: adminToken });
+    assert.strictEqual(ovEmptyRes.status, 200);
+    const ovRowEmpty = ovEmptyRes.data.influencerReports.find((r) => Number(r.id) === Number(infId));
+    assert.strictEqual(ovRowEmpty.orders, 0, 'Overview shows 0 orders outside active dates');
+    assert.strictEqual(ovRowEmpty.revenue, 0);
+    assert.strictEqual(ovRowEmpty.commission, 0);
+    assert.strictEqual(ovRowEmpty.pendingCommission, expectedLifetimePendingBeforeExtra);
+
+    // Creator portal CSV download must keep working
+    const creatorCsvRes = await makeRequest(app, 'GET', '/api/merch/influencer-dashboard/report?format=csv', { token: creatorToken });
+    assert.strictEqual(creatorCsvRes.status, 200);
+    assert(creatorCsvRes.text.includes('SECTION A: INFLUENCER OVERVIEW'));
+    assert(creatorCsvRes.text.includes('UTR-20261125-991'));
+
+    // Renamed product with blank historical SKU + valid variant_id must resolve without missing-mapping flags,
+    // while non-empty cross-SKU mismatch must STILL reject variant_id lookup.
+    const oRenamedNoSku = insertOrder.run(
+      'HM-RD-RENAMED-NOSKU', 'Riya Sen', 'riya@example.org', '9800000018', 'shipped',
+      2299000, 350695, 0, 0,
+      null, null, infId, 150000,
+      2299000, 'online', 'paid', 0,
+      'order_ren_1', 'pay_ren_1', '2026-11-29 10:00:00', '2026-11-29 10:00:00'
+    ).lastInsertRowid;
+    insertItem.run(oRenamedNoSku, bottleSilver.variantId, 'Legacy Bottle Name (Before Rename)', '460ml / Silver', '', 2299000, 1, 2299000, 150000);
+
+    const oCrossSkuMismatch = insertOrder.run(
+      'HM-RD-CROSS-SKU', 'Karan Gill', 'karan@example.org', '9800000019', 'shipped',
+      1199000, 182898, 0, 0,
+      null, null, infId, 100000,
+      1199000, 'online', 'paid', 0,
+      'order_crs_1', 'pay_crs_1', '2026-11-30 10:00:00', '2026-11-30 10:00:00'
+    ).lastInsertRowid;
+    // variantId points to Bottle Silver, but non-empty SKU is mistBlack's SKU -> must use mistBlack via SKU lookup, NOT Bottle!
+    insertItem.run(oCrossSkuMismatch, bottleSilver.variantId, 'Cross SKU Item', 'Black', mistBlack.sku, 1199000, 1, 1199000, 100000);
+
+    const renameRepRes = await makeRequest(app, 'GET', `/api/merch/admin/influencers/${infId}/report?startDate=2026-11-29&endDate=2026-11-30`, { token: adminToken });
+    assert.strictEqual(renameRepRes.status, 200);
+    const renameItems = renameRepRes.data.report.attributedItemRows;
+    const renamedResolved = renameItems.find((r) => r.orderNumber === 'HM-RD-RENAMED-NOSKU');
+    const crossSkuResolved = renameItems.find((r) => r.orderNumber === 'HM-RD-CROSS-SKU');
+    assert(renamedResolved && renamedResolved.hasMissingMapping === false, 'Blank historical SKU with valid variant_id resolves renamed product cleanly');
+    assert.strictEqual(renamedResolved.productName, bottleSilver.productName);
+    assert.strictEqual(renamedResolved.category, 'Bottles');
+    assert(crossSkuResolved && crossSkuResolved.hasMissingMapping === false, 'Cross-SKU mismatch falls back to SKU lookup rather than using mismatched variant_id');
+    assert.strictEqual(crossSkuResolved.productName, mistBlack.productName);
+    assert.strictEqual(crossSkuResolved.category, 'Sprays');
+
+    // Clean up these two temporary regression orders before Page Count PDF check below? No need — extra orders keep PDF assertions exact too!
+    ok('Regression suite passed: date-filtered overview, period payouts vs lifetime balance, creator CSV, blank-SKU lookup, and cross-SKU guard');
 
     // 4. Multi-page PDF test: insert 15 extra eligible orders to force multi-page PDF table rendering & repeated headers
     for (let i = 10; i < 25; i += 1) {
@@ -464,12 +557,19 @@ async function run() {
     assert.strictEqual(pdfCreatorRes.buffer.slice(0, 5).toString('utf8'), '%PDF-');
     ok(`Branded A4 PDF generated via Puppeteer (${pdfAdminRes.buffer.length} bytes, valid %PDF- header)`);
 
-    // 5. Verify admin.js syntax & presence of Sections A-G and separate Download PDF / Download CSV actions
+    // 5. Verify admin.js syntax, PDF actions, removal of Admin CSV buttons, active period propagation, and creator CSV in merch/app.js
     const adminJsSrc = fs.readFileSync(path.join(__dirname, '../merch/admin/admin.js'), 'utf8');
+    const creatorAppJsSrc = fs.readFileSync(path.join(__dirname, '../merch/app.js'), 'utf8');
     new vm.Script(adminJsSrc);
+    new vm.Script(creatorAppJsSrc);
+    assert(!adminJsSrc.includes('download-influencer-report-csv'), 'Admin UI CSV download buttons must be removed from merch/admin/admin.js');
+    assert(
+      creatorAppJsSrc.includes('/api/merch/influencer-dashboard/report') && creatorAppJsSrc.includes('format=csv'),
+      'Creator portal CSV download must remain in merch/app.js'
+    );
     for (const token of [
       'download-influencer-report-pdf',
-      'download-influencer-report-csv',
+      'getActiveInfluencerReportPeriod',
       'Section A: Influencer Overview',
       'Section B: Performance Summary',
       'Section C: Product Performance Breakdown',
@@ -480,7 +580,7 @@ async function run() {
     ]) {
       assert(adminJsSrc.includes(token), `merch/admin/admin.js missing UI element: ${token}`);
     }
-    ok('Admin UI helpers in merch/admin/admin.js compile cleanly and include PDF/CSV buttons and Sections A-G');
+    ok('Admin UI helpers compile cleanly, remove Admin CSV buttons, propagate report dates, and preserve Sections A-G + Creator CSV');
 
     console.log(`\nALL ${passed} REDESIGN & PDF ASSERTIONS PASSED SUCCESSFULLY.`);
   } finally {

@@ -1355,7 +1355,6 @@
       <button class="admin-action-link" type="button" data-action="edit-influencer" data-id="${id}">Edit Influencer</button>
       <button class="admin-action-link" type="button" data-action="view-influencer-report" data-id="${id}">View Report</button>
       <button class="admin-action-link" type="button" data-action="download-influencer-report-pdf" data-id="${id}">Download PDF</button>
-      <button class="admin-action-link" type="button" data-action="download-influencer-report-csv" data-id="${id}">Download CSV</button>
       <button class="admin-action-link" type="button" data-action="email-influencer-report" data-id="${id}">Send to Email</button>
       <button class="admin-action-link" type="button" data-action="whatsapp-influencer-report" data-id="${id}">Send via WhatsApp</button>
     `;
@@ -1435,15 +1434,18 @@
     const reconciliation = report?.reconciliation || {};
     const commissionRows = Array.isArray(report?.commissionHistory) ? report.commissionHistory : [];
     const periodLabel = report?.periodLabel || 'all available dates';
+    const isDateFiltered = Boolean(summary.hasDateFilter ?? commission.hasDateFilter ?? (periodLabel && periodLabel !== 'all available dates'));
     const generatedLabel = report?.generatedAt ? `${dateLabel(report.generatedAt)} ${timeLabel(report.generatedAt)}` : `${dateLabel(new Date().toISOString())} ${timeLabel(new Date().toISOString())}`;
 
     const totalConfirmedOrders = Number(summary.totalOrdersReferred ?? 0);
     const codPendingCount = Number(summary.codPendingOrders ?? orderRows.filter((r) => String(r.paymentStatus || '').toLowerCase() === 'cod_pending').length);
     const paidCount = Number(summary.confirmedPaidOrders ?? Math.max(0, totalConfirmedOrders - codPendingCount));
     const totalSales = Number(summary.totalSalesGenerated ?? 0);
-    const totalCommission = Number(summary.totalCommissionEarned ?? commission.totalEarned ?? 0);
-    const totalPaid = Number(summary.commissionPaid ?? commission.totalPaid ?? 0);
-    const houseBalancePending = Number(summary.commissionPending ?? commission.pending ?? Math.max(0, totalCommission - totalPaid));
+    const totalCommission = Number(summary.periodCommissionEarned ?? summary.totalCommissionEarned ?? commission.periodEarned ?? commission.totalEarned ?? 0);
+    const totalPaid = Number(summary.periodCommissionPaid ?? summary.commissionPaid ?? commission.periodPaid ?? commission.totalPaid ?? 0);
+    const lifetimeEarned = Number(summary.lifetimeCommissionEarned ?? commission.lifetimeEarned ?? totalCommission);
+    const lifetimePaid = Number(summary.lifetimeCommissionPaid ?? commission.lifetimePaid ?? totalPaid);
+    const houseBalancePending = Number(summary.lifetimeCommissionPending ?? summary.commissionPending ?? commission.pending ?? Math.max(0, lifetimeEarned - lifetimePaid));
     const conversionRate = summary.conversionRate ?? report?.performance?.conversionRate ?? 0;
     const avgOrderValue = Number(summary.averageOrderValue ?? report?.performance?.averageOrderValue ?? 0);
     const commissionRateSummary = formatInfluencerCommissionRateSummary(influencer, couponRows);
@@ -1489,9 +1491,9 @@
               <article class="admin-stat"><p class="admin-stat__label">Confirmed Paid Orders</p><p class="admin-stat__value">${formatCount(paidCount)}</p><span class="admin-table__muted" style="font-size:11px;">${money(summary.paidSalesGenerated || 0)}</span></article>
               <article class="admin-stat"><p class="admin-stat__label">COD Pending Orders</p><p class="admin-stat__value">${formatCount(codPendingCount)}</p><span class="admin-table__muted" style="font-size:11px;">${money(summary.codPendingSalesValue || 0)}</span></article>
               <article class="admin-stat"><p class="admin-stat__label">Total Sales Generated</p><p class="admin-stat__value">${money(totalSales)}</p><span class="admin-table__muted" style="font-size:11px;">GST inclusive</span></article>
-              <article class="admin-stat"><p class="admin-stat__label">Total Commission Earned</p><p class="admin-stat__value">${money(totalCommission)}</p></article>
-              <article class="admin-stat"><p class="admin-stat__label">Commission Paid</p><p class="admin-stat__value">${money(totalPaid)}</p></article>
-              <article class="admin-stat"><p class="admin-stat__label">Commission Pending</p><p class="admin-stat__value">${money(houseBalancePending)}</p><span class="admin-table__muted" style="font-size:11px;">Awaiting payout</span></article>
+              <article class="admin-stat"><p class="admin-stat__label">${escapeHtml(isDateFiltered ? 'Commission Earned (Period)' : 'Total Commission Earned')}</p><p class="admin-stat__value">${money(totalCommission)}</p>${isDateFiltered ? `<span class="admin-table__muted" style="font-size:11px;">Lifetime: ${money(lifetimeEarned)}</span>` : ''}</article>
+              <article class="admin-stat"><p class="admin-stat__label">${escapeHtml(isDateFiltered ? 'Commission Paid (In Period)' : 'Commission Paid')}</p><p class="admin-stat__value">${money(totalPaid)}</p>${isDateFiltered ? `<span class="admin-table__muted" style="font-size:11px;">Lifetime paid: ${money(lifetimePaid)}</span>` : ''}</article>
+              <article class="admin-stat"><p class="admin-stat__label">Outstanding Balance</p><p class="admin-stat__value">${money(houseBalancePending)}</p><span class="admin-table__muted" style="font-size:11px;">Lifetime earned &minus; paid</span></article>
               <article class="admin-stat"><p class="admin-stat__label">Conversion Rate</p><p class="admin-stat__value">${escapeHtml(String(conversionRate))}%</p></article>
               <article class="admin-stat"><p class="admin-stat__label">Average Order Value</p><p class="admin-stat__value">${money(avgOrderValue)}</p></article>
             </div>
@@ -1670,10 +1672,11 @@
             <div class="admin-card__body">
               <div class="admin-inf-commission-grid">
                 <div><span class="admin-table__muted">Commission Rate / Rule</span><strong>${escapeHtml(commissionRateSummary)}</strong></div>
-                <div><span class="admin-table__muted">Total Commission Earned</span><strong>${money(totalCommission)}</strong></div>
-                <div><span class="admin-table__muted">Commission Paid</span><strong>${money(totalPaid)}</strong></div>
-                <div><span class="admin-table__muted">Commission Pending</span><strong>${money(houseBalancePending)}</strong></div>
+                <div><span class="admin-table__muted">${escapeHtml(isDateFiltered ? 'Commission Earned (Period)' : 'Total Commission Earned')}</span><strong>${money(totalCommission)}</strong></div>
+                <div><span class="admin-table__muted">${escapeHtml(isDateFiltered ? 'Commission Paid (In Period)' : 'Commission Paid')}</span><strong>${money(totalPaid)}</strong></div>
+                <div><span class="admin-table__muted">Outstanding Balance (Lifetime)</span><strong>${money(houseBalancePending)}</strong></div>
               </div>
+              ${isDateFiltered ? `<p class="admin-table__muted" style="margin-top:8px;font-size:11px;">Period earnings (${money(totalCommission)}) and payouts (${money(totalPaid)}) reflect ${escapeHtml(periodLabel)}. Lifetime balance (${money(houseBalancePending)}) = Lifetime earned (${money(lifetimeEarned)}) &minus; Lifetime paid (${money(lifetimePaid)}).</p>` : ''}
             </div>
           </section>
         </div>
@@ -1681,7 +1684,7 @@
         <!-- SECTION G: Commission Payment History -->
         <section class="admin-card admin-inf-report-section" style="margin-top:14px;">
           <div class="admin-card__head">
-            <h4 class="admin-card__title">Section G: Commission Payment History</h4>
+            <h4 class="admin-card__title">Section G: Commission Payment History${isDateFiltered ? ' (Selected Period)' : ''}</h4>
           </div>
           <div class="admin-card__body admin-table-wrap">
             ${commissionRows.length ? `
@@ -1707,7 +1710,7 @@
                   `).join('')}
                 </tbody>
               </table>
-            ` : '<p class="admin-table__muted">No commission payments have been recorded yet.</p>'}
+            ` : `<p class="admin-table__muted">${isDateFiltered ? `No commission payments recorded during ${escapeHtml(periodLabel)}.` : 'No commission payments have been recorded yet.'}</p>`}
           </div>
         </section>
       </div>
@@ -1718,8 +1721,9 @@
     return buildInfluencerReportSectionsHtml(report);
   }
 
-  async function viewInfluencerReport(influencer, month = '') {
+  async function viewInfluencerReport(influencer, periodOrMonth = '') {
     if (!influencer) return;
+    const period = normalizeInfluencerReportPeriod(periodOrMonth);
     openModal({
       title: `${influencer.name || 'Influencer'} Report`,
       subtitle: 'Loading report data',
@@ -1727,19 +1731,20 @@
       size: 'lg',
     });
     try {
-      const result = await fetchInfluencerReport(influencer.id, month);
+      const result = await fetchInfluencerReport(influencer.id, period);
       const report = result?.report || result;
+      const startAttr = escapeHtml(period.startDate || '');
+      const endAttr = escapeHtml(period.endDate || '');
       openModal({
         title: `${report?.influencer?.name || influencer.name || 'Influencer'} Report`,
-        subtitle: 'Individual influencer performance report',
+        subtitle: `Individual influencer performance report${report?.periodLabel ? ` · ${report.periodLabel}` : ''}`,
         body: buildInfluencerReportModalBody(report),
         footer: `
           <div style="display:flex;justify-content:space-between;align-items:center;width:100%;flex-wrap:wrap;gap:8px;">
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="download-influencer-report-pdf" data-id="${influencer.id}">📄 Download PDF</button>
-              <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report-csv" data-id="${influencer.id}">📊 Download CSV</button>
-              <button class="admin-btn admin-btn--soft admin-btn--sm" type="button" data-action="email-influencer-report" data-id="${influencer.id}">✉️ Send to Email</button>
-              <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="whatsapp-influencer-report" data-id="${influencer.id}" style="background:#25D366;border-color:#25D366;color:#fff;">💬 Send via WhatsApp</button>
+              <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="download-influencer-report-pdf" data-id="${influencer.id}" data-start-date="${startAttr}" data-end-date="${endAttr}">📄 Download PDF</button>
+              <button class="admin-btn admin-btn--soft admin-btn--sm" type="button" data-action="email-influencer-report" data-id="${influencer.id}" data-start-date="${startAttr}" data-end-date="${endAttr}">✉️ Send to Email</button>
+              <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="whatsapp-influencer-report" data-id="${influencer.id}" data-start-date="${startAttr}" data-end-date="${endAttr}" style="background:#25D366;border-color:#25D366;color:#fff;">💬 Send via WhatsApp</button>
             </div>
             <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="close-modal">Close</button>
           </div>
@@ -2146,30 +2151,67 @@
     URL.revokeObjectURL(objectUrl);
   }
 
-  async function fetchInfluencerReport(influencerId, month = '') {
-    const query = month ? `?month=${encodeURIComponent(month)}` : '';
-    return apiRequest(`/api/merch/admin/influencers/${encodeURIComponent(influencerId)}/report${query}`);
+  function normalizeInfluencerReportPeriod(periodOrMonth = '') {
+    if (periodOrMonth && typeof periodOrMonth === 'object') {
+      return {
+        month: String(periodOrMonth.month || '').trim(),
+        startDate: String(periodOrMonth.startDate || '').trim(),
+        endDate: String(periodOrMonth.endDate || '').trim(),
+      };
+    }
+    return {
+      month: String(periodOrMonth || '').trim(),
+      startDate: '',
+      endDate: '',
+    };
   }
 
-  function buildInfluencerReportFilename(influencer, extension = 'html') {
+  function getActiveInfluencerReportPeriod(targetEl = null) {
+    const startAttr = String(targetEl?.dataset?.startDate ?? '').trim();
+    const endAttr = String(targetEl?.dataset?.endDate ?? '').trim();
+    if (targetEl && ('startDate' in (targetEl.dataset || {}) || 'endDate' in (targetEl.dataset || {}))) {
+      return { month: '', startDate: startAttr, endDate: endAttr };
+    }
+    if (state.view === 'reports') {
+      return {
+        month: '',
+        startDate: String(state.reportFrom || '').trim(),
+        endDate: String(state.reportTo || '').trim(),
+      };
+    }
+    return { month: '', startDate: '', endDate: '' };
+  }
+
+  function buildInfluencerReportPeriodParams(periodOrMonth = '') {
+    const period = normalizeInfluencerReportPeriod(periodOrMonth);
+    const params = new URLSearchParams();
+    if (period.month) params.set('month', period.month);
+    if (period.startDate) params.set('startDate', period.startDate);
+    if (period.endDate) params.set('endDate', period.endDate);
+    return { period, params };
+  }
+
+  async function fetchInfluencerReport(influencerId, periodOrMonth = '') {
+    const { params } = buildInfluencerReportPeriodParams(periodOrMonth);
+    const qs = params.toString();
+    return apiRequest(`/api/merch/admin/influencers/${encodeURIComponent(influencerId)}/report${qs ? `?${qs}` : ''}`);
+  }
+
+  function buildInfluencerReportFilename(influencer, extension = 'pdf') {
     const slug = slugify(influencer?.name || influencer?.handle || `influencer-${influencer?.id || 'report'}`) || `influencer-${influencer?.id || 'report'}`;
     return `merch-influencer-report-${slug}.${extension}`;
   }
 
-  async function downloadInfluencerReport(influencer, month = '', format = 'pdf') {
-    const normalized = String(format || 'pdf').toLowerCase();
-    if (normalized === 'csv') {
-      return await downloadInfluencerReportCsv(influencer, month);
-    }
-    return await downloadInfluencerReportPdf(influencer, month);
+  async function downloadInfluencerReport(influencer, periodOrMonth = '', format = 'pdf') {
+    const normalized = String(format || 'pdf').toLowerCase() === 'csv' ? 'csv' : 'pdf';
+    return await downloadInfluencerReportByFormat(influencer, periodOrMonth, normalized);
   }
 
-  async function downloadInfluencerReportByFormat(influencer, month = '', format = 'csv') {
+  async function downloadInfluencerReportByFormat(influencer, periodOrMonth = '', format = 'pdf') {
     if (!influencer) return;
-    const normalized = String(format || 'csv').toLowerCase() === 'pdf' ? 'pdf' : 'csv';
+    const normalized = String(format || 'pdf').toLowerCase() === 'csv' ? 'csv' : 'pdf';
     try {
-      const params = new URLSearchParams();
-      if (month) params.set('month', month);
+      const { params } = buildInfluencerReportPeriodParams(periodOrMonth);
       params.set('format', normalized);
       let token = '';
       try {
@@ -2208,16 +2250,18 @@
     }
   }
 
-  async function downloadInfluencerReportPdf(influencer, month = '') {
-    return await downloadInfluencerReportByFormat(influencer, month, 'pdf');
+  async function downloadInfluencerReportPdf(influencer, periodOrMonth = '') {
+    return await downloadInfluencerReportByFormat(influencer, periodOrMonth, 'pdf');
   }
 
-  async function downloadInfluencerReportCsv(influencer, month = '') {
-    return await downloadInfluencerReportByFormat(influencer, month, 'csv');
-  }
-
-  async function emailInfluencerReport(influencer, month = '', targetBtn = null) {
+  async function emailInfluencerReport(influencer, periodOrMonth = '', targetBtn = null) {
     if (!influencer) return;
+    const resolvedPeriod = (periodOrMonth && typeof periodOrMonth === 'object')
+      ? normalizeInfluencerReportPeriod(periodOrMonth)
+      : {
+          ...getActiveInfluencerReportPeriod(targetBtn),
+          ...(typeof periodOrMonth === 'string' && periodOrMonth ? { month: periodOrMonth } : {}),
+        };
     let email = String(influencer.email || '').trim();
     if (!email) {
       email = window.prompt(`Enter recipient email address for ${influencer.name || 'influencer'}:`, '');
@@ -2240,9 +2284,9 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email,
-          month: month || null,
-          startDate: state.reportFrom || null,
-          endDate: state.reportTo || null,
+          month: resolvedPeriod.month || null,
+          startDate: resolvedPeriod.startDate || null,
+          endDate: resolvedPeriod.endDate || null,
         }),
       });
       toast('Report emailed', res?.message || `A detailed report was sent to ${email}.`, 'success');
@@ -2256,8 +2300,14 @@
     }
   }
 
-  async function whatsappInfluencerReport(influencer, month = '') {
+  async function whatsappInfluencerReport(influencer, periodOrMonth = '') {
     if (!influencer) return;
+    const resolvedPeriod = (periodOrMonth && typeof periodOrMonth === 'object')
+      ? normalizeInfluencerReportPeriod(periodOrMonth)
+      : {
+          ...getActiveInfluencerReportPeriod(),
+          ...(typeof periodOrMonth === 'string' && periodOrMonth ? { month: periodOrMonth } : {}),
+        };
     let phone = String(influencer.phone || '').trim();
     if (!phone) {
       phone = window.prompt(`Enter WhatsApp mobile number for ${influencer.name || 'influencer'} (e.g. 9876543210):`, '');
@@ -2277,9 +2327,9 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           phone,
-          month: month || null,
-          startDate: state.reportFrom || null,
-          endDate: state.reportTo || null,
+          month: resolvedPeriod.month || null,
+          startDate: resolvedPeriod.startDate || null,
+          endDate: resolvedPeriod.endDate || null,
         }),
       });
 
@@ -6709,7 +6759,7 @@
             <div class="admin-card__head" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
               <div>
                 <h3 class="admin-card__title">${selectedReportInfluencer ? `Individual Influencer Report: ${escapeHtml(selectedReportInfluencer.name)}` : 'Influencer Performance Reports'}</h3>
-                <p class="admin-card__sub">${selectedReportInfluencer ? `${escapeHtml(selectedReportInfluencer.handle || 'Creator')} &bull; ${escapeHtml(selectedReportInfluencer.email || 'No email')} &bull; ${escapeHtml(selectedReportInfluencer.phone || 'No phone')}` : 'View individual creator analytics, send reports via Email/WhatsApp, and download CSV/HTML'}</p>
+                <p class="admin-card__sub">${selectedReportInfluencer ? `${escapeHtml(selectedReportInfluencer.handle || 'Creator')} &bull; ${escapeHtml(selectedReportInfluencer.email || 'No email')} &bull; ${escapeHtml(selectedReportInfluencer.phone || 'No phone')}` : 'View individual creator analytics, download branded PDF reports, and send via Email/WhatsApp'}</p>
               </div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <label style="font-size:12px;font-weight:600;color:var(--admin-muted, #6b7280);">Select Influencer:</label>
@@ -6730,7 +6780,6 @@
                   <div style="display:flex;gap:6px;flex-wrap:wrap;">
                     <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="view-influencer-report" data-id="${selectedReportInfluencer.id}">👁️ View Full Report</button>
                     <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="download-influencer-report-pdf" data-id="${selectedReportInfluencer.id}">📄 Download PDF</button>
-                    <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report-csv" data-id="${selectedReportInfluencer.id}">📊 Download CSV</button>
                     <button class="admin-btn admin-btn--soft admin-btn--sm" type="button" data-action="email-influencer-report" data-id="${selectedReportInfluencer.id}">✉️ Send via Email</button>
                     <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="whatsapp-influencer-report" data-id="${selectedReportInfluencer.id}" style="background:#25D366;border-color:#25D366;color:#fff;">💬 Send via WhatsApp</button>
                   </div>
@@ -6744,9 +6793,9 @@
                       <div class="admin-grid admin-grid--stats" style="margin-bottom:18px;">
                         <article class="admin-stat"><p class="admin-stat__label">Confirmed Orders</p><p class="admin-stat__value">${formatCount(selectedInfStats.orders ?? selectedInfStats.totalOrders ?? 0)}</p>${Number(selectedInfStats.codPendingOrders || 0) > 0 ? `<span class="admin-table__muted" style="font-size:11px;">${formatCount(selectedInfStats.paidOrders ?? 0)} Paid &middot; ${formatCount(selectedInfStats.codPendingOrders || 0)} COD Pending</span>` : ''}</article>
                         <article class="admin-stat"><p class="admin-stat__label">Sales Generated</p><p class="admin-stat__value">${money(selectedInfStats.revenue || 0)}</p></article>
-                        <article class="admin-stat"><p class="admin-stat__label">Commission Earned</p><p class="admin-stat__value">${money(selectedInfStats.commission || 0)}</p></article>
-                        <article class="admin-stat"><p class="admin-stat__label">Commission Paid</p><p class="admin-stat__value">${money(selectedInfStats.paidCommission || 0)}</p></article>
-                        <article class="admin-stat"><p class="admin-stat__label">Pending Balance</p><p class="admin-stat__value">${money(selectedInfStats.pendingCommission ?? Math.max(0, Number(selectedInfStats.commission || 0) - Number(selectedInfStats.paidCommission || 0)))}</p></article>
+                        <article class="admin-stat"><p class="admin-stat__label">${selectedInfStats.hasDateFilter ? 'Commission Earned (Period)' : 'Commission Earned'}</p><p class="admin-stat__value">${money(selectedInfStats.commission || 0)}</p></article>
+                        <article class="admin-stat"><p class="admin-stat__label">${selectedInfStats.hasDateFilter ? 'Commission Paid (In Period)' : 'Commission Paid'}</p><p class="admin-stat__value">${money(selectedInfStats.paidCommission || 0)}</p></article>
+                        <article class="admin-stat"><p class="admin-stat__label">Outstanding Balance (Lifetime)</p><p class="admin-stat__value">${money(selectedInfStats.pendingCommission ?? Math.max(0, Number(selectedInfStats.commission || 0) - Number(selectedInfStats.paidCommission || 0)))}</p></article>
                       </div>
                     `)}
               </div>
@@ -6773,12 +6822,11 @@
                           <td>${formatCount(row.orders)}</td>
                           <td><strong>${money(row.revenue)}</strong></td>
                           <td>${formatCount(row.couponUsage)}</td>
-                          <td>${money(row.commission)}<br><span class="admin-table__muted">Fixed per order</span></td>
+                          <td>${money(row.commission)}<br><span class="admin-table__muted">${row.hasDateFilter ? 'Period earned' : 'Earned total'}</span></td>
                           <td style="white-space:nowrap;">
                             <div style="display:flex;gap:4px;flex-wrap:wrap;">
                               <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="view-influencer-report" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="View individual report details">👁️ View</button>
                               <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="download-influencer-report-pdf" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="Download branded PDF report">📄 PDF</button>
-                              <button class="admin-btn admin-btn--ghost admin-btn--sm" type="button" data-action="download-influencer-report-csv" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="Download structured CSV report">📊 CSV</button>
                               <button class="admin-btn admin-btn--soft admin-btn--sm" type="button" data-action="email-influencer-report" data-id="${row.id}" style="padding:2px 8px;font-size:11px;" title="Send report via Email">✉️ Email</button>
                               <button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="whatsapp-influencer-report" data-id="${row.id}" style="padding:2px 8px;font-size:11px;background:#25D366;border-color:#25D366;color:#fff;" title="Send report via WhatsApp">💬 WhatsApp</button>
                             </div>
@@ -8698,7 +8746,10 @@
     state.selectedInfluencerReportId = id;
     renderReports();
     try {
-      const result = await fetchInfluencerReport(id, '');
+      const result = await fetchInfluencerReport(id, {
+        startDate: state.reportFrom || '',
+        endDate: state.reportTo || '',
+      });
       if (Number(state.reportInfluencerId || 0) === id) {
         state.selectedInfluencerReport = result?.report || result || null;
       }
@@ -12120,9 +12171,13 @@
         renderEntityFormModal('influencer', influencer);
         return;
       case 'view-influencer-report': {
-        const targetInfluencer = influencer || state.influencers.find((item) => Number(item.id) === Number(target?.dataset?.id || id));
+        const targetId = Number(target?.dataset?.id || id);
+        const targetInfluencer = influencer ||
+          state.influencers.find((item) => Number(item.id) === targetId) ||
+          (Array.isArray(state.reports?.influencerReports) && state.reports.influencerReports.find((item) => Number(item.id) === targetId)) ||
+          (targetId ? { id: targetId, name: target?.dataset?.name || 'Influencer' } : null);
         if (targetInfluencer) {
-          await viewInfluencerReport(targetInfluencer);
+          await viewInfluencerReport(targetInfluencer, getActiveInfluencerReportPeriod(target));
         }
         return;
       }
@@ -12164,15 +12219,13 @@
         return;
       case 'download-influencer-report':
       case 'download-influencer-report-pdf':
-      case 'download-influencer-report-csv':
       case 'download-influencer-report-html': {
         const targetInfluencer = influencer ||
           state.influencers.find((item) => Number(item.id) === Number(target?.dataset?.id || id)) ||
           (Array.isArray(state.reports?.influencerReports) && state.reports.influencerReports.find((item) => Number(item.id) === Number(target?.dataset?.id || id))) ||
           { id: Number(target?.dataset?.id || id), name: target?.dataset?.name || 'Influencer' };
         if (targetInfluencer && targetInfluencer.id) {
-          const requestedFormat = action === 'download-influencer-report-csv' ? 'csv' : 'pdf';
-          await downloadInfluencerReport(targetInfluencer, '', requestedFormat);
+          await downloadInfluencerReport(targetInfluencer, getActiveInfluencerReportPeriod(target), 'pdf');
         }
         return;
       }
@@ -12182,7 +12235,7 @@
           (Array.isArray(state.reports?.influencerReports) && state.reports.influencerReports.find((item) => Number(item.id) === Number(target?.dataset?.id || id))) ||
           { id: Number(target?.dataset?.id || id), name: target?.dataset?.name || 'Influencer' };
         if (targetInfluencer && targetInfluencer.id) {
-          await emailInfluencerReport(targetInfluencer, '', target);
+          await emailInfluencerReport(targetInfluencer, getActiveInfluencerReportPeriod(target), target);
         }
         return;
       }
@@ -12192,7 +12245,7 @@
           (Array.isArray(state.reports?.influencerReports) && state.reports.influencerReports.find((item) => Number(item.id) === Number(target?.dataset?.id || id))) ||
           { id: Number(target?.dataset?.id || id), name: target?.dataset?.name || 'Influencer' };
         if (targetInfluencer && targetInfluencer.id) {
-          await whatsappInfluencerReport(targetInfluencer, '');
+          await whatsappInfluencerReport(targetInfluencer, getActiveInfluencerReportPeriod(target));
         }
         return;
       }
@@ -12367,6 +12420,9 @@
       }
       renderReports();
       loadReportData();
+      if ((inputKey === 'reportFrom' || inputKey === 'reportTo') && Number(state.reportInfluencerId || 0) > 0) {
+        loadSelectedInfluencerReport(state.reportInfluencerId);
+      }
       return;
     }
   }
