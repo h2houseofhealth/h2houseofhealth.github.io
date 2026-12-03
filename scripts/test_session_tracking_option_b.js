@@ -57,9 +57,18 @@ function httpGet(port, reqPath, token = '') {
 }
 
 function extractFunctionSource(src, fnName) {
-  const sig = `\nfunction ${fnName}(`;
-  const idx = src.indexOf(sig);
-  const start = idx >= 0 ? idx + 1 : src.indexOf(`function ${fnName}(`);
+  const patterns = [`\nfunction ${fnName}(`, `\nasync function ${fnName}(`];
+  let start = -1;
+  for (const sig of patterns) {
+    const idx = src.indexOf(sig);
+    if (idx >= 0) {
+      start = idx + 1;
+      break;
+    }
+  }
+  if (start < 0) {
+    start = src.startsWith(`function ${fnName}(`) || src.startsWith(`async function ${fnName}(`) ? 0 : -1;
+  }
   assert(start >= 0, `Could not find function ${fnName}( in booking/app.js`);
   const endMarker = '\n}';
   const endIdx = src.indexOf(endMarker, start);
@@ -197,6 +206,37 @@ async function run() {
       insertUser.run('Sonia LabOnly', 'sonia.lab@gmail.com', '9811110009', 'active', 'h2_single', '2026-11-15T00:00:00.000Z', '2027-02-15T00:00:00.000Z', 1).lastInsertRowid
     );
 
+    // 10. Legitimate Rs 1 promo / discounted customer (Finding #2)
+    const uOneRupeeCustomerId = Number(
+      insertUser.run('Deepak Promo', 'deepak.promo@gmail.com', '9811110010', 'inactive', null, null, null, null).lastInsertRowid
+    );
+
+    // 11. Internal test via payment_order_id = 'order_test_*' (Finding #2)
+    const uOrderTestId = Number(
+      insertUser.run('OrderTest Customer', 'ordertest@gmail.com', '9811110011', 'inactive', null, null, null, null).lastInsertRowid
+    );
+
+    // 12 & 13. Two registered users sharing one mobile number (Finding #3: must never merge)
+    const uSharedPhoneOneId = Number(
+      insertUser.run('Shared Reg One', 'shared.one@gmail.com', '9833330001', 'inactive', null, null, null, null).lastInsertRowid
+    );
+    const uSharedPhoneTwoId = Number(
+      insertUser.run('Shared Reg Two', 'shared.two@gmail.com', '9833330001', 'inactive', null, null, null, null).lastInsertRowid
+    );
+
+    // 14 & 15. Legitimate customers with 'test' substring in name/email (Finding #5)
+    const uContestCustomerId = Number(
+      insertUser.run('Contest Winner', 'contest@gmail.com', '9811110014', 'inactive', null, null, null, null).lastInsertRowid
+    );
+    const uPriestleyCustomerId = Number(
+      insertUser.run('Priya Priestley', 'latest.buyer@gmail.com', '9811110015', 'inactive', null, null, null, null).lastInsertRowid
+    );
+
+    // 16. Actual internal test accounts using word/token boundaries (Finding #5)
+    const uTokenTestEmailId = Number(
+      insertUser.run('QA Person', 'test_user@gmail.com', '9811110016', 'inactive', null, null, null, null).lastInsertRowid
+    );
+
     // Placeholder guest owner user
     const uGuestOwnerId = Number(
       insertUser.run('Guest Booking', 'guest-bookings@h2hbooking.local', null, 'inactive', null, null, null, null).lastInsertRowid
@@ -206,47 +246,77 @@ async function run() {
       INSERT INTO bookings (
         user_id, client_name, client_email, client_phone, service_name,
         booking_date, booking_time, assigned_staff, status, payment_status,
-        payment_reference, paid_amount_paise, is_topup_session,
+        payment_reference, payment_order_id, paid_amount_paise, is_topup_session,
         guest_name, guest_email, guest_phone, booking_type, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'H2 House Of Health', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'H2 House Of Health', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const futureDate = '2026-12-20';
     const pastDate = '2026-11-20';
 
     // Kavya bookings: 1 completed member H2, 1 upcoming booked member H2, 1 paid top-up H2
-    insertBooking.run(uPaidHydrogenId, 'Kavya Nair', 'kavya.nair@gmail.com', '9811110001', 'H2 Single Session', pastDate, '10:00', 'completed', 'paid', 'membership', 0, 0, null, null, null, 'registered', '2026-11-20 09:00:00');
-    insertBooking.run(uPaidHydrogenId, 'Kavya Nair', 'kavya.nair@gmail.com', '9811110001', 'H2 Single Session', futureDate, '11:00', 'booked', 'paid', 'membership', 0, 0, null, null, null, 'registered', '2026-12-01 10:00:00');
-    insertBooking.run(uPaidHydrogenId, 'Kavya Nair', 'kavya.nair@gmail.com', '9811110001', 'H2 Single Session', futureDate, '12:00', 'booked', 'paid', 'buy_extra', 480000, 1, null, null, null, 'registered', '2026-12-02 10:00:00');
+    insertBooking.run(uPaidHydrogenId, 'Kavya Nair', 'kavya.nair@gmail.com', '9811110001', 'H2 Single Session', pastDate, '10:00', 'completed', 'paid', 'membership', null, 0, 0, null, null, null, 'registered', '2026-11-20 09:00:00');
+    insertBooking.run(uPaidHydrogenId, 'Kavya Nair', 'kavya.nair@gmail.com', '9811110001', 'H2 Single Session', futureDate, '11:00', 'booked', 'paid', 'membership', null, 0, 0, null, null, null, 'registered', '2026-12-01 10:00:00');
+    insertBooking.run(uPaidHydrogenId, 'Kavya Nair', 'kavya.nair@gmail.com', '9811110001', 'H2 Single Session', futureDate, '12:00', 'booked', 'paid', 'buy_extra', null, 480000, 1, null, null, null, 'registered', '2026-12-02 10:00:00');
 
-    // Rohan: valid upcoming unpaid IV Therapy booking
-    insertBooking.run(uUnpaidTherapyId, 'Rohan Verma', 'rohan.verma@gmail.com', '9811110002', 'Gym Hero', futureDate, '14:00', 'booked', 'unpaid', null, null, 0, null, null, null, 'registered', '2026-12-02 11:00:00');
+    // Rohan: valid upcoming unpaid IV Therapy booking + later email-less guest booking using his unique phone
+    insertBooking.run(uUnpaidTherapyId, 'Rohan Verma', 'rohan.verma@gmail.com', '9811110002', 'Gym Hero', futureDate, '14:00', 'booked', 'unpaid', null, null, null, 0, null, null, null, 'registered', '2026-12-02 11:00:00');
+    insertBooking.run(uGuestOwnerId, 'Rohan Verma', '', '+91 98111-10002', 'Focus', futureDate, '15:00', 'booked', 'paid', 'pay_rohan_walkin', null, 350000, 0, 'Rohan Verma', '', '+91 98111-10002', 'guest', '2026-12-02 11:30:00');
+
+    // Deepak: legitimate Rs 1 (100 paise) booking -> MUST appear!
+    insertBooking.run(uOneRupeeCustomerId, 'Deepak Promo', 'deepak.promo@gmail.com', '9811110010', 'Demo Session', futureDate, '12:00', 'booked', 'paid', 'pay_live_promo_1', 'order_live_promo_1', 100, 0, null, null, null, 'registered', '2026-12-02 11:45:00');
+
+    // OrderTest user: order_test_* in payment_order_id -> MUST stay excluded!
+    insertBooking.run(uOrderTestId, 'OrderTest Customer', 'ordertest@gmail.com', '9811110011', 'Demo Session', futureDate, '13:00', 'booked', 'paid', 'pay_dummy', 'order_test_999', 50000, 0, null, null, null, 'registered', '2026-12-02 11:50:00');
+
+    // Shared phone registered users: both kept separate + unlinked phone-only on same mobile kept separate
+    insertBooking.run(uSharedPhoneOneId, 'Shared Reg One', 'shared.one@gmail.com', '9833330001', 'Demo Session', futureDate, '14:00', 'booked', 'paid', 'pay_sh_1', null, 400000, 0, null, null, null, 'registered', '2026-12-02 11:51:00');
+    insertBooking.run(uSharedPhoneTwoId, 'Shared Reg Two', 'shared.two@gmail.com', '9833330001', 'Focus', futureDate, '15:00', 'booked', 'paid', 'pay_sh_2', null, 400000, 0, null, null, null, 'registered', '2026-12-02 11:52:00');
+    insertBooking.run(uGuestOwnerId, 'Shared Walkin Three', '', '9833330001', 'Recharge', futureDate, '16:00', 'booked', 'paid', 'pay_sh_3', null, 400000, 0, 'Shared Walkin Three', '', '9833330001', 'guest', '2026-12-02 11:53:00');
+
+    // Contest & Priestley (legitimate 'test' substrings -> MUST appear!) vs token test_user@ (MUST stay excluded!)
+    insertBooking.run(uContestCustomerId, 'Contest Winner', 'contest@gmail.com', '9811110014', 'Demo Session', futureDate, '10:00', 'booked', 'paid', 'pay_contest_1', null, 400000, 0, null, null, null, 'registered', '2026-12-02 11:54:00');
+    insertBooking.run(uPriestleyCustomerId, 'Priya Priestley', 'latest.buyer@gmail.com', '9811110015', 'Focus', futureDate, '11:00', 'booked', 'paid', 'pay_priestley_1', null, 400000, 0, null, null, null, 'registered', '2026-12-02 11:55:00');
+    insertBooking.run(uTokenTestEmailId, 'QA Person', 'test_user@gmail.com', '9811110016', 'Demo Session', futureDate, '12:00', 'booked', 'paid', 'pay_qa_token_1', null, 400000, 0, null, null, null, 'registered', '2026-12-02 11:56:00');
 
     // Arjun: cancelled booking only
-    insertBooking.run(uCancelledOnlyId, 'Arjun Cancelled', 'arjun.cancel@gmail.com', '9811110006', 'H2 Single Session', futureDate, '15:00', 'cancelled', 'paid', 'pay_cancel_1', 950000, 0, null, null, null, 'registered', '2026-12-02 12:00:00');
+    insertBooking.run(uCancelledOnlyId, 'Arjun Cancelled', 'arjun.cancel@gmail.com', '9811110006', 'H2 Single Session', futureDate, '15:00', 'cancelled', 'paid', 'pay_cancel_1', null, 950000, 0, null, null, null, 'registered', '2026-12-02 12:00:00');
 
     // Pooja: abandoned checkout hold (2 hours old, pending + unpaid)
     const expiredHoldTs = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
-    insertBooking.run(uAbandonedHoldId, 'Pooja Abandoned', 'pooja.hold@gmail.com', '9811110007', 'Demo Session', futureDate, '16:00', 'pending', 'unpaid', null, null, 0, null, null, null, 'registered', expiredHoldTs);
+    insertBooking.run(uAbandonedHoldId, 'Pooja Abandoned', 'pooja.hold@gmail.com', '9811110007', 'Demo Session', futureDate, '16:00', 'pending', 'unpaid', null, null, null, 0, null, null, null, 'registered', expiredHoldTs);
 
     // QA Test User: internal test booking
-    insertBooking.run(uInternalTestId, 'QA Test User', 'qa.test@example.com', '9811110008', 'H2 Single Session', futureDate, '17:00', 'booked', 'paid', 'pay_test_001', 100, 0, null, null, null, 'registered', '2026-12-02 12:30:00');
+    insertBooking.run(uInternalTestId, 'QA Test User', 'qa.test@example.com', '9811110008', 'H2 Single Session', futureDate, '17:00', 'booked', 'paid', 'pay_test_001', 'order_test_001', 100, 0, null, null, null, 'registered', '2026-12-02 12:30:00');
 
     // Sonia: membership perk only ('Lab Tests')
-    insertBooking.run(uMembershipPerkOnlyId, 'Sonia LabOnly', 'sonia.lab@gmail.com', '9811110009', 'Lab Tests', futureDate, '10:00', 'booked', 'paid', 'membership', 0, 0, null, null, null, 'registered', '2026-12-02 13:00:00');
+    insertBooking.run(uMembershipPerkOnlyId, 'Sonia LabOnly', 'sonia.lab@gmail.com', '9811110009', 'Lab Tests', futureDate, '10:00', 'booked', 'paid', 'membership', null, 0, 0, null, null, null, 'registered', '2026-12-02 13:00:00');
 
     // Genuine unlinked Guest 1 (2 bookings with same email -> must collapse into 1 Anita Rao card!)
-    insertBooking.run(uGuestOwnerId, 'Anita Rao', 'anita.rao@gmail.com', '9822220001', 'Demo Session', futureDate, '13:00', 'booked', 'paid', 'pay_guest_1', 400000, 0, 'Anita Rao', 'anita.rao@gmail.com', '9822220001', 'guest', '2026-12-02 14:00:00');
-    insertBooking.run(uGuestOwnerId, 'Anita Rao', 'anita.rao@gmail.com', '9822220001', 'Recharge', futureDate, '14:00', 'confirmed', 'payment_pending', null, null, 0, 'Anita Rao', 'anita.rao@gmail.com', '9822220001', 'guest', '2026-12-02 14:15:00');
+    insertBooking.run(uGuestOwnerId, 'Anita Rao', 'anita.rao@gmail.com', '9822220001', 'Demo Session', futureDate, '13:00', 'booked', 'paid', 'pay_guest_1', null, 400000, 0, 'Anita Rao', 'anita.rao@gmail.com', '9822220001', 'guest', '2026-12-02 14:00:00');
+    insertBooking.run(uGuestOwnerId, 'Anita Rao', 'anita.rao@gmail.com', '9822220001', 'Recharge', futureDate, '14:00', 'confirmed', 'payment_pending', null, null, null, 0, 'Anita Rao', 'anita.rao@gmail.com', '9822220001', 'guest', '2026-12-02 14:15:00');
 
     // Genuine unlinked Guest 2 (different person under same guestOwnerId -> separate card, never merged with Anita!)
-    insertBooking.run(uGuestOwnerId, 'Devika Menon', 'devika.menon@gmail.com', '9822220002', 'Focus', futureDate, '15:00', 'booked', 'unpaid', null, null, 0, 'Devika Menon', 'devika.menon@gmail.com', '9822220002', 'guest', '2026-12-02 15:00:00');
+    insertBooking.run(uGuestOwnerId, 'Devika Menon', 'devika.menon@gmail.com', '9822220002', 'Focus', futureDate, '15:00', 'booked', 'unpaid', null, null, null, 0, 'Devika Menon', 'devika.menon@gmail.com', '9822220002', 'guest', '2026-12-02 15:00:00');
+
+    // Genuine unlinked Guest 3: earlier booking with email+phone, LATER booking with same phone & no email -> 1 Rhea Verma card!
+    insertBooking.run(uGuestOwnerId, 'Rhea Verma', 'rhea.verma@gmail.com', '9844440001', 'Demo Session', futureDate, '10:00', 'booked', 'paid', 'pay_rhea_1', null, 400000, 0, 'Rhea Verma', 'rhea.verma@gmail.com', '9844440001', 'guest', '2026-12-01 09:00:00');
+    insertBooking.run(uGuestOwnerId, 'Rhea Verma', '', '9844440001', 'Focus', futureDate, '11:00', 'booked', 'paid', 'pay_rhea_2', null, 400000, 0, 'Rhea Verma', '', '9844440001', 'guest', '2026-12-03 09:00:00');
+
+    // Shared family phone among unlinked guests with 2 emails + 1 phone-only booking -> 3 separate guest cards!
+    insertBooking.run(uGuestOwnerId, 'Family Member A', 'family.a@gmail.com', '9855550001', 'Demo Session', futureDate, '12:00', 'booked', 'paid', 'pay_fam_a', null, 400000, 0, 'Family Member A', 'family.a@gmail.com', '9855550001', 'guest', '2026-12-02 15:10:00');
+    insertBooking.run(uGuestOwnerId, 'Family Member B', 'family.b@gmail.com', '9855550001', 'Focus', futureDate, '13:00', 'booked', 'paid', 'pay_fam_b', null, 400000, 0, 'Family Member B', 'family.b@gmail.com', '9855550001', 'guest', '2026-12-02 15:20:00');
+    insertBooking.run(uGuestOwnerId, 'Family Member C', '', '9855550001', 'Recharge', futureDate, '14:00', 'booked', 'paid', 'pay_fam_c', null, 400000, 0, 'Family Member C', '', '9855550001', 'guest', '2026-12-02 15:30:00');
+
+    // Phone-only unlinked guests sharing one phone with differing names -> 2 separate guest cards!
+    insertBooking.run(uGuestOwnerId, 'Phone Guest Alpha', '', '9866660001', 'Demo Session', futureDate, '15:00', 'booked', 'paid', 'pay_pg_a', null, 400000, 0, 'Phone Guest Alpha', '', '9866660001', 'guest', '2026-12-02 15:40:00');
+    insertBooking.run(uGuestOwnerId, 'Phone Guest Beta', '', '9866660001', 'Focus', futureDate, '16:00', 'booked', 'paid', 'pay_pg_b', null, 400000, 0, 'Phone Guest Beta', '', '9866660001', 'guest', '2026-12-02 15:50:00');
 
     // Guest booking that IS an abandoned hold (expired) -> must NOT appear!
-    insertBooking.run(uGuestOwnerId, 'Abandoned Guest', 'abandoned.guest@gmail.com', '9822220003', 'Demo Session', futureDate, '18:00', 'pending', 'payment_pending', null, null, 0, 'Abandoned Guest', 'abandoned.guest@gmail.com', '9822220003', 'guest', expiredHoldTs);
+    insertBooking.run(uGuestOwnerId, 'Abandoned Guest', 'abandoned.guest@gmail.com', '9822220003', 'Demo Session', futureDate, '18:00', 'pending', 'payment_pending', null, null, null, 0, 'Abandoned Guest', 'abandoned.guest@gmail.com', '9822220003', 'guest', expiredHoldTs);
 
     // Guest booking that IS a test account -> must NOT appear!
-    insertBooking.run(uGuestOwnerId, 'Test Guest', 'guest.test@example.com', '9822220004', 'Demo Session', futureDate, '19:00', 'booked', 'paid', 'pay_test_guest', 400000, 0, 'Test Guest', 'guest.test@example.com', '9822220004', 'guest', '2026-12-02 16:00:00');
+    insertBooking.run(uGuestOwnerId, 'Test Guest', 'guest.test@example.com', '9822220004', 'Demo Session', futureDate, '19:00', 'booked', 'paid', 'pay_test_guest', null, 400000, 0, 'Test Guest', 'guest.test@example.com', '9822220004', 'guest', '2026-12-02 16:00:00');
 
     db.close();
 
@@ -288,12 +358,24 @@ async function run() {
 
     // Verify exact Session Tracking inclusion/exclusion
     const stNames = stUsers.map((u) => u.name);
-    assert.strictEqual(stUsers.length, 4, `Expected exact 4 eligible Session Tracking customers, got ${stUsers.length}: ${JSON.stringify(stNames)}`);
+    assert.strictEqual(stUsers.length, 16, `Expected exact 16 eligible Session Tracking customers, got ${stUsers.length}: ${JSON.stringify(stNames)}`);
 
     const kavyaEntry = stUsers.find((u) => u.email === 'kavya.nair@gmail.com');
     const rohanEntry = stUsers.find((u) => u.email === 'rohan.verma@gmail.com');
     const anitaEntry = stUsers.find((u) => u.email === 'anita.rao@gmail.com');
     const devikaEntry = stUsers.find((u) => u.email === 'devika.menon@gmail.com');
+    const deepakEntry = stUsers.find((u) => u.email === 'deepak.promo@gmail.com');
+    const sharedOneEntry = stUsers.find((u) => u.email === 'shared.one@gmail.com');
+    const sharedTwoEntry = stUsers.find((u) => u.email === 'shared.two@gmail.com');
+    const sharedWalkinEntry = stUsers.find((u) => u.name === 'Shared Walkin Three');
+    const contestEntry = stUsers.find((u) => u.email === 'contest@gmail.com');
+    const priestleyEntry = stUsers.find((u) => u.email === 'latest.buyer@gmail.com');
+    const rheaEntry = stUsers.find((u) => u.name === 'Rhea Verma');
+    const famAEntry = stUsers.find((u) => u.email === 'family.a@gmail.com');
+    const famBEntry = stUsers.find((u) => u.email === 'family.b@gmail.com');
+    const famCEntry = stUsers.find((u) => u.name === 'Family Member C');
+    const pgAlphaEntry = stUsers.find((u) => u.name === 'Phone Guest Alpha');
+    const pgBetaEntry = stUsers.find((u) => u.name === 'Phone Guest Beta');
 
     assert(kavyaEntry && kavyaEntry.id === uPaidHydrogenId, 'Paid Hydrogen customer included');
     assert.strictEqual(kavyaEntry.bookingIds.length, 3, 'Customer with multiple bookings appears once with all 3 bookingIds');
@@ -301,8 +383,23 @@ async function run() {
     ok('Cases 1 & 9: Paid Hydrogen customer with multiple bookings appears once with membershipStartedAt');
 
     assert(rohanEntry && rohanEntry.id === uUnpaidTherapyId, 'Customer with valid unpaid/upcoming therapy booking included');
-    assert.strictEqual(rohanEntry.bookingIds.length, 1);
-    ok('Case 2: Customer with valid unpaid/upcoming therapy booking qualifies');
+    assert.strictEqual(rohanEntry.bookingIds.length, 2, 'Email-less guest booking on unique registered phone attaches to Rohan without duplicate card');
+    ok('Case 2 & Finding #3: Rohan qualifies and unique-phone email-less booking attaches cleanly');
+
+    assert(deepakEntry && deepakEntry.id === uOneRupeeCustomerId, 'Legitimate Rs 1 booking (paid_amount_paise = 100) is NOT excluded (Finding #2)');
+    assert(!stUsers.some((u) => u.email === 'ordertest@gmail.com'), 'Explicit order_test_* booking remains excluded (Finding #2)');
+    ok('Finding #2: Legitimate Rs 1 promo booking included while order_test_* remains excluded');
+
+    assert(sharedOneEntry && sharedTwoEntry && sharedOneEntry.id !== sharedTwoEntry.id, 'Two registered users sharing one phone never merge (Finding #3)');
+    assert(sharedWalkinEntry && sharedWalkinEntry.isGuest === true, 'Unlinked phone-only booking on shared registered phone stays separate');
+    assert(rheaEntry && rheaEntry.isGuest === true && rheaEntry.email === 'rhea.verma@gmail.com' && rheaEntry.bookingIds.length === 2, 'Email+phone and phone-only guest bookings for Rhea collapse safely into 1 card even newest-first (Finding #3)');
+    assert(famAEntry && famBEntry && famCEntry && famAEntry.id !== famBEntry.id && famBEntry.id !== famCEntry.id, 'Guests sharing a phone with distinct emails/names stay separate (Finding #3)');
+    assert(pgAlphaEntry && pgBetaEntry && pgAlphaEntry.id !== pgBetaEntry.id, 'Phone-only guests sharing a phone with different names stay separate (Finding #3)');
+    ok('Finding #3: Guest identity grouping & disambiguation verified across all edge cases');
+
+    assert(contestEntry && priestleyEntry, 'Legitimate accounts with "test" substrings (contest@, latest., Priestley) are NOT excluded (Finding #5)');
+    assert(!stUsers.some((u) => u.email === 'test_user@gmail.com'), 'Token/word-boundary test account test_user@gmail.com excluded (Finding #5)');
+    ok('Finding #5: Word/token boundary test matching keeps Contest/Priestley and excludes test_user@');
 
     assert(!stUsers.some((u) => u.email === 'neha.merch@gmail.com'), 'Merch-only user excluded');
     assert(!stUsers.some((u) => u.email === 'vikram.signup@gmail.com'), 'Registration-only user excluded');
@@ -322,8 +419,8 @@ async function run() {
     assert.strictEqual(devikaEntry.bookingIds.length, 1, 'Separate genuine guest gets separate card');
     ok('Case 8: Genuine guest bookings render individually using real guest details and never merge across different guests');
 
-    // Verify legacy /api/admin/users still returns all 10 role='user' accounts unchanged
-    assert.strictEqual(legacyUsers.length, 10, `Expected all 10 role='user' rows preserved on GET /api/admin/users, got ${legacyUsers.length}`);
+    // Verify legacy /api/admin/users still returns all 17 role='user' accounts unchanged
+    assert.strictEqual(legacyUsers.length, 17, `Expected all 17 role='user' rows preserved on GET /api/admin/users, got ${legacyUsers.length}`);
     ok('Case 11: Shared GET /api/admin/users preserved unchanged for Calendar and Discount Management');
 
     // Frontend VM verification of booking/app.js functions
@@ -334,6 +431,8 @@ async function run() {
       'normalizeSlotStartTime',
       'isPlaceholderEmail',
       'hasRealEmail',
+      'getInitials',
+      'escapeHtml',
       'getBookingCategory',
       'getBookingCategoryLabel',
       'isAdminHydrogenSessionBooking',
@@ -353,8 +452,25 @@ async function run() {
       'getAdminUserMembershipSessionSummary',
       'buildAdminUserSessionSummary',
       'getAdminUserSessionsByFilter',
+      'renderAdminUserCards',
+      'loadDashboardData',
     ].map((name) => extractFunctionSource(appSrc, name)).join('\n\n');
 
+    const createdNodes = [];
+    const elementsMock = {
+      adminUserCards: {
+        innerHTML: '',
+        appendChild(node) {
+          createdNodes.push(node);
+        },
+      },
+      adminUserCardsEmpty: {
+        hidden: true,
+        textContent: 'No users found.',
+      },
+    };
+
+    let mockSessionEndpointShouldFail = false;
     const sandbox = {
       Date,
       Math,
@@ -364,16 +480,51 @@ async function run() {
       String,
       Number,
       Boolean,
+      URLSearchParams,
+      console,
       SLOT_OPTIONS: [
         { value: '10:00' }, { value: '11:00' }, { value: '12:00' }, { value: '13:00' }, { value: '14:00' },
         { value: '15:00' }, { value: '16:00' }, { value: '17:00' }, { value: '18:00' }, { value: '19:00' },
       ],
-      ADMIN_USER_CARD_DEFAULT_LIMIT: 10,
-      ADMIN_USER_CARD_LARGE_DATASET_THRESHOLD: 300,
       BOOKING_SLOT_DURATION_MS: 60 * 60 * 1000,
       ADMIN_COMPLETE_GRACE_MS: 30 * 60 * 1000,
+      elements: elementsMock,
+      document: {
+        createElement() {
+          return {
+            type: '',
+            className: '',
+            innerHTML: '',
+            addEventListener() {},
+          };
+        },
+      },
+      getTodayIsoDate: () => '2026-12-03',
+      loadServiceAvailability: async () => {},
+      isAdminCustomerFormReady: () => false,
+      initializeAdminCalendarState: () => {},
+      loadAdminCalendarAvailability: async () => {},
+      api: async (url) => {
+        if (url === '/api/admin/session-tracking/users') {
+          if (mockSessionEndpointShouldFail) {
+            throw new Error('HTTP 500 Session Tracking failure');
+          }
+          return { users: [] };
+        }
+        if (url === '/api/bookings') return { bookings: allBookings };
+        if (url === '/api/admin/membership-orders') return { orders: [{ id: 1 }] };
+        if (url === '/api/admin/discount-phones') return { discountPhones: ['9999999999'] };
+        if (url.startsWith('/api/admin/coupons')) return { coupons: [{ code: 'TESTCOUPON' }] };
+        if (url === '/api/services') return { services: [{ category: 'HYDROGEN SESSION', name: 'H2 Single Session' }] };
+        if (url === '/api/admin/users') return { users: legacyUsers };
+        if (url.startsWith('/api/admin/analytics/payment-link-conversion')) return { analytics: { sent: 1 }, rows: [] };
+        return {};
+      },
       state: {
+        user: { role: 'admin' },
+        isGuestUser: false,
         adminSessionUsers: stUsers,
+        adminSessionUsersError: '',
         adminUsers: legacyUsers,
         bookings: allBookings,
         services: [
@@ -383,14 +534,18 @@ async function run() {
           { category: 'IV SHOTS', name: 'Focus' },
           { category: 'EXPERIENCE SESSION', name: 'Demo Session' },
         ],
+        adminEmailAnalyticsFilters: {},
         adminSessionSearch: '',
         adminUserSessionFilter: 'all',
+        selectedServiceCategory: null,
+        selectedHydrogenServiceName: '',
+        selectedServiceDate: '2026-12-03',
       },
     };
     vm.runInNewContext(fns, sandbox);
 
     const filteredCards = sandbox.getFilteredAdminUsers();
-    assert.strictEqual(filteredCards.length, 4, 'Frontend getFilteredAdminUsers returns exact 4 eligible cards');
+    assert.strictEqual(filteredCards.length, 16, 'Frontend getFilteredAdminUsers returns exact 16 eligible cards');
 
     // Paid KPI & Membership assertions on Kavya (2 member H2 + 1 topup H2; plan allowance = 16 -> remaining = 14)
     const kavyaSummary = sandbox.buildAdminUserSessionSummary(kavyaEntry);
@@ -400,15 +555,11 @@ async function run() {
     assert.strictEqual(kavyaSummary.topUpSessions, 1, 'Kavya topUpSessions = 1');
     assert.strictEqual(kavyaSummary.remaining, 14, 'Kavya membership remaining = 16 - 2 = 14');
 
-    // Unpaid-only customer Rohan: KPIs stay strictly 0, while Session History modal list shows his 1 upcoming unpaid booking!
+    // Rohan: 1 unpaid upcoming Gym Hero + 1 paid walk-in Focus -> total paid = 1, history = 2
     const rohanSummary = sandbox.buildAdminUserSessionSummary(rohanEntry);
-    assert.strictEqual(rohanSummary.total, 0, 'Unpaid upcoming therapy does not inflate paid bookings count');
+    assert.strictEqual(rohanSummary.total, 1, 'Unpaid upcoming therapy does not inflate paid bookings count (only paid Focus counted)');
     assert.strictEqual(rohanSummary.completed, 0, 'Unpaid upcoming therapy does not inflate completed count');
-    assert.strictEqual(rohanSummary.memberSessions, 0);
-    assert.strictEqual(rohanSummary.topUpSessions, 0);
-    assert.strictEqual(rohanSummary.remaining, 0);
-    assert.strictEqual(rohanSummary.historyBookings.length, 1, 'Modal history still exposes valid unpaid upcoming booking');
-    assert.strictEqual(rohanSummary.historyBookings[0].serviceName, 'Gym Hero');
+    assert.strictEqual(rohanSummary.historyBookings.length, 2, 'Modal history still exposes both valid upcoming unpaid & paid bookings');
     assert.strictEqual(sandbox.getAdminUserSessionsByFilter(rohanSummary.bookings, 'completed').length, 0);
 
     // Genuine guest Anita: 1 paid Demo Session + 1 pending payment_pending IV Shot -> total paid = 1, history = 2
@@ -422,7 +573,43 @@ async function run() {
     assert.strictEqual(searchRes.length, 1);
     assert.strictEqual(searchRes[0].name, 'Devika Menon');
 
-    ok('Case 10 & Frontend integration: Paid/membership calculations unchanged, unpaid does not inflate KPIs, guest & search work cleanly');
+    // Finding #4: >300 eligible customers must NOT be truncated to 10
+    sandbox.state.adminSessionSearch = '';
+    const largeCustomerSet = Array.from({ length: 305 }, (_, i) => ({
+      id: i + 1000,
+      isGuest: false,
+      name: `Customer ${String(i + 1).padStart(3, '0')}`,
+      email: `customer${i + 1}@gmail.com`,
+      mobile: `980000${String(i).padStart(4, '0')}`,
+      bookingIds: [],
+    }));
+    sandbox.state.adminSessionUsers = largeCustomerSet;
+    const allLargeCards = sandbox.getFilteredAdminUsers();
+    assert.strictEqual(allLargeCards.length, 305, 'Finding #4: Directory with >300 eligible customers returns all 305 without truncating to 10');
+    sandbox.state.adminSessionSearch = 'Customer 305';
+    assert.strictEqual(sandbox.getFilteredAdminUsers().length, 1, 'Finding #4: Search still finds any customer in >300 dataset');
+    sandbox.state.adminSessionSearch = '';
+    ok('Finding #4: >300 eligible customers accessible with zero truncation');
+
+    // Finding #1: API failure on /api/admin/session-tracking/users must NOT fail loadDashboardData or show "No users found."
+    mockSessionEndpointShouldFail = true;
+    await sandbox.loadDashboardData();
+    assert.strictEqual(sandbox.state.bookings.length, allBookings.length, 'Finding #1: Other admin dashboard bookings still loaded when Session Tracking fails');
+    assert.strictEqual(sandbox.state.adminUsers.length, legacyUsers.length, 'Finding #1: Legacy admin users still loaded when Session Tracking fails');
+    assert(sandbox.state.adminSessionUsersError.includes('HTTP 500'), 'Finding #1: API error recorded in state.adminSessionUsersError');
+    sandbox.renderAdminUserCards();
+    assert.strictEqual(elementsMock.adminUserCardsEmpty.hidden, false);
+    assert(!elementsMock.adminUserCardsEmpty.textContent.includes('No users found'), 'Finding #1: Must not display "No users found." when API failed');
+    assert(elementsMock.adminUserCardsEmpty.textContent.includes('Unable to load Session Tracking customers'), 'Finding #1: Displays explicit Session Tracking API error message');
+
+    // Finding #1 recovery: genuinely empty result clears error and restores "No users found."
+    mockSessionEndpointShouldFail = false;
+    await sandbox.loadDashboardData();
+    assert.strictEqual(sandbox.state.adminSessionUsersError, '', 'Finding #1: Successful load clears adminSessionUsersError');
+    sandbox.renderAdminUserCards();
+    assert.strictEqual(elementsMock.adminUserCardsEmpty.hidden, false);
+    assert.strictEqual(elementsMock.adminUserCardsEmpty.textContent, 'No users found.', 'Finding #1: Genuine empty state shows "No users found."');
+    ok('Case 10, Finding #1 & Frontend integration: Error isolation, >300 access, KPIs, and search all pass');
 
     console.log(`\nALL ${passed} SESSION TRACKING OPTION-B ASSERTIONS PASSED SUCCESSFULLY.`);
   } finally {

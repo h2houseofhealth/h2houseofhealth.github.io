@@ -89,6 +89,7 @@ const state = {
   adminDiscountPhones: [],
   adminUsers: [],
   adminSessionUsers: [],
+  adminSessionUsersError: '',
   adminCoupons: [],
   generalCoupons: {
     services: [],
@@ -342,8 +343,6 @@ const MAX_HYDROGEN_SESSIONS_PER_DAY_PER_USER = 4;
 const BOOKING_HOLD_MINUTES = 10;
 const HYDROGEN_SLOT_CAPACITY_PER_TIME_SLOT = 8;
 const HYDROGEN_FREE_SESSIONS_PER_USER = 16;
-const ADMIN_USER_CARD_DEFAULT_LIMIT = 10;
-const ADMIN_USER_CARD_LARGE_DATASET_THRESHOLD = 300;
 const AUTH_OTP_RESEND_COOLDOWN_MS = 30_000;
 const ADMIN_RESCHEDULE_MISSED_WINDOW_MS = 15 * 60 * 1000;
 const BOOKING_SLOT_DURATION_MS = 60 * 60 * 1000;
@@ -3211,6 +3210,14 @@ async function loadDashboardData({ skipAdminUsers = false } = {}) {
     if (state.adminEmailAnalyticsFilters?.startDate) analyticsParams.set('startDate', state.adminEmailAnalyticsFilters.startDate);
     if (state.adminEmailAnalyticsFilters?.endDate) analyticsParams.set('endDate', state.adminEmailAnalyticsFilters.endDate);
     const analyticsUrl = `/api/admin/analytics/payment-link-conversion${analyticsParams.toString() ? `?${analyticsParams.toString()}` : ''}`;
+    let adminSessionUsersError = '';
+    const fetchAdminSessionUsers = skipAdminUsers
+      ? Promise.resolve({ users: state.adminSessionUsers || [], preserved: true })
+      : api('/api/admin/session-tracking/users').catch((error) => {
+          adminSessionUsersError = String(error?.message || 'Unable to load session tracking customers.');
+          return { users: [], failed: true };
+        });
+
     const [
       bookingsResult,
       membershipOrdersResult,
@@ -3227,9 +3234,7 @@ async function loadDashboardData({ skipAdminUsers = false } = {}) {
       api('/api/admin/coupons?portal=booking'),
       api('/api/services'),
       skipAdminUsers ? Promise.resolve({ users: state.adminUsers || [] }) : api('/api/admin/users'),
-      skipAdminUsers
-        ? Promise.resolve({ users: state.adminSessionUsers || [] })
-        : api('/api/admin/session-tracking/users'),
+      fetchAdminSessionUsers,
       api(analyticsUrl),
     ]);
     state.bookings = bookingsResult.bookings || [];
@@ -3237,7 +3242,10 @@ async function loadDashboardData({ skipAdminUsers = false } = {}) {
     state.adminDiscountPhones = discountPhonesResult.discountPhones || [];
     state.adminCoupons = couponsResult.coupons || [];
     state.adminUsers = adminUsersResult.users || [];
-    state.adminSessionUsers = adminSessionUsersResult.users || [];
+    if (!skipAdminUsers) {
+      state.adminSessionUsersError = adminSessionUsersError;
+      state.adminSessionUsers = adminSessionUsersResult?.failed ? [] : adminSessionUsersResult?.users || [];
+    }
     state.generalCoupons = { services: [], membership: [] };
     state.adminPaymentLinkAnalytics = paymentLinkAnalyticsResult?.analytics || null;
     state.adminPaymentLinkAnalyticsRows = Array.isArray(paymentLinkAnalyticsResult?.rows) ? paymentLinkAnalyticsResult.rows : [];
@@ -3298,6 +3306,8 @@ async function loadDashboardData({ skipAdminUsers = false } = {}) {
     state.adminMembershipOrders = [];
     state.adminDiscountPhones = [];
     state.adminCoupons = [];
+    state.adminSessionUsers = [];
+    state.adminSessionUsersError = '';
     state.adminResolvedCustomer = null;
     state.adminCustomerSessionSummary = null;
     state.adminPaymentLinkAnalytics = null;
@@ -7843,8 +7853,7 @@ function getFilteredAdminUsers() {
   });
 
   if (!query) {
-    const limit = users.length > ADMIN_USER_CARD_LARGE_DATASET_THRESHOLD ? ADMIN_USER_CARD_DEFAULT_LIMIT : sortedUsers.length;
-    return sortedUsers.slice(0, limit);
+    return sortedUsers;
   }
 
   return sortedUsers.filter((user) => {
@@ -13609,14 +13618,23 @@ function getMembershipPlanSessionAllowance(user) {
 function renderAdminUserCards() {
   if (!elements.adminUserCards || !elements.adminUserCardsEmpty) return;
 
-  const users = getFilteredAdminUsers();
   elements.adminUserCards.innerHTML = '';
 
-  if (!users.length) {
+  if (state.adminSessionUsersError) {
+    elements.adminUserCardsEmpty.textContent = `Unable to load Session Tracking customers (${state.adminSessionUsersError}). Please refresh or try again.`;
     elements.adminUserCardsEmpty.hidden = false;
     return;
   }
 
+  const users = getFilteredAdminUsers();
+
+  if (!users.length) {
+    elements.adminUserCardsEmpty.textContent = 'No users found.';
+    elements.adminUserCardsEmpty.hidden = false;
+    return;
+  }
+
+  elements.adminUserCardsEmpty.textContent = 'No users found.';
   elements.adminUserCardsEmpty.hidden = true;
   users.forEach((user) => {
     const summary = buildAdminUserSessionSummary(user);
