@@ -1096,6 +1096,40 @@ a {
   color: var(--admin-text);
 }
 
+.admin-assigned-coupon__rules {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.admin-assigned-coupon__rule {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--admin-surface-subtle, rgba(0, 0, 0, 0.03));
+  font-size: 12px;
+}
+
+.admin-assigned-coupon__rule-label {
+  font-weight: 600;
+  color: var(--admin-text);
+}
+
+.admin-assigned-coupon__rule-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  color: var(--admin-muted);
+}
+
+.admin-assigned-coupon__rule-metrics strong {
+  color: var(--admin-text);
+}
+
 .admin-mini-chart {
   display: grid;
   gap: 10px;
