@@ -2743,6 +2743,364 @@ app.get('/api/admin/users', requireAuth, requireAdmin, (_req, res) => {
   res.json({ users });
 });
 
+const SESSION_TRACKING_SERVICE_CATEGORIES = new Set([
+  'HYDROGEN SESSION',
+  'IV THERAPIES',
+  'IV SHOTS',
+  'EXPERIENCE SESSION',
+]);
+const SESSION_TRACKING_VALID_STATUSES = new Set([
+  'pending',
+  'booked',
+  'confirmed',
+  'completed',
+  'schedule_later',
+  'missed',
+  'rescheduled',
+]);
+const GUEST_BOOKING_OWNER_EMAIL = 'guest-bookings@h2hbooking.local';
+
+function isEligibleSessionTrackingService(serviceName) {
+  const service = getServiceByName(serviceName);
+  if (!service || service.membershipOnly) return false;
+  return SESSION_TRACKING_SERVICE_CATEGORIES.has(String(service.category || '').trim().toUpperCase());
+}
+
+const INTERNAL_TEST_NAME_PATTERN = /(?:^|[\s._-])test(?:s|ing|er|user|account)?\d*(?:$|[\s._-])/i;
+const INTERNAL_TEST_EMAIL_LOCAL_PATTERN = /(?:^|[._+-])test(?:s|ing|er|user|account)?\d*(?:$|[._+-])/i;
+
+function isInternalTestSessionAccount({ name = '', email = '' } = {}) {
+  const normName = String(name || '').trim().toLowerCase();
+  const normEmail = String(email || '').trim().toLowerCase();
+  if (normEmail === GUEST_BOOKING_OWNER_EMAIL) return true;
+  if (normEmail.endsWith('@example.com') || normEmail.endsWith('@example.org')) return true;
+  if (
+    normEmail.endsWith('@h2health.local') ||
+    normEmail.endsWith('@h2hbooking.local') ||
+    normEmail.endsWith('@h2houseofhealth.local')
+  ) {
+    return !normEmail.startsWith('walkin-') && !normEmail.startsWith('customer-');
+  }
+  const emailLocal = normEmail.split('@')[0] || '';
+  if (emailLocal && !normEmail.startsWith('walkin-') && INTERNAL_TEST_EMAIL_LOCAL_PATTERN.test(emailLocal)) {
+    return true;
+  }
+  if (normName === 'portal admin' || normName === 'guest booking') return true;
+  if (normName && !normName.includes('walk-in') && INTERNAL_TEST_NAME_PATTERN.test(normName)) return true;
+  return false;
+}
+
+function isInternalTestSessionBooking(booking) {
+  if (!booking) return true;
+  const notes = String(booking.notes || '').trim().toLowerCase();
+  const paymentRef = String(booking.paymentReference || booking.payment_reference || '').trim().toLowerCase();
+  const paymentOrderId = String(booking.paymentOrderId || booking.payment_order_id || '').trim().toLowerCase();
+  if (notes.includes('[internal test]') || notes.includes('smoke test') || notes.includes('internal_test')) {
+    return true;
+  }
+  if (
+    paymentRef.startsWith('pay_test_') ||
+    paymentRef.startsWith('order_test_') ||
+    paymentOrderId.startsWith('pay_test_') ||
+    paymentOrderId.startsWith('order_test_')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isValidSessionTrackingBooking(booking) {
+  if (!booking) return false;
+  if (!isEligibleSessionTrackingService(booking.serviceName ?? booking.service_name)) return false;
+  const status = String(booking.status || '').trim().toLowerCase();
+  if (!SESSION_TRACKING_VALID_STATUSES.has(status) || status === 'cancelled') return false;
+  if (isInternalTestSessionBooking(booking)) return false;
+  const paymentStatus = String(booking.paymentStatus ?? booking.payment_status ?? '').trim().toLowerCase();
+  if (paymentStatus === 'paid') return true;
+  if (status === 'pending' && isHoldExpiredBooking(booking)) return false;
+  return true;
+}
+
+function normalizeSessionPhoneKey(phone) {
+  const digits = String(phone || '').replace(/\D+/g, '');
+  if (!digits) return '';
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+}
+
+function normalizeGuestNameForIdentity(name) {
+  return String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function areGuestNamesCompatible(normName, knownNamesSet) {
+  if (!normName || !knownNamesSet || knownNamesSet.size === 0) return true;
+  if (knownNamesSet.has(normName)) return true;
+  for (const existing of knownNamesSet) {
+    if (existing.startsWith(`${normName} `) || normName.startsWith(`${existing} `)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildAdminSessionTrackingUsers({ search = '' } = {}) {
+  const registeredUsers = db
+    .prepare(
+      `SELECT id,
+              name,
+              email,
+              mobile,
+              membership_status AS membershipStatus,
+              membership_plan AS membershipPlan,
+              membership_started_at AS membershipStartedAt,
+              membership_expires_at AS membershipExpiresAt,
+              membership_people_count AS membershipPeopleCount
+       FROM users
+       WHERE role = 'user'
+       ORDER BY name COLLATE NOCASE ASC, id ASC`
+    )
+    .all();
+
+  const userById = new Map();
+  const regByEmail = new Map();
+  const regByPhone = new Map();
+  const ambiguousRegPhones = new Set();
+  let guestOwnerUserId = null;
+
+  for (const user of registeredUsers) {
+    const id = Number(user.id);
+    const email = String(user.email || '').trim().toLowerCase();
+    userById.set(id, user);
+    if (email === GUEST_BOOKING_OWNER_EMAIL) {
+      guestOwnerUserId = id;
+      continue;
+    }
+    if (isInternalTestSessionAccount({ name: user.name, email })) continue;
+    if (email && !regByEmail.has(email)) {
+      regByEmail.set(email, user);
+    }
+    const phoneKey = normalizeSessionPhoneKey(user.mobile);
+    if (phoneKey.length >= 10 && !ambiguousRegPhones.has(phoneKey)) {
+      if (!regByPhone.has(phoneKey)) {
+        regByPhone.set(phoneKey, user);
+      } else if (Number(regByPhone.get(phoneKey).id) !== id) {
+        regByPhone.delete(phoneKey);
+        ambiguousRegPhones.add(phoneKey);
+      }
+    }
+  }
+
+  const allBookings = db
+    .prepare(
+      `SELECT b.id,
+              b.user_id AS userId,
+              b.client_name AS clientName,
+              b.client_email AS clientEmail,
+              b.client_phone AS clientPhone,
+              b.service_name AS serviceName,
+              b.booking_date AS bookingDate,
+              b.booking_time AS bookingTime,
+              b.status,
+              b.payment_status AS paymentStatus,
+              b.payment_reference AS paymentReference,
+              b.payment_order_id AS paymentOrderId,
+              b.paid_amount_paise AS paidAmountPaise,
+              b.guest_name AS guestName,
+              b.guest_email AS guestEmail,
+              b.guest_phone AS guestPhone,
+              b.booking_type AS bookingType,
+              b.notes,
+              b.created_at AS createdAt
+       FROM bookings b
+       ORDER BY datetime(COALESCE(b.created_at, b.booking_date)) DESC, b.id DESC`
+    )
+    .all();
+
+  const eligibleCustomers = new Map();
+  const unregisteredGuestBookings = [];
+  const guestEmailsByPhone = new Map();
+  const guestNamesByEmail = new Map();
+  const phoneOnlyNamesByPhone = new Map();
+
+  const ensureRegisteredCustomer = (user) => {
+    const key = `user:${Number(user.id)}`;
+    if (!eligibleCustomers.has(key)) {
+      eligibleCustomers.set(key, {
+        id: Number(user.id),
+        sessionUserKey: key,
+        isGuest: false,
+        name: user.name || '',
+        email: user.email || '',
+        mobile: user.mobile || '',
+        membershipStatus: user.membershipStatus || 'inactive',
+        membershipPlan: user.membershipPlan || '',
+        membershipStartedAt: user.membershipStartedAt || null,
+        membershipExpiresAt: user.membershipExpiresAt || null,
+        membershipPeopleCount: user.membershipPeopleCount ?? null,
+        bookingIds: [],
+      });
+    }
+    return eligibleCustomers.get(key);
+  };
+
+  for (const booking of allBookings) {
+    if (!isValidSessionTrackingBooking(booking)) continue;
+
+    const rawUserId = booking.userId == null ? null : Number(booking.userId);
+    const ownerUser = Number.isInteger(rawUserId) ? userById.get(rawUserId) || null : null;
+    const ownerEmail = String(ownerUser?.email || '').trim().toLowerCase();
+    const isUnlinkedGuest =
+      !ownerUser ||
+      (guestOwnerUserId !== null && Number(ownerUser.id) === guestOwnerUserId) ||
+      ownerEmail === GUEST_BOOKING_OWNER_EMAIL;
+
+    if (!isUnlinkedGuest && ownerUser) {
+      if (isInternalTestSessionAccount({ name: ownerUser.name, email: ownerUser.email })) continue;
+      if (
+        isInternalTestSessionAccount({
+          name: booking.guestName || booking.clientName,
+          email: booking.guestEmail || booking.clientEmail,
+        })
+      ) {
+        continue;
+      }
+      const entry = ensureRegisteredCustomer(ownerUser);
+      entry.bookingIds.push(Number(booking.id));
+      continue;
+    }
+
+    const rawGuestEmail = String(booking.guestEmail || booking.clientEmail || '').trim().toLowerCase();
+    const guestEmail = rawGuestEmail === GUEST_BOOKING_OWNER_EMAIL ? '' : rawGuestEmail;
+    const rawGuestName = String(booking.guestName || booking.clientName || '').trim();
+    const guestName = rawGuestName.toLowerCase() === 'guest booking' ? '' : rawGuestName;
+    const rawGuestPhone = String(booking.guestPhone || booking.clientPhone || '').trim();
+    const guestPhone = rawGuestPhone === '-' ? '' : rawGuestPhone;
+
+    if (!guestName && !guestEmail && !guestPhone) continue;
+    if (isInternalTestSessionAccount({ name: guestName, email: guestEmail })) continue;
+
+    const phoneKey = normalizeSessionPhoneKey(guestPhone);
+    const matchedRegistered = guestEmail
+      ? regByEmail.get(guestEmail) || null
+      : phoneKey.length >= 10
+        ? regByPhone.get(phoneKey) || null
+        : null;
+    if (matchedRegistered) {
+      const entry = ensureRegisteredCustomer(matchedRegistered);
+      entry.bookingIds.push(Number(booking.id));
+      continue;
+    }
+
+    const normGuestName = normalizeGuestNameForIdentity(guestName);
+    if (guestEmail) {
+      if (phoneKey.length >= 10) {
+        if (!guestEmailsByPhone.has(phoneKey)) guestEmailsByPhone.set(phoneKey, new Set());
+        guestEmailsByPhone.get(phoneKey).add(guestEmail);
+      }
+      if (normGuestName) {
+        if (!guestNamesByEmail.has(guestEmail)) guestNamesByEmail.set(guestEmail, new Set());
+        guestNamesByEmail.get(guestEmail).add(normGuestName);
+      }
+    } else if (phoneKey && normGuestName) {
+      if (!phoneOnlyNamesByPhone.has(phoneKey)) phoneOnlyNamesByPhone.set(phoneKey, new Set());
+      phoneOnlyNamesByPhone.get(phoneKey).add(normGuestName);
+    }
+
+    unregisteredGuestBookings.push({
+      booking,
+      guestName,
+      normGuestName,
+      guestEmail,
+      guestPhone,
+      phoneKey,
+    });
+  }
+
+  for (const item of unregisteredGuestBookings) {
+    const { booking, guestName, normGuestName, guestEmail, guestPhone, phoneKey } = item;
+    let identityKey = '';
+    let resolvedEmail = guestEmail;
+
+    if (guestEmail) {
+      identityKey = `email:${guestEmail}`;
+    } else if (phoneKey) {
+      const emailsForPhone = phoneKey.length >= 10 ? guestEmailsByPhone.get(phoneKey) : null;
+      const phoneOnlyNames = phoneOnlyNamesByPhone.get(phoneKey);
+      const isSharedRegisteredPhone = phoneKey.length >= 10 && ambiguousRegPhones.has(phoneKey);
+
+      if (emailsForPhone && emailsForPhone.size === 1 && !isSharedRegisteredPhone) {
+        const soleEmail = Array.from(emailsForPhone)[0];
+        if (areGuestNamesCompatible(normGuestName, guestNamesByEmail.get(soleEmail))) {
+          identityKey = `email:${soleEmail}`;
+          resolvedEmail = soleEmail;
+        } else {
+          identityKey = normGuestName ? `phone:${phoneKey}:name:${normGuestName}` : `booking:${Number(booking.id)}`;
+        }
+      } else if (emailsForPhone && emailsForPhone.size > 1) {
+        identityKey = normGuestName ? `phone:${phoneKey}:name:${normGuestName}` : `booking:${Number(booking.id)}`;
+      } else if (isSharedRegisteredPhone || (phoneOnlyNames && phoneOnlyNames.size > 1)) {
+        identityKey = normGuestName ? `phone:${phoneKey}:name:${normGuestName}` : `booking:${Number(booking.id)}`;
+      } else {
+        identityKey = `phone:${phoneKey}`;
+      }
+    } else {
+      identityKey = `booking:${Number(booking.id)}`;
+    }
+
+    const guestCustomerKey = `guest:${identityKey}`;
+
+    if (!eligibleCustomers.has(guestCustomerKey)) {
+      eligibleCustomers.set(guestCustomerKey, {
+        id: guestCustomerKey,
+        sessionUserKey: guestCustomerKey,
+        isGuest: true,
+        name: guestName || resolvedEmail || guestPhone || 'Guest Customer',
+        email: resolvedEmail,
+        mobile: guestPhone,
+        membershipStatus: 'inactive',
+        membershipPlan: '',
+        membershipStartedAt: null,
+        membershipExpiresAt: null,
+        membershipPeopleCount: null,
+        bookingIds: [],
+      });
+    } else {
+      const existingGuest = eligibleCustomers.get(guestCustomerKey);
+      if ((!existingGuest.name || existingGuest.name === existingGuest.email) && guestName) {
+        existingGuest.name = guestName;
+      }
+      if (!existingGuest.email && resolvedEmail) {
+        existingGuest.email = resolvedEmail;
+      }
+      if (!existingGuest.mobile && guestPhone) {
+        existingGuest.mobile = guestPhone;
+      }
+    }
+    eligibleCustomers.get(guestCustomerKey).bookingIds.push(Number(booking.id));
+  }
+
+  let result = Array.from(eligibleCustomers.values()).sort(
+    (a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { sensitivity: 'base' })
+  );
+
+  const normalizedSearch = String(search || '').trim().toLowerCase();
+  if (normalizedSearch) {
+    result = result.filter((entry) => {
+      const haystack = [entry.id, entry.name, entry.email, entry.mobile].join(' ').toLowerCase();
+      return haystack.includes(normalizedSearch);
+    });
+  }
+
+  return result;
+}
+
+app.get('/api/admin/session-tracking/users', requireAuth, requireAdmin, (req, res) => {
+  const users = buildAdminSessionTrackingUsers({ search: req.query?.search || '' });
+  res.json({ users });
+});
+
 app.post('/api/admin/users', requireAuth, requireAdmin, (req, res) => {
   const name = String(req.body?.name || '').trim();
   const email = String(req.body?.email || '').trim().toLowerCase();
