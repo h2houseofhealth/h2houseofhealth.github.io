@@ -88,6 +88,7 @@ const state = {
   userMembershipOrders: [],
   adminDiscountPhones: [],
   adminUsers: [],
+  adminSessionUsers: [],
   adminCoupons: [],
   generalCoupons: {
     services: [],
@@ -3217,6 +3218,7 @@ async function loadDashboardData({ skipAdminUsers = false } = {}) {
       couponsResult,
       genericServicesResult,
       adminUsersResult,
+      adminSessionUsersResult,
       paymentLinkAnalyticsResult,
     ] = await Promise.all([
       api('/api/bookings'),
@@ -3225,6 +3227,9 @@ async function loadDashboardData({ skipAdminUsers = false } = {}) {
       api('/api/admin/coupons?portal=booking'),
       api('/api/services'),
       skipAdminUsers ? Promise.resolve({ users: state.adminUsers || [] }) : api('/api/admin/users'),
+      skipAdminUsers
+        ? Promise.resolve({ users: state.adminSessionUsers || [] })
+        : api('/api/admin/session-tracking/users'),
       api(analyticsUrl),
     ]);
     state.bookings = bookingsResult.bookings || [];
@@ -3232,6 +3237,7 @@ async function loadDashboardData({ skipAdminUsers = false } = {}) {
     state.adminDiscountPhones = discountPhonesResult.discountPhones || [];
     state.adminCoupons = couponsResult.coupons || [];
     state.adminUsers = adminUsersResult.users || [];
+    state.adminSessionUsers = adminSessionUsersResult.users || [];
     state.generalCoupons = { services: [], membership: [] };
     state.adminPaymentLinkAnalytics = paymentLinkAnalyticsResult?.analytics || null;
     state.adminPaymentLinkAnalyticsRows = Array.isArray(paymentLinkAnalyticsResult?.rows) ? paymentLinkAnalyticsResult.rows : [];
@@ -7794,13 +7800,12 @@ function getScheduleLaterDisplayRowCount(bookings = state.bookings) {
 }
 
 function getFilteredAdminUsers() {
-  const users = Array.isArray(state.adminUsers) ? state.adminUsers : [];
+  const users = Array.isArray(state.adminSessionUsers) ? state.adminSessionUsers : [];
   const query = String(state.adminSessionSearch || '').trim().toLowerCase();
   const latestBookingByUser = new Map();
+  const bookingTimestampById = new Map();
 
   (Array.isArray(state.bookings) ? state.bookings : []).forEach((booking) => {
-    const userId = String(booking?.userId || '').trim();
-    if (!userId) return;
     const createdAtMs = booking?.createdAt ? new Date(booking.createdAt).getTime() : Number.NaN;
     const scheduledAtMs = getBookingStartTime(booking);
     const timestamp = Number.isFinite(createdAtMs)
@@ -7808,13 +7813,31 @@ function getFilteredAdminUsers() {
       : Number.isFinite(scheduledAtMs)
         ? scheduledAtMs
         : 0;
+    const bookingId = Number(booking?.id || 0);
+    if (bookingId > 0) {
+      bookingTimestampById.set(bookingId, timestamp);
+    }
+    const userId = String(booking?.userId || '').trim();
+    if (!userId) return;
     const current = Number(latestBookingByUser.get(userId) || 0);
     if (timestamp > current) latestBookingByUser.set(userId, timestamp);
   });
 
+  const getLatestTimestampForCustomer = (user) => {
+    if (Array.isArray(user?.bookingIds) && user.bookingIds.length) {
+      let maxTs = 0;
+      for (const bid of user.bookingIds) {
+        const ts = Number(bookingTimestampById.get(Number(bid)) || 0);
+        if (ts > maxTs) maxTs = ts;
+      }
+      if (maxTs > 0) return maxTs;
+    }
+    return Number(latestBookingByUser.get(String(user?.id || '')) || 0);
+  };
+
   const sortedUsers = [...users].sort((a, b) => {
-    const aTs = Number(latestBookingByUser.get(String(a?.id || '')) || 0);
-    const bTs = Number(latestBookingByUser.get(String(b?.id || '')) || 0);
+    const aTs = getLatestTimestampForCustomer(a);
+    const bTs = getLatestTimestampForCustomer(b);
     if (bTs !== aTs) return bTs - aTs;
     return String(a?.name || '').localeCompare(String(b?.name || ''), undefined, { sensitivity: 'base' });
   });
@@ -7825,7 +7848,8 @@ function getFilteredAdminUsers() {
   }
 
   return sortedUsers.filter((user) => {
-    const haystack = [user?.id, user?.name, hasRealEmail(user?.email) ? user?.email : '', user?.mobile].join(' ').toLowerCase();
+    const idTerm = user?.isGuest ? '' : user?.id;
+    const haystack = [idTerm, user?.name, hasRealEmail(user?.email) ? user?.email : '', user?.mobile].join(' ').toLowerCase();
     return haystack.includes(query);
   });
 }
@@ -13329,11 +13353,26 @@ function renderStats(bookings) {
   elements.totalCount.textContent = String(total);
 }
 
-function getAdminUserBookings(userId) {
-  const normalizedId = String(userId || '');
+function getAdminUserBookings(userOrId, { includeUnpaidValid = false } = {}) {
+  const isObject = userOrId && typeof userOrId === 'object';
+  const normalizedId = String(isObject ? (userOrId.id || '') : (userOrId || ''));
+  const hasExplicitIds = isObject && Array.isArray(userOrId.bookingIds);
+  const bookingIdSet = hasExplicitIds ? new Set(userOrId.bookingIds.map((id) => Number(id))) : null;
+
   return (Array.isArray(state.bookings) ? state.bookings : [])
-    .filter((booking) => String(booking?.userId || '') === normalizedId)
-    .filter((booking) => String(booking?.paymentStatus || '').trim().toLowerCase() === 'paid')
+    .filter((booking) => {
+      if (bookingIdSet) return bookingIdSet.has(Number(booking?.id));
+      return String(booking?.userId || '') === normalizedId;
+    })
+    .filter((booking) => {
+      const paymentStatus = String(booking?.paymentStatus || '').trim().toLowerCase();
+      if (paymentStatus === 'paid') return true;
+      if (!includeUnpaidValid) return false;
+      const status = String(booking?.status || '').trim().toLowerCase();
+      if (!status || status === 'cancelled' || status === 'provisional') return false;
+      if (status === 'pending' && booking?.holdExpired) return false;
+      return true;
+    })
     .sort((a, b) => `${a.bookingDate}T${a.bookingTime}`.localeCompare(`${b.bookingDate}T${b.bookingTime}`));
 }
 
@@ -13382,7 +13421,7 @@ function getAdminUserMembershipSessionSummary(user) {
       remainingSessions: 0,
     };
   }
-  const bookings = getAdminUserBookings(user?.id);
+  const bookings = getAdminUserBookings(user);
 
   const membershipBookings = bookings.filter((booking) => {
     if (!isAdminMemberSessionBooking(booking)) return false;
@@ -13514,7 +13553,8 @@ function getDerivedBookingStatus(booking) {
 }
 
 function buildAdminUserSessionSummary(user) {
-  const bookings = getAdminUserBookings(user?.id);
+  const bookings = getAdminUserBookings(user);
+  const historyBookings = getAdminUserBookings(user, { includeUnpaidValid: true });
   const activeBookings = bookings.filter((booking) => String(booking?.status || '').toLowerCase() !== 'cancelled');
   const completed = activeBookings.filter((booking) => String(booking?.status || '').toLowerCase() === 'completed').length;
   const missed = activeBookings.filter(isBookingMissed).length;
@@ -13528,6 +13568,7 @@ function buildAdminUserSessionSummary(user) {
 
   return {
     bookings,
+    historyBookings,
     total: activeBookings.length,
     completed,
     remaining,
@@ -13588,20 +13629,22 @@ function renderAdminUserCards() {
       name: user.name,
       email: user.email
     });
+    const cardTagLabel = user?.isGuest ? 'Guest' : `User #${String(user?.id || '-')}`;
+    const cardPlanCopy = user?.isGuest
+      ? 'Guest Booking'
+      : membership.totalSessions
+        ? `${membership.planLabel} - ${membership.perUserSessions} member sessions per user`
+        : membership.planLabel;
     card.innerHTML = `
       <div class="admin-user-card-top">
         <span class="admin-user-card-avatar">${escapeHtml(getInitials(user?.name || 'User'))}</span>
-        <span class="admin-user-card-tag">User #${escapeHtml(String(user?.id || '-'))}</span>
+        <span class="admin-user-card-tag">${escapeHtml(cardTagLabel)}</span>
       </div>
       <div class="admin-user-card-main">
         <div class="admin-user-card-body">
           <h3>${escapeHtml(user?.name || 'Unnamed User')}</h3>
           <p class="admin-user-card-email" title="${escapeHtml(user?.email || user?.mobile || 'No contact info')}">${escapeHtml(user?.email || user?.mobile || 'No contact info')}</p>
-          <p class="admin-user-plan-copy">${escapeHtml(
-            membership.totalSessions
-              ? `${membership.planLabel} - ${membership.perUserSessions} member sessions per user`
-              : membership.planLabel
-          )}</p>
+          <p class="admin-user-plan-copy">${escapeHtml(cardPlanCopy)}</p>
         </div>
         <div class="admin-user-donut-wrap">
           <div class="admin-user-donut" style="--donut-angle:${completionPercent}%;"><span>${escapeHtml(
@@ -13637,9 +13680,13 @@ function renderAdminUserSessionDialog() {
     return;
   }
 
-  const selectedUser = (Array.isArray(state.adminUsers) ? state.adminUsers : []).find(
-    (user) => String(user?.id || '') === String(state.adminSelectedUserId || '')
-  );
+  const selectedUser =
+    (Array.isArray(state.adminSessionUsers) ? state.adminSessionUsers : []).find(
+      (user) => String(user?.id || '') === String(state.adminSelectedUserId || '')
+    ) ||
+    (Array.isArray(state.adminUsers) ? state.adminUsers : []).find(
+      (user) => String(user?.id || '') === String(state.adminSelectedUserId || '')
+    );
 
   if (!selectedUser) {
     elements.adminUserSessionTitle.textContent = 'Users Tracking';
@@ -13652,7 +13699,10 @@ function renderAdminUserSessionDialog() {
 
   const summary = buildAdminUserSessionSummary(selectedUser);
   elements.adminUserSessionTitle.textContent = selectedUser.name || 'Users Tracking';
-  elements.adminUserSessionMeta.textContent = [selectedUser.email, selectedUser.mobile ? `ID ${selectedUser.id} • ${selectedUser.mobile}` : `ID ${selectedUser.id}`]
+  const idMeta = selectedUser.isGuest
+    ? (selectedUser.mobile ? `Guest • ${selectedUser.mobile}` : 'Guest')
+    : (selectedUser.mobile ? `ID ${selectedUser.id} • ${selectedUser.mobile}` : `ID ${selectedUser.id}`);
+  elements.adminUserSessionMeta.textContent = [selectedUser.email, idMeta]
     .filter(Boolean)
     .join(' • ');
 
@@ -13684,7 +13734,11 @@ function renderAdminUserSessionDialog() {
   });
 
   elements.adminUserSessionList.innerHTML = '';
-  const filteredBookings = getAdminUserSessionsByFilter(summary.bookings);
+  const modalListSource =
+    String(state.adminUserSessionFilter || 'all').trim().toLowerCase() === 'all'
+      ? (summary.historyBookings || summary.bookings)
+      : summary.bookings;
+  const filteredBookings = getAdminUserSessionsByFilter(modalListSource);
   if (!filteredBookings.length) {
     elements.adminUserSessionListEmpty.hidden = false;
     elements.adminUserSessionListEmpty.textContent =
