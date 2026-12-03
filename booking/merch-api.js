@@ -20,6 +20,10 @@ const router = express.Router();
 
 const FIXED_ADMIN_EMAIL = 'h2houseofhealth@gmail.com';
 const ADMIN_DISCOUNT_GATE_PASSWORD = String(process.env.ADMIN_DISCOUNT_GATE_PASSWORD || '').trim();
+const RYAN_BUNDLE_DISCOUNT_PCT = 15;
+const RYAN_INDIVIDUAL_DISCOUNT_PCT = 5;
+const RYAN_BOTTLE_COMMISSION_PAISE = 230000;
+const RYAN_MIST_COMMISSION_PAISE = 100000;
 
 const MERCH_HYPE_LABELS = [
   'Most Selling Product',
@@ -1854,6 +1858,97 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     )`;
   }
 
+  function isRyanIdentity({ name = '', handle = '', email = '', code = '' } = {}) {
+    const normHandle = String(handle || '').trim().toLowerCase();
+    const normEmail = String(email || '').trim().toLowerCase();
+    const normName = String(name || '').trim().toLowerCase();
+    const normCode = String(code || '').trim().toUpperCase();
+    return (
+      normHandle === 'ryan_nutrition_coach' ||
+      normHandle === 'ryan_h2' ||
+      normEmail === 'ryan@quahealth.com' ||
+      normName === 'ryan fernando' ||
+      normName === 'ryan' ||
+      normCode.startsWith('RYAN')
+    );
+  }
+
+  function formatDisplayScopeRuleLabel(scope) {
+    const raw = String(scope || '').trim().toLowerCase();
+    if (!raw) return 'All Merch';
+    if (raw === 'category:bottles' || raw === 'bottles' || raw === 'bottle') return 'Bottle (H2 Water Bottle)';
+    if (raw === 'category:sprays' || raw === 'sprays' || raw === 'mist' || raw === 'spray') return 'Mist (H2 Hydrogen Mist Spray)';
+    if (raw.startsWith('bundle:')) {
+      const parts = raw.slice(7).split('+').map((part) => formatDisplayScopeRuleLabel(part.trim()));
+      return parts.length === 2 ? `${parts[0].split(' ')[0]} + ${parts[1].split(' ')[0]} Bundle` : 'Bundle';
+    }
+    if (raw.startsWith('category:')) return raw.slice(9).trim();
+    return String(scope || '').trim();
+  }
+
+  function getRyanCouponDisplayRules() {
+    return [
+      {
+        key: 'bottle',
+        label: 'Bottle (H2 Water Bottle)',
+        discountType: 'percentage',
+        discountValue: RYAN_INDIVIDUAL_DISCOUNT_PCT,
+        commissionType: 'flat',
+        commissionRate: 0,
+        commissionPerOrderPaise: RYAN_BOTTLE_COMMISSION_PAISE,
+      },
+      {
+        key: 'mist',
+        label: 'Mist (H2 Hydrogen Mist Spray)',
+        discountType: 'percentage',
+        discountValue: RYAN_INDIVIDUAL_DISCOUNT_PCT,
+        commissionType: 'flat',
+        commissionRate: 0,
+        commissionPerOrderPaise: RYAN_MIST_COMMISSION_PAISE,
+      },
+      {
+        key: 'bundle',
+        label: 'Bottle + Mist Bundle',
+        discountType: 'percentage',
+        discountValue: RYAN_BUNDLE_DISCOUNT_PCT,
+        commissionType: 'flat',
+        commissionRate: 0,
+        commissionPerOrderPaise: RYAN_BOTTLE_COMMISSION_PAISE + RYAN_MIST_COMMISSION_PAISE,
+      },
+    ];
+  }
+
+  function buildCouponDisplayPricingRules(coupon, influencerRow = null) {
+    const scopeRules = parseCouponScopeRules(coupon?.scopeRules ?? coupon?.scopeRulesJson ?? coupon?.scope_rules_json);
+    if (Array.isArray(scopeRules) && scopeRules.length > 0) {
+      return scopeRules.map((rule) => {
+        const commTypeRaw = String(rule?.commissionType || 'flat').trim().toLowerCase();
+        const isPercentComm = commTypeRaw.includes('percent') || commTypeRaw === '%';
+        const commRate = Number(rule?.commissionRate || 0);
+        const commPaise = Number(
+          rule?.commissionPerOrderPaise ??
+            (!isPercentComm ? Math.round(Number(rule?.commissionValue || 0) * 100) : 0)
+        );
+        return {
+          key: String(rule?.scope || '').trim().toLowerCase() || 'custom',
+          label: formatDisplayScopeRuleLabel(rule?.scope),
+          discountType: String(rule?.discountType || 'flat').trim().toLowerCase(),
+          discountValue: Number(rule?.discountValue || 0),
+          commissionType: isPercentComm ? 'percentage' : 'flat',
+          commissionRate: commRate,
+          commissionPerOrderPaise: Math.max(0, Math.round(commPaise || 0)),
+        };
+      });
+    }
+    const isRyan = isRyanIdentity({
+      name: influencerRow?.name,
+      handle: influencerRow?.handle,
+      email: influencerRow?.email,
+      code: coupon?.code,
+    });
+    return isRyan ? getRyanCouponDisplayRules() : [];
+  }
+
   function getInfluencerCouponRows(influencerIds = []) {
     const ids = Array.from(new Set(
       influencerIds.map((value) => Number(value)).filter((value) => Number.isInteger(value) && value > 0)
@@ -1864,6 +1959,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       SELECT c.id, c.code, c.description, c.discount_type AS discountType, c.discount_value AS discountValue,
              c.commission_type AS commissionType, c.commission_rate AS commissionRate,
              c.commission_per_order_paise AS commissionPerOrderPaise,
+             c.scope_rules_json AS scopeRulesJson,
+             c.max_redemptions AS maxRedemptions, c.valid_till AS validTill, c.expires_at AS expiresAt,
              c.applies_to AS appliesTo,
              c.active, c.is_active AS isActive, c.influencer_id AS influencerId,
              COUNT(mo.id) AS usageCount,
@@ -1963,18 +2060,32 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         ? Math.max(0, Math.max(Math.round(paidCommissionRecorded), paymentTotal))
         : paymentTotal,
       active: Number(row.active ?? 1) === 1,
+      isRyanPartner: isRyanIdentity(row),
+      pricingRules: isRyanIdentity(row) ? getRyanCouponDisplayRules() : [],
       coupons: coupons.map((coupon) => String(coupon.code || '')).filter(Boolean),
-      couponDetails: coupons.map((coupon) => ({
-        id: Number(coupon.id),
-        code: String(coupon.code || ''),
-        description: String(coupon.description || ''),
-        discountType: String(coupon.discountType || ''),
-        discountValue: Number(coupon.discountValue || 0),
-        appliesTo: String(coupon.appliesTo || 'merch'),
-        active: Number(coupon.isActive ?? coupon.active ?? 0) === 1,
-        usageCount: Number(coupon.usageCount || 0),
-        revenue: Number(coupon.revenue || 0),
-      })),
+      couponDetails: coupons.map((coupon) => {
+        const scopeRules = parseCouponScopeRules(coupon.scopeRulesJson);
+        return {
+          id: Number(coupon.id),
+          code: String(coupon.code || ''),
+          description: String(coupon.description || ''),
+          discountType: String(coupon.discountType || ''),
+          discountValue: Number(coupon.discountValue || 0),
+          commissionType: String(coupon.commissionType || 'flat'),
+          commissionRate: Number(coupon.commissionRate || 0),
+          commissionPerOrderPaise: Math.max(0, Math.round(Number(coupon.commissionPerOrderPaise || 0))),
+          maxRedemptions: coupon.maxRedemptions == null ? null : Number(coupon.maxRedemptions),
+          validTill: coupon.validTill || null,
+          expiresAt: coupon.expiresAt || null,
+          scopeRulesJson: coupon.scopeRulesJson || null,
+          scopeRules,
+          pricingRules: buildCouponDisplayPricingRules(coupon, row),
+          appliesTo: String(coupon.appliesTo || 'merch'),
+          active: Number(coupon.isActive ?? coupon.active ?? 0) === 1,
+          usageCount: Number(coupon.usageCount || 0),
+          revenue: Number(coupon.revenue || 0),
+        };
+      }),
       totalOrders: Number(stats.totalOrders || 0),
       confirmedPaidOrders: Number(stats.paidOrders ?? stats.totalOrders ?? 0),
       codPendingOrders: Number(stats.codPendingOrders || 0),
@@ -8101,10 +8212,6 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
 
   // Ryan landing-page pricing: bottle+mist pairs form a bundle (15% off), extra bottles/mists get 5% off.
   // Commission to Ryan: ₹2,300 per bottle + ₹1,000 per mist (a bundle therefore earns ₹3,300).
-  const RYAN_BUNDLE_DISCOUNT_PCT = 15;
-  const RYAN_INDIVIDUAL_DISCOUNT_PCT = 5;
-  const RYAN_BOTTLE_COMMISSION_PAISE = 230000;
-  const RYAN_MIST_COMMISSION_PAISE = 100000;
 
   // Active Ryan influencer row (by handle/email/name), used when an order comes from the /ryan landing page without a coupon.
   function getActiveRyanInfluencerId() {
