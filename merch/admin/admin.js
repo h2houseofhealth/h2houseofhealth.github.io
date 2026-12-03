@@ -538,8 +538,141 @@
       if (rawScope && !['all', 'merch'].includes(rawScope)) {
         merged.appliesTo = rawScope;
       }
+      if (!Array.isArray(merged.pricingRules) || !merged.pricingRules.length) {
+        if (Array.isArray(apiDetail?.pricingRules) && apiDetail.pricingRules.length) {
+          merged.pricingRules = apiDetail.pricingRules;
+        }
+      }
+      if (!Array.isArray(merged.scopeRules) && Array.isArray(apiDetail?.scopeRules)) {
+        merged.scopeRules = apiDetail.scopeRules;
+      }
       return merged;
     });
+  }
+
+  function isRyanDisplayPartner(coupon = null, influencer = null) {
+    if (influencer?.isRyanPartner) return true;
+    const handle = String(influencer?.handle || '').trim().toLowerCase();
+    const email = String(influencer?.email || '').trim().toLowerCase();
+    const name = String(influencer?.name || coupon?.influencerName || coupon?.influencer_name || '').trim().toLowerCase();
+    const code = String(coupon?.code || coupon?.couponCode || '').trim().toUpperCase();
+    return (
+      handle === 'ryan_nutrition_coach' ||
+      handle === 'ryan_h2' ||
+      email === 'ryan@quahealth.com' ||
+      name === 'ryan fernando' ||
+      name === 'ryan' ||
+      code.startsWith('RYAN')
+    );
+  }
+
+  function formatDisplayScopeLabel(scope) {
+    const raw = String(scope || '').trim().toLowerCase();
+    if (!raw) return 'All Merch';
+    if (raw === 'category:bottles' || raw === 'bottles' || raw === 'bottle') return 'Bottle (H2 Water Bottle)';
+    if (raw === 'category:sprays' || raw === 'sprays' || raw === 'mist' || raw === 'spray') return 'Mist (H2 Hydrogen Mist Spray)';
+    if (raw.startsWith('bundle:')) {
+      const parts = raw.slice(7).split('+').map((part) => formatDisplayScopeLabel(part.trim()));
+      return parts.length === 2 ? `${parts[0].split(' ')[0]} + ${parts[1].split(' ')[0]} Bundle` : 'Bundle';
+    }
+    return formatCouponAppliesToLabel(raw);
+  }
+
+  function getCouponPricingRules(coupon, influencer = null) {
+    if (Array.isArray(coupon?.pricingRules) && coupon.pricingRules.length > 0) {
+      return coupon.pricingRules;
+    }
+    const rawScopeRules = Array.isArray(coupon?.scopeRules)
+      ? coupon.scopeRules
+      : (() => {
+          const raw = coupon?.scopeRulesJson || coupon?.scope_rules_json;
+          if (!raw) return null;
+          try {
+            const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
+          } catch {
+            return null;
+          }
+        })();
+    if (Array.isArray(rawScopeRules) && rawScopeRules.length > 0) {
+      return rawScopeRules.map((rule) => {
+        const commTypeRaw = String(rule?.commissionType || 'flat').trim().toLowerCase();
+        const isPercentComm = commTypeRaw.includes('percent') || commTypeRaw === '%';
+        const commPaise = Number(
+          rule?.commissionPerOrderPaise ??
+            (!isPercentComm ? Math.round(Number(rule?.commissionValue || 0) * 100) : 0)
+        );
+        return {
+          key: String(rule?.scope || '').trim().toLowerCase() || 'custom',
+          label: formatDisplayScopeLabel(rule?.scope),
+          discountType: String(rule?.discountType || 'flat').trim().toLowerCase(),
+          discountValue: Number(rule?.discountValue || 0),
+          commissionType: isPercentComm ? 'percentage' : 'flat',
+          commissionRate: Number(rule?.commissionRate || 0),
+          commissionPerOrderPaise: Math.max(0, Math.round(commPaise || 0)),
+        };
+      });
+    }
+    if (Array.isArray(influencer?.pricingRules) && influencer.pricingRules.length > 0) {
+      return influencer.pricingRules;
+    }
+    if (isRyanDisplayPartner(coupon, influencer)) {
+      return [
+        {
+          key: 'bottle',
+          label: 'Bottle (H2 Water Bottle)',
+          discountType: 'percentage',
+          discountValue: 5,
+          commissionType: 'flat',
+          commissionRate: 0,
+          commissionPerOrderPaise: 230000,
+        },
+        {
+          key: 'mist',
+          label: 'Mist (H2 Hydrogen Mist Spray)',
+          discountType: 'percentage',
+          discountValue: 5,
+          commissionType: 'flat',
+          commissionRate: 0,
+          commissionPerOrderPaise: 100000,
+        },
+        {
+          key: 'bundle',
+          label: 'Bottle + Mist Bundle',
+          discountType: 'percentage',
+          discountValue: 15,
+          commissionType: 'flat',
+          commissionRate: 0,
+          commissionPerOrderPaise: 330000,
+        },
+      ];
+    }
+    return [];
+  }
+
+  function getShortPricingRuleName(rule) {
+    const label = String(rule?.label || '').trim();
+    if (/bundle/i.test(label)) return 'Bundle';
+    if (/bottle/i.test(label)) return 'Bottle';
+    if (/mist|spray/i.test(label)) return 'Mist';
+    return label || 'Item';
+  }
+
+  function formatRuleDiscountText(rule) {
+    const value = Number(rule?.discountValue ?? rule?.discount ?? 0);
+    const type = String(rule?.discountType || rule?.discount_type || '').toLowerCase();
+    return type.includes('percent') || type === '%' ? `${value}% off` : `₹${value.toLocaleString('en-IN')} off`;
+  }
+
+  function formatRuleCommissionText(rule) {
+    const type = String(rule?.commissionType || rule?.commission_type || 'flat').toLowerCase();
+    if (type.includes('percent') || type === '%') {
+      const rate = Number(rule?.commissionRate ?? rule?.commission_rate ?? 0);
+      return `${rate}%`;
+    }
+    const paise = Number(rule?.commissionPerOrderPaise ?? rule?.commission_per_order_paise ?? 0);
+    const rupees = paise > 0 ? Math.round(paise / 100) : Number(rule?.commissionPerOrder ?? rule?.commissionValue ?? 0);
+    return `₹${rupees.toLocaleString('en-IN')}`;
   }
 
   function parseAppTimestamp(value) {
@@ -561,13 +694,21 @@
     }).format(parsed);
   }
 
-  function couponDiscountLabel(coupon) {
+  function couponDiscountLabel(coupon, influencer = null) {
+    const rules = getCouponPricingRules(coupon, influencer);
+    if (rules.length > 0) {
+      return rules.map((rule) => `${getShortPricingRuleName(rule)} ${formatRuleDiscountText(rule)}`).join(' • ');
+    }
     const value = Number(coupon?.discountValue ?? coupon?.discount ?? 0);
     const type = String(coupon?.discountType || coupon?.discount_type || '').toLowerCase();
     return type.includes('percent') || type === '%' ? `${value}% off` : `₹${value.toLocaleString('en-IN')} off`;
   }
 
-  function couponCommissionLabel(coupon) {
+  function couponCommissionLabel(coupon, influencer = null) {
+    const rules = getCouponPricingRules(coupon, influencer);
+    if (rules.length > 0) {
+      return rules.map((rule) => `${getShortPricingRuleName(rule)} ${formatRuleCommissionText(rule)}`).join(' • ');
+    }
     const type = String(coupon?.commissionType || coupon?.commission_type || 'flat').toLowerCase();
     if (type.includes('percent') || type === '%') {
       const rate = Number(coupon?.commissionRate ?? coupon?.commission_rate ?? 0);
@@ -671,16 +812,44 @@
     }, 0);
   }
 
+  function renderPricingBreakdownRows(rules) {
+    return `<div class="admin-assigned-coupon__rules">${rules.map((rule) => `
+      <div class="admin-assigned-coupon__rule">
+        <span class="admin-assigned-coupon__rule-label">${escapeHtml(rule.label)}</span>
+        <span class="admin-assigned-coupon__rule-metrics">
+          <span>Discount <strong>${escapeHtml(formatRuleDiscountText(rule))}</strong></span>
+          <span>Commission <strong>${escapeHtml(formatRuleCommissionText(rule))}</strong></span>
+        </span>
+      </div>
+    `).join('')}</div>`;
+  }
+
   function renderAssignedCouponDetails(influencer) {
     const coupons = getInfluencerCouponRecords(influencer);
-    if (!coupons.length) return '<p class="admin-table__muted" style="margin:0;">No coupons assigned yet.</p>';
+    if (!coupons.length) {
+      const partnerRules = getCouponPricingRules(null, influencer);
+      if (partnerRules.length > 0) {
+        return `<div class="admin-assigned-coupon-list"><article class="admin-assigned-coupon"><div class="admin-assigned-coupon__head"><strong>Partner Landing &amp; Product Rules</strong></div>${renderPricingBreakdownRows(partnerRules)}</article></div>`;
+      }
+      return '<p class="admin-table__muted" style="margin:0;">No coupons assigned yet.</p>';
+    }
     return `<div class="admin-assigned-coupon-list">${coupons.map((coupon) => {
       const usage = Number(coupon.usageCount || coupon.totalRedemptions || 0);
       const limit = coupon.maxRedemptions == null ? '∞' : coupon.maxRedemptions;
       const expiry = coupon.validTill || coupon.expiresAt || coupon.expiry;
       const active = Number(coupon.active ?? coupon.isActive ?? 0) === 1;
+      const rules = getCouponPricingRules(coupon, influencer);
+      const headerHtml = `<div class="admin-assigned-coupon__head"><strong>${escapeHtml(coupon.code || '-')}</strong><span class="admin-badge ${active ? 'admin-badge--active' : 'admin-badge--inactive'}">${active ? 'Active' : 'Inactive'}</span></div>`;
+      if (rules.length > 0) {
+        return `<article class="admin-assigned-coupon">
+          ${headerHtml}
+          ${renderPricingBreakdownRows(rules)}
+          <div class="admin-assigned-coupon__meta"><span>Applies <strong>${escapeHtml(formatCouponAppliesToLabel(coupon.appliesTo))}</strong></span><span>Used <strong>${usage} / ${escapeHtml(String(limit))}</strong></span><span>Expires <strong>${escapeHtml(expiry ? dateLabel(expiry) : 'No expiry')}</strong></span></div>
+        </article>`;
+      }
       return `<article class="admin-assigned-coupon">
-        <div class="admin-assigned-coupon__meta"><span>Discount <strong>${escapeHtml(couponDiscountLabel(coupon))}</strong></span><span>Commission <strong>${escapeHtml(couponCommissionLabel(coupon))}</strong></span><span>Applies <strong>${escapeHtml(formatCouponAppliesToLabel(coupon.appliesTo))}</strong></span><span>Used <strong>${usage} / ${escapeHtml(String(limit))}</strong></span><span>Expires <strong>${escapeHtml(expiry ? dateLabel(expiry) : 'No expiry')}</strong></span></div>
+        ${headerHtml}
+        <div class="admin-assigned-coupon__meta"><span>Discount <strong>${escapeHtml(couponDiscountLabel(coupon, influencer))}</strong></span><span>Commission <strong>${escapeHtml(couponCommissionLabel(coupon, influencer))}</strong></span><span>Applies <strong>${escapeHtml(formatCouponAppliesToLabel(coupon.appliesTo))}</strong></span><span>Used <strong>${usage} / ${escapeHtml(String(limit))}</strong></span><span>Expires <strong>${escapeHtml(expiry ? dateLabel(expiry) : 'No expiry')}</strong></span></div>
       </article>`;
     }).join('')}</div>`;
   }
@@ -5852,7 +6021,7 @@
                 <td><input type="checkbox" data-action="toggle-influencer-selection" data-id="${influencer.id}" ${state.selectedInfluencerIds.includes(Number(influencer.id)) ? 'checked' : ''} aria-label="Select ${escapeHtml(influencer.name || 'influencer')}" /> <button class="admin-action-link" type="button" data-action="select-influencer" data-id="${influencer.id}">${escapeHtml(influencer.name || 'Unnamed')}</button><br><span class="admin-table__muted">${escapeHtml(influencer.handle || '')}</span></td>
                 <td>${escapeHtml(influencer.email || 'Not added yet')}<br><span class="admin-table__muted">${escapeHtml(influencer.phone || 'Not added yet')}</span></td>
                 <td><span class="admin-badge ${influencer.active ? 'admin-badge--active' : 'admin-badge--inactive'}">${influencer.active ? 'Active' : 'Inactive'}</span></td>
-                <td>${formatCount(getAssignedCouponCount(influencer))}<br><span class="admin-table__muted">${getInfluencerCouponRecords(influencer).map((coupon) => `${escapeHtml(coupon.code)} — ${escapeHtml(couponDiscountLabel(coupon))}`).join('<br>') || 'None'}</span></td>
+                <td>${formatCount(getAssignedCouponCount(influencer))}<br><span class="admin-table__muted">${getInfluencerCouponRecords(influencer).map((coupon) => `${escapeHtml(coupon.code)} — ${escapeHtml(couponDiscountLabel(coupon, influencer))}`).join('<br>') || 'None'}</span></td>
                 <td>${formatCount(stats.orders)}</td><td>${money(stats.revenue)}</td><td>${money(stats.commission)}</td><td>${money(influencer.paidCommission || 0)} <span class="admin-badge admin-badge--neutral" style="font-size:10px;padding:1px 4px;">🔒</span></td><td>${money(commissionBalance)}</td>
                 <td><button class="admin-btn admin-btn--primary admin-btn--sm" type="button" data-action="pay-influencer-commission" data-id="${influencer.id}" style="font-size:11px;padding:3px 8px;white-space:nowrap;">Pay</button></td>
               </tr>`; }).join('') : `<tr><td colspan="10">${renderEmptyState('No influencers found', 'Try a different search term or add a new influencer to start managing campaigns.')}</td></tr>`}</tbody>
