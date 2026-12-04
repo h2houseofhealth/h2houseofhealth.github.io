@@ -331,6 +331,25 @@ function removeItemFromCart(index) {
    APP INITIALIZATION
    ========================================================================== */
 /**
+ * Locate a standalone Bottle or Mist catalog entry, ignoring combo/bundle products so combo price edits
+ * never overwrite individual Bottle or Mist prices on the Ryan landing page.
+ */
+function findStandaloneRyanCatalogProduct(products, { productId, slug, category, namePattern }) {
+  const list = Array.isArray(products) ? products : [];
+  const standalone = list.filter((p) => {
+    const cat = String(p?.category || '').trim().toLowerCase();
+    return !p?.isCombo && cat !== 'combos' && cat !== 'combo';
+  });
+  return (
+    standalone.find((p) => Number(p?.id) === Number(productId)) ||
+    standalone.find((p) => String(p?.slug || '').trim().toLowerCase() === slug) ||
+    standalone.find((p) => String(p?.category || '').trim().toLowerCase() === category) ||
+    standalone.find((p) => namePattern.test(String(p?.name || ''))) ||
+    null
+  );
+}
+
+/**
  * Bottle and mist prices are owned by the database (edited in the admin portal). Read them once on load
  * so the page shows exactly what the server will charge; the hard-coded values above are only a fallback.
  */
@@ -339,16 +358,16 @@ async function syncPricesFromServer() {
     const res = await fetch('/api/merch/products', { credentials: 'include' });
     if (!res.ok) return;
     const products = await res.json();
-    const priceOf = (pattern) => {
-      const product = products.find((p) => pattern.test(String(p.name || '')));
+    const priceOf = (spec) => {
+      const product = findStandaloneRyanCatalogProduct(products, spec);
       const prices = ((product && product.variants) || [])
         .filter((v) => Number(v.isActive ?? 1) === 1 && !v.deletedAt)
         .map((v) => Number(v.price))
         .filter((n) => n > 0);
       return prices.length ? Math.min(...prices) / 100 : 0;
     };
-    const bottlePrice = priceOf(/bottle/i);
-    const mistPrice = priceOf(/(mist|spray)/i);
+    const bottlePrice = priceOf({ productId: 11, slug: 'h2-water-bottle', category: 'bottles', namePattern: /bottle/i });
+    const mistPrice = priceOf({ productId: 12, slug: 'h2-mist-spray', category: 'sprays', namePattern: /(mist|spray)/i });
     if (!bottlePrice && !mistPrice) return;
 
     const unitPrices = { bottle: bottlePrice, mist: mistPrice };
@@ -1952,9 +1971,18 @@ async function buildMerchCheckoutItems(cart) {
   const res = await fetch('/api/merch/products', { credentials: 'include' });
   if (!res.ok) throw new Error('Unable to load product catalogue. Please try again.');
   const products = await res.json();
-  const findProduct = (re, id) => products.find((p) => Number(p.id) === id) || products.find((p) => re.test(String(p.name || '')));
-  const bottle = findProduct(/bottle/i, 11);
-  const mist = findProduct(/(mist|spray)/i, 12);
+  const bottle = findStandaloneRyanCatalogProduct(products, {
+    productId: 11,
+    slug: 'h2-water-bottle',
+    category: 'bottles',
+    namePattern: /bottle/i,
+  });
+  const mist = findStandaloneRyanCatalogProduct(products, {
+    productId: 12,
+    slug: 'h2-mist-spray',
+    category: 'sprays',
+    namePattern: /(mist|spray)/i,
+  });
   const pickVariant = (product, label) => {
     const variants = ((product && product.variants) || []).filter((v) => Number(v.isActive ?? 1) === 1 && !v.deletedAt);
     const wanted = String(label || '').toLowerCase();

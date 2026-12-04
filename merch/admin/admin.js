@@ -11441,7 +11441,20 @@
         const comboId = Number(product?.productId || product?.parentProductId || product?.id || target?.dataset?.productId || id);
         try {
           const freshData = await apiRequest(`/api/merch/admin/combos/${encodeURIComponent(comboId)}`);
-          const comboRecord = freshData?.combo || freshData || product;
+          const rawCombo = freshData?.combo || freshData || null;
+          const comboRecord = rawCombo
+            ? {
+                ...rawCombo,
+                price: Number(rawCombo.variants?.[0]?.price ?? rawCombo.price ?? rawCombo.basePrice ?? 0) / 100,
+                basePrice: Number(rawCombo.basePrice ?? rawCombo.price ?? 0) / 100,
+                variants: Array.isArray(rawCombo.variants)
+                  ? rawCombo.variants.map((variant) => ({
+                      ...variant,
+                      price: Number(variant.price || 0) / 100,
+                    }))
+                  : rawCombo.variants,
+              }
+            : product;
           renderComboFormModal([], comboRecord);
         } catch (err) {
           console.warn('Falling back to local combo record:', err.message);
