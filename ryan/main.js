@@ -339,16 +339,21 @@ async function syncPricesFromServer() {
     const res = await fetch('/api/merch/products', { credentials: 'include' });
     if (!res.ok) return;
     const products = await res.json();
-    const priceOf = (pattern) => {
-      const product = products.find((p) => pattern.test(String(p.name || '')));
+    const nonComboProducts = products.filter(
+      (p) => !p.isCombo && !p.is_combo && String(p.category || '').toLowerCase() !== 'combos'
+    );
+    const searchPool = nonComboProducts.length ? nonComboProducts : products;
+    const priceOf = (pattern, targetCategory) => {
+      const product = searchPool.find((p) => String(p.category || '').toLowerCase() === targetCategory)
+        || searchPool.find((p) => pattern.test(String(p.name || '')));
       const prices = ((product && product.variants) || [])
         .filter((v) => Number(v.isActive ?? 1) === 1 && !v.deletedAt)
         .map((v) => Number(v.price))
         .filter((n) => n > 0);
       return prices.length ? Math.min(...prices) / 100 : 0;
     };
-    const bottlePrice = priceOf(/bottle/i);
-    const mistPrice = priceOf(/(mist|spray)/i);
+    const bottlePrice = priceOf(/bottle/i, 'bottles');
+    const mistPrice = priceOf(/(mist|spray)/i, 'sprays');
     if (!bottlePrice && !mistPrice) return;
 
     const unitPrices = { bottle: bottlePrice, mist: mistPrice };
@@ -1952,9 +1957,16 @@ async function buildMerchCheckoutItems(cart) {
   const res = await fetch('/api/merch/products', { credentials: 'include' });
   if (!res.ok) throw new Error('Unable to load product catalogue. Please try again.');
   const products = await res.json();
-  const findProduct = (re, id) => products.find((p) => Number(p.id) === id) || products.find((p) => re.test(String(p.name || '')));
-  const bottle = findProduct(/bottle/i, 11);
-  const mist = findProduct(/(mist|spray)/i, 12);
+  const nonComboProducts = products.filter(
+    (p) => !p.isCombo && !p.is_combo && String(p.category || '').toLowerCase() !== 'combos'
+  );
+  const searchPool = nonComboProducts.length ? nonComboProducts : products;
+  const findProduct = (re, id, targetCategory) =>
+    searchPool.find((p) => Number(p.id) === id)
+    || searchPool.find((p) => String(p.category || '').toLowerCase() === targetCategory)
+    || searchPool.find((p) => re.test(String(p.name || '')));
+  const bottle = findProduct(/bottle/i, 11, 'bottles');
+  const mist = findProduct(/(mist|spray)/i, 12, 'sprays');
   const pickVariant = (product, label) => {
     const variants = ((product && product.variants) || []).filter((v) => Number(v.isActive ?? 1) === 1 && !v.deletedAt);
     const wanted = String(label || '').toLowerCase();
