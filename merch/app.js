@@ -1858,6 +1858,14 @@ function getWishlistProductPrice(item) {
       const trackingOrderId = getTrackingOrderIdFromHash();
       if (trackingOrderId) showOrderTracking(trackingOrderId);
     }
+
+    if (state.currentView === 'checkout') {
+      const exploreContainer = els.checkoutPage?.querySelector('#checkoutExploreProducts');
+      if (exploreContainer) {
+        exploreContainer.innerHTML = renderCheckoutExploreProducts();
+        bindCheckoutExploreEvents();
+      }
+    }
   }
 
   async function loadTrendingProducts() {
@@ -6825,7 +6833,6 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         <div class="checkout-recommendations__header">
           <div class="checkout-recommendations__title-wrap">
             <span class="checkout-recommendations__title">BEST OFFERS</span>
-            <span class="checkout-recommendations__sub">Explore more</span>
           </div>
           <div class="checkout-recommendations__nav">
             <button type="button" class="checkout-rec-nav checkout-rec-nav--prev" aria-label="Previous items" data-action="rec-scroll-prev" hidden>‹</button>
@@ -6839,6 +6846,83 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
           </div>
         </div>
       </div>
+    `;
+  }
+
+  function renderCheckoutExploreProducts() {
+    const exploreProducts = (state.products || []).filter((product) => {
+      const activeVariants = (product.variants || []).filter((v) => Number(v.isActive ?? v.is_active ?? 1) === 1 && !v.deletedAt);
+      return activeVariants.length > 0;
+    });
+
+    if (!exploreProducts.length) return '';
+
+    const cardsHtml = exploreProducts.map((product) => {
+      const activeVariants = (product.variants || []).filter((v) => Number(v.isActive ?? v.is_active ?? 1) === 1 && !v.deletedAt);
+      const variant = getDefaultPurchasableVariant(product) || activeVariants[0];
+      if (!variant) return '';
+      const offerInfo = getVariantOfferDetails(variant, product);
+      const effectivePrice = offerInfo ? offerInfo.offerPrice : Number(variant.price || product.basePrice || 0);
+      const originalPrice = offerInfo
+        ? offerInfo.originalPrice
+        : (product.basePrice && Number(product.basePrice) > effectivePrice ? Number(product.basePrice) : null);
+      const discountLabel = offerInfo?.discountLabel
+        || (originalPrice && originalPrice > effectivePrice
+          ? `${Math.round(((originalPrice - effectivePrice) / originalPrice) * 100)}% OFF`
+          : '');
+      const imageUrl = getVariantImageUrl(variant, product) || product.images?.[0] || FALLBACK_PRODUCT_IMAGE;
+      const inStock = Number(variant.stock || 0) > 0;
+      const variantLabel = formatVariantDropdownLabel(variant);
+
+      return `
+        <article class="checkout-explore-card" data-explore-product-id="${product.id}" data-explore-variant-id="${variant.id}" tabindex="0" role="button" aria-label="View ${escapeHtml(product.name)}">
+          <div class="checkout-explore-card__img-wrap">
+            ${discountLabel ? `<span class="checkout-explore-card__badge">${escapeHtml(discountLabel)}</span>` : ''}
+            <img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(product.name)}" loading="lazy" />
+          </div>
+          <div class="checkout-explore-card__body">
+            <span class="checkout-explore-card__cat">${escapeHtml(product.category || variantLabel || 'Wellness')}</span>
+            <h3 class="checkout-explore-card__title" title="${escapeHtml(product.name)}">${escapeHtml(product.name)}</h3>
+            <div class="checkout-explore-card__pricing">
+              <span class="checkout-explore-card__price">${formatCheckoutMoney(effectivePrice)}</span>
+              ${originalPrice && originalPrice > effectivePrice ? `<del class="checkout-explore-card__orig">${formatCheckoutMoney(originalPrice)}</del>` : ''}
+            </div>
+            <div class="checkout-explore-card__actions">
+              <button type="button" class="checkout-explore-card__view-btn" data-explore-view-product="${product.id}" data-explore-view-variant="${variant.id}">View</button>
+              <button type="button" class="checkout-explore-card__add-btn" data-checkout-explore-add-variant="${variant.id}" data-checkout-explore-add-product="${product.id}" ${inStock ? '' : 'disabled'}>
+                ${inStock ? '+ Add' : 'Out of stock'}
+              </button>
+            </div>
+          </div>
+        </article>
+      `;
+    }).join('');
+
+    // Repeat cards inside each group so a single group always exceeds the widest desktop viewport (1440px+)
+    const repeatCount = Math.max(1, Math.ceil(8 / exploreProducts.length));
+    const groupCardsHtml = cardsHtml.repeat(repeatCount);
+    const totalCardsPerGroup = exploreProducts.length * repeatCount;
+    const durationSec = Math.max(24, totalCardsPerGroup * 4.5);
+
+    return `
+      <section class="checkout-explore" aria-label="Explore products">
+        <div class="checkout-explore__header">
+          <div>
+            <h2 class="checkout-explore__title">Explore Products</h2>
+            <p class="checkout-explore__subtitle">Browse our wellness collection or add items to your order</p>
+          </div>
+        </div>
+        <div class="checkout-explore__marquee-wrap">
+          <div class="checkout-explore__track" style="--checkout-explore-duration: ${durationSec}s;">
+            <div class="checkout-explore__group">
+              ${groupCardsHtml}
+            </div>
+            <div class="checkout-explore__group" aria-hidden="true">
+              ${groupCardsHtml}
+            </div>
+          </div>
+        </div>
+      </section>
     `;
   }
 
@@ -7396,6 +7480,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
 
     els.checkoutPage.innerHTML = `
       <div class="shopify-checkout__inner">
+        ${renderCheckoutSummary()}
         <form id="shopifyCheckoutForm" class="shopify-checkout-form" novalidate>
           <section class="shopify-section shopify-section--contact">
             <div class="shopify-section__head">
@@ -7456,8 +7541,8 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
             <a href="/refund/" target="_blank" style="color:#ae5431;text-decoration:underline;">Return &amp; Warranty Policy</a> (7-Day shipment-damage returns; 6-Month parts warranty).
           </div>
         </form>
-        ${renderCheckoutSummary()}
       </div>
+      <div id="checkoutExploreProducts">${renderCheckoutExploreProducts()}</div>
     `;
     bindCheckoutPageEvents();
   }
@@ -7471,6 +7556,8 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       loadMerchProducts().then(() => {
         if (state.currentView === 'checkout') renderCheckoutPage();
       });
+    } else {
+      loadMerchProducts();
     }
     if (customer || address || !state.checkoutDraft) {
       state.checkoutDraft = buildCheckoutDraft(customer || getAuthenticatedCheckoutCustomer(), address || serializeAddress(getDefaultAddress()));
@@ -7826,6 +7913,62 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         track.scrollBy({ left: 180, behavior: 'smooth' });
       });
     }
+
+    bindCheckoutExploreEvents();
+  }
+
+  function bindCheckoutExploreEvents() {
+    const exploreContainer = els.checkoutPage?.querySelector('#checkoutExploreProducts');
+    if (!exploreContainer) return;
+
+    exploreContainer.querySelectorAll('.checkout-explore-card').forEach((card) => {
+      card.addEventListener('click', (event) => {
+        if (event.target.closest('[data-checkout-explore-add-variant]')) return;
+        const productId = Number(card.dataset.exploreProductId);
+        const variantId = Number(card.dataset.exploreVariantId);
+        if (productId) {
+          showProductDetail(productId, variantId || null);
+        }
+      });
+      card.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          if (event.target.closest('button')) return;
+          event.preventDefault();
+          const productId = Number(card.dataset.exploreProductId);
+          const variantId = Number(card.dataset.exploreVariantId);
+          if (productId) {
+            showProductDetail(productId, variantId || null);
+          }
+        }
+      });
+    });
+
+    exploreContainer.querySelectorAll('[data-checkout-explore-add-variant]').forEach((button) => {
+      button.addEventListener('click', async (event) => {
+        event.stopPropagation();
+        const variantId = Number(button.dataset.checkoutExploreAddVariant);
+        const productId = Number(button.dataset.checkoutExploreAddProduct);
+        const product = (state.products || []).find((p) => Number(p.id) === productId)
+          || (state.products || []).find((p) => (p.variants || []).some((v) => Number(v.id) === variantId));
+        if (!product || !variantId) return;
+
+        const form = els.checkoutPage?.querySelector('#shopifyCheckoutForm');
+        if (form) state.checkoutDraft = getCheckoutDraftFromForm(form);
+
+        button.disabled = true;
+        button.textContent = 'Adding...';
+        const hadCoupon = Boolean(state.merchCouponCode);
+        const added = addToCart(variantId, 1, product, { openDrawerAfterAdd: false, preserveCoupon: hadCoupon, isBundle: false });
+        if (added) {
+          if (hadCoupon) await applyMerchCouponFromCart({ silent: true });
+          renderCheckoutPage();
+          showCheckoutToast(`Added ${product.name} to order`);
+        } else {
+          button.disabled = false;
+          button.textContent = '+ Add';
+        }
+      });
+    });
   }
 
   async function applyMerchCouponFromCheckout() {
