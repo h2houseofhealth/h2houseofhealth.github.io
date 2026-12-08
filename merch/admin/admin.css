@@ -2635,12 +2635,16 @@ a {
     inset: 0 auto 0 0;
     width: min(90vw, var(--admin-sidebar-width));
     transform: translateX(-102%);
-    transition: transform 0.26s ease;
+    visibility: hidden;
+    pointer-events: none;
+    transition: transform 0.26s ease, visibility 0.26s ease;
     box-shadow: 20px 0 54px rgba(0, 0, 0, 0.16);
   }
 
   body.admin-sidebar-open .admin-sidebar {
     transform: translateX(0);
+    visibility: visible;
+    pointer-events: auto;
   }
 
   .admin-sidebar__close,
@@ -2865,7 +2869,6 @@ body.merch-admin-page {
   font-family: "DM Sans", Arial, sans-serif;
 }
 
-.admin-shell { grid-template-columns: var(--admin-sidebar-width) minmax(0, 1fr); }
 .admin-sidebar {
   padding: 22px 15px 24px;
   background: rgba(255, 250, 246, 0.72);
@@ -4259,4 +4262,96 @@ textarea,
   .admin-inf-commission-grid {
     grid-template-columns: 1fr;
   }
+}
+
+.admin-boot-fallback,
+.admin-view-error {
+  padding: 36px 24px;
+  text-align: center;
+  max-width: 640px;
+  margin: 32px auto;
+  background: #ffffff;
+  border-radius: 16px;
+  border: 1px solid rgba(200, 101, 45, 0.18);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.06);
+}
+
+.admin-view-error {
+  border-color: #fecaca;
+}
+
+.admin-view-error__icon {
+  font-size: 38px;
+  margin-bottom: 10px;
+  line-height: 1;
+}
+
+.admin-boot-fallback h3,
+.admin-view-error h3 {
+  margin: 0 0 8px;
+  color: var(--admin-text);
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.admin-view-error h3 {
+  color: #991b1b;
+}
+
+.admin-boot-fallback p,
+.admin-view-error p {
+  margin: 0 0 16px;
+  color: var(--admin-muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.admin-view-error__detail {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  padding: 12px;
+  text-align: left;
+  font-family: monospace;
+  font-size: 12px;
+  color: #991b1b;
+  word-break: break-word;
+  margin-bottom: 20px;
+}
+
+.admin-view-error__actions {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.admin-api-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-radius: 12px;
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  color: #991b1b;
+  font-size: 13px;
+}
+
+.admin-api-banner__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.admin-api-banner__text strong {
+  font-size: 13px;
+}
+
+.admin-api-banner__text span {
+  color: #7f1d1d;
+  word-break: break-word;
 }
