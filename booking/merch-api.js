@@ -8311,6 +8311,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       bundleCount,
       extraBottles,
       extraMists,
+      bundleSubtotalPaise: Math.round(bundleCount * (bottleAvg + mistAvg)),
       bundleDiscountPaise: Math.round(bundleCount * (bottleAvg + mistAvg) * RYAN_BUNDLE_DISCOUNT_PCT / 100),
       individualDiscountPaise: Math.round((extraBottles * bottleAvg + extraMists * mistAvg) * RYAN_INDIVIDUAL_DISCOUNT_PCT / 100),
       commissionPaise: bottleQty * RYAN_BOTTLE_COMMISSION_PAISE + mistQty * RYAN_MIST_COMMISSION_PAISE,
@@ -9017,8 +9018,14 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     return { total, byProduct: lineCommissions };
   }
 
+  const MERCH_BUNDLE_DISCOUNT_PAISE = 2000 * 100;
+
   function getMerchBundleDiscountPaise(bundleCode, items = []) {
-    return getRyanPricing(items).bundleDiscountPaise; // 15% off each bottle+mist pair
+    const pricing = getRyanPricing(items);
+    const bundleCount = Math.max(0, Number(pricing.bundleCount || 0));
+    if (bundleCount <= 0) return 0;
+    const pairSubtotalPaise = Math.max(0, Math.round(Number(pricing.bundleSubtotalPaise || 0)));
+    return Math.min(pairSubtotalPaise, bundleCount * MERCH_BUNDLE_DISCOUNT_PAISE);
   }
 
   function recordMerchCouponRedemption(payload) {
