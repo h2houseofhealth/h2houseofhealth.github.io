@@ -1639,8 +1639,31 @@ function getWishlistProductPrice(item) {
     }
   }
 
+  const ADDRESS_TYPE_OPTIONS = [
+    { value: 'Home', label: 'Home' },
+    { value: 'Work / Office', label: 'Work / Office' },
+    { value: 'Other', label: 'Other' },
+  ];
+
+  function normalizeAddressType(rawType = '', fallbackLabel = '') {
+    const candidates = [rawType, fallbackLabel];
+    for (const candidate of candidates) {
+      const normalized = String(candidate || '').trim().toLowerCase();
+      if (normalized === 'home') return 'Home';
+      if (normalized === 'work' || normalized === 'office' || normalized === 'work / office' || normalized === 'work/office') {
+        return 'Work / Office';
+      }
+      if (normalized === 'other') return 'Other';
+    }
+    return '';
+  }
+
+  function getAddressTypeDisplay(address) {
+    return normalizeAddressType(address?.addressType, address?.label) || 'Other';
+  }
+
   function getAddressLabel(address) {
-    return String(address?.label || address?.recipientName || 'Shipping Address').trim();
+    return getAddressTypeDisplay(address);
   }
 
   function getDefaultAddress() {
@@ -1652,9 +1675,11 @@ function getWishlistProductPrice(item) {
     if (!address) return {};
     return {
       id: address.id || null,
-      label: address.label || '',
+      label: getAddressTypeDisplay(address),
+      addressType: getAddressTypeDisplay(address),
       recipientName: address.recipientName || '',
       phone: address.phone || '',
+      alternatePhone: address.alternatePhone || '',
       line1: address.line1 || '',
       line2: address.line2 || '',
       city: address.city || '',
@@ -1815,17 +1840,20 @@ function getWishlistProductPrice(item) {
     `;
   }
 
+  function renderAccordionChevron() {
+    return `
+      <svg class="accordion-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <polyline points="6 9 12 15 18 9"></polyline>
+      </svg>
+    `;
+  }
+
   function renderReplacementPolicyAccordion(product = null) {
     const isHoodie = product ? isHoodieProduct(product) : false;
     const warrantyHtml = isHoodie ? '' : `
             <h3>6-Month Parts Warranty</h3>
             <p>Replacement of eligible mechanical and electronic product parts is covered by a 6-month parts warranty.</p>
     `;
-    const bottleDisclaimerHtml = (product && !isHoodie) ? `
-            <div style="margin-top:10px;padding:8px 10px;background:#fff8f5;border-left:3px solid #ae5431;border-radius:4px;font-size:12px;color:#4b5563;line-height:1.45;">
-              <strong style="color:#111;">Bottle Color Disclaimer:</strong> The color of the bottle may vary depending on availability. Customers may receive the bottle in any available color, and a specific color cannot be guaranteed. Product images are for illustrative purposes only.
-            </div>
-    ` : '';
     return `
       <div class="replacement-policy-accordion">
         <button class="replacement-policy-accordion__button" id="replacementPolicyButton" type="button" aria-expanded="false" aria-controls="replacementPolicyContent">
@@ -1838,13 +1866,12 @@ function getWishlistProductPrice(item) {
             </svg>
             <span>${isHoodie ? '7-Day Return Policy (Shipment Damage)' : '7-Day Return &amp; 6-Month Parts Warranty'}</span>
           </span>
-          <span class="replacement-policy-accordion__toggle" aria-hidden="true">+</span>
+          <span class="replacement-policy-accordion__toggle" aria-hidden="true">${renderAccordionChevron()}</span>
         </button>
         <div class="replacement-policy-accordion__content" id="replacementPolicyContent" aria-hidden="true">
           <div class="replacement-policy-accordion__body">
             <p><strong>7-Day Return:</strong> A product can be returned within 7 days of delivery only if it arrives damaged or is not working due to a shipment/transport issue. This is not a general return policy and does not apply to change of mind.</p>
             ${warrantyHtml}
-            ${bottleDisclaimerHtml}
             <p><a href="/refund/" target="_blank" style="color:#ae5431;text-decoration:underline;font-weight:600;">View full return &amp; warranty policy &rarr;</a></p>
           </div>
         </div>
@@ -3528,6 +3555,8 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
   window.closeCart = closeCart;
   window.closeCartDrawer = closeCart;
   window.openAccountDrawer = openAccountDrawer;
+  window.openSearch = openSearch;
+  window.closeSearch = closeSearch;
   window.closeAccountDrawer = closeAccountDrawer;
 
   function getMerchantProfile() {
@@ -4190,22 +4219,35 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         ${state.accountAddressFormMode ? renderAddressForm(editingAddress) : ''}
         ${state.accountAddressMessage ? `<p class="account-success-message" role="alert">${escapeHtml(state.accountAddressMessage)}</p>` : ''}
         ${addresses.length ? `
-          <div class="account-list">
-            ${addresses.map((address) => `
-              <article class="account-list__item">
-                <div>
-                  <strong>${escapeHtml(address.label || address.recipientName || 'Address')}</strong>
-                  <p>${escapeHtml(getAddressSummary(address))}</p>
-                  <p>${escapeHtml([address.recipientName, address.phone].filter(Boolean).join(' · '))}</p>
+          <div class="account-list account-address-list">
+            ${addresses.map((address) => {
+              const addressId = getAddressId(address);
+              const addressType = getAddressTypeDisplay(address);
+              const recipientName = String(address.recipientName || 'Recipient').trim();
+              const primaryPhone = String(address.phone || '').trim();
+              const alternatePhone = String(address.alternatePhone || '').trim();
+              return `
+              <article class="account-list__item account-address-card${address.isDefault ? ' is-default' : ''}">
+                <div class="account-address-card__header">
+                  <div class="account-address-card__title-group">
+                    <strong class="account-address-card__name">${escapeHtml(recipientName)}</strong>
+                    <span class="account-address-badge account-address-badge--type">${escapeHtml(addressType)}</span>
+                  </div>
+                  ${address.isDefault ? '<span class="account-address-badge account-address-badge--default">Default</span>' : ''}
                 </div>
-                <div class="account-item-actions">
-                  <span>${address.isDefault ? 'Default' : escapeHtml(address.country || 'India')}</span>
-                  <button type="button" data-account-action="edit-address" data-address-id="${escapeHtml(getAddressId(address))}">Edit</button>
-                  <button type="button" data-account-action="delete-address" data-address-id="${escapeHtml(getAddressId(address))}">Delete</button>
-                  ${address.isDefault ? '' : `<button type="button" data-account-action="default-address" data-address-id="${escapeHtml(getAddressId(address))}">Mark as Default</button>`}
+                <p class="account-address-card__summary">${escapeHtml(getAddressSummary(address))}</p>
+                <div class="account-address-card__phones">
+                  ${primaryPhone ? `<p class="account-address-card__phone"><strong>Phone:</strong> ${escapeHtml(primaryPhone)}</p>` : ''}
+                  ${alternatePhone ? `<p class="account-address-card__phone account-address-card__phone--alt"><strong>Alternate:</strong> ${escapeHtml(alternatePhone)}</p>` : ''}
+                </div>
+                <div class="account-item-actions account-address-card__actions">
+                  <button type="button" data-account-action="edit-address" data-address-id="${escapeHtml(addressId)}">Edit</button>
+                  <button type="button" data-account-action="delete-address" data-address-id="${escapeHtml(addressId)}">Delete</button>
+                  ${address.isDefault ? '' : `<button type="button" class="account-address-card__default-btn" data-account-action="default-address" data-address-id="${escapeHtml(addressId)}">Mark as Default</button>`}
                 </div>
               </article>
-            `).join('')}
+            `;
+            }).join('')}
           </div>
         ` : `
           <div class="account-empty-state">
@@ -4407,7 +4449,9 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
   function renderAddressForm(address = null) {
     const isEdit = state.accountAddressFormMode === 'edit';
     const value = (key, fallback = '') => escapeHtml(String(address?.[key] || fallback));
+    const selectedAddressType = normalizeAddressType(address?.addressType, address?.label) || (isEdit ? 'Other' : 'Home');
     const phoneParsed = parseCheckoutPhone(address?.phone || '');
+    const altPhoneParsed = parseCheckoutPhone(address?.alternatePhone || '');
     const currentCountry = normalizeCheckoutCountry(address?.country || 'India');
     const isIndia = currentCountry === 'India';
     const isUS = currentCountry === 'United States';
@@ -4416,21 +4460,37 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     return `
       <form class="account-form account-form--address" id="accountAddressForm">
         <div class="account-form__grid">
-          <label class="account-field">
-            <span>Label</span>
-            <input name="label" type="text" value="${value('label', isEdit ? 'Home' : '')}" placeholder="Home" />
+          <div class="account-field account-field--wide">
+            <span>Address Type</span>
+            <div class="address-type-selector" role="radiogroup" aria-label="Address Type">
+              ${ADDRESS_TYPE_OPTIONS.map((option) => `
+                <label class="address-type-chip">
+                  <input type="radio" name="addressType" value="${escapeHtml(option.value)}" ${selectedAddressType === option.value ? 'checked' : ''} />
+                  <span>${escapeHtml(option.label)}</span>
+                </label>
+              `).join('')}
+            </div>
+          </div>
+          <label class="account-field account-field--wide">
+            <span>Recipient Name</span>
+            <input name="recipientName" type="text" value="${value('recipientName')}" autocomplete="name" placeholder="Full name" required />
           </label>
-          <label class="account-field">
-            <span>Recipient</span>
-            <input name="recipientName" type="text" value="${value('recipientName')}" autocomplete="name" required />
-          </label>
-          <label class="account-field">
+          <label class="account-field account-field--wide">
             <span>Mobile Number</span>
             <div class="checkout-phone-control">
-              <select name="phoneCountryCode" aria-label="Phone country code" autocomplete="tel-country-code">
+              <select name="phoneCountryCode" aria-label="Primary phone country code" autocomplete="tel-country-code">
                 ${CHECKOUT_PHONE_COUNTRY_CODES.map((option) => `<option value="${escapeHtml(option.value)}" ${option.value === phoneParsed.countryCode ? 'selected' : ''}>${escapeHtml(option.label)}</option>`).join('')}
               </select>
-              <input name="phone" type="tel" inputmode="numeric" maxlength="15" value="${escapeHtml(phoneParsed.localNumber)}" autocomplete="tel-national" placeholder="Mobile number" required />
+              <input name="phone" type="tel" inputmode="numeric" maxlength="15" value="${escapeHtml(phoneParsed.localNumber)}" autocomplete="tel-national" placeholder="Primary mobile number" required />
+            </div>
+          </label>
+          <label class="account-field account-field--wide">
+            <span>Alternate Mobile Number <small class="account-field__optional">(Optional)</small></span>
+            <div class="checkout-phone-control">
+              <select name="altPhoneCountryCode" aria-label="Alternate phone country code" autocomplete="tel-country-code">
+                ${CHECKOUT_PHONE_COUNTRY_CODES.map((option) => `<option value="${escapeHtml(option.value)}" ${option.value === altPhoneParsed.countryCode ? 'selected' : ''}>${escapeHtml(option.label)}</option>`).join('')}
+              </select>
+              <input name="alternatePhone" type="tel" inputmode="numeric" maxlength="15" value="${escapeHtml(altPhoneParsed.localNumber)}" autocomplete="tel-national" placeholder="Alternate number (optional)" />
             </div>
           </label>
           <label class="account-field account-field--wide">
@@ -5393,12 +5453,21 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     const phoneCountryCode = String(formData.get('phoneCountryCode') || '').trim();
     const rawPhone = String(formData.get('phone') || '').trim();
     const phone = phoneCountryCode ? formatE164Phone(rawPhone, phoneCountryCode) : rawPhone;
+    const altPhoneCountryCode = String(formData.get('altPhoneCountryCode') || '').trim();
+    const rawAltPhone = String(formData.get('alternatePhone') || '').trim();
+    const alternatePhone = rawAltPhone
+      ? (altPhoneCountryCode ? formatE164Phone(rawAltPhone, altPhoneCountryCode) : rawAltPhone)
+      : '';
+    const addressType = normalizeAddressType(formData.get('addressType')) || 'Home';
 
     return {
-      label: String(formData.get('label') || '').trim(),
+      label: addressType,
+      addressType,
       recipientName: String(formData.get('recipientName') || '').trim(),
       phone,
       phoneCountryCode: phoneCountryCode || (parseCheckoutPhone(phone).countryCode),
+      alternatePhone,
+      altPhoneCountryCode: altPhoneCountryCode || (rawAltPhone ? parseCheckoutPhone(alternatePhone).countryCode : '+91'),
       line1: String(formData.get('line1') || '').trim(),
       line2: String(formData.get('line2') || '').trim(),
       city: String(formData.get('city') || '').trim(),
@@ -5424,6 +5493,11 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     }
     if (!isValidPhoneNumber(payload.phone, payload.phoneCountryCode)) {
       state.accountAddressMessage = getPhoneErrorMessage(payload.phoneCountryCode);
+      renderAccountDrawer();
+      return;
+    }
+    if (payload.alternatePhone && !isValidPhoneNumber(payload.alternatePhone, payload.altPhoneCountryCode)) {
+      state.accountAddressMessage = `Alternate number: ${getPhoneErrorMessage(payload.altPhoneCountryCode)}`;
       renderAccountDrawer();
       return;
     }
@@ -6106,9 +6180,46 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     const variant = state.selectedVariant;
     const isHoodie = isHoodieProduct(product);
     const offerInfo = getVariantOfferDetails(variant, product);
+    const isCombo = Boolean(product.isCombo && Array.isArray(product.comboItems) && product.comboItems.length);
+    const getComboItemDisplayInfo = (item) => {
+      const matchedProduct = state.products.find((p) => Number(p.id) === Number(item.productId));
+      const probe = {
+        name: item.productName || item.name || matchedProduct?.name || '',
+        slug: item.productSlug || matchedProduct?.slug || '',
+        category: item.productCategory || matchedProduct?.category || '',
+      };
+      const isBottle = isBottleProduct(probe);
+      const isMist = isMistProduct(probe);
+      const matchedVariant = matchedProduct?.variants?.find((v) => Number(v.id) === Number(item.variantId))
+        || matchedProduct?.variants?.[0];
+      const size = String(
+        item.size || matchedVariant?.size || (isBottle ? '460ml' : (isMist ? '13ml' : ''))
+      ).trim();
+      const description = String(
+        item.productDescription
+        || (isBottle ? 'Portable PEM/SPE electrolysis bottle. Generates hydrogen-rich water in 5 minutes. BPA-free, USB-C rechargeable.' : '')
+        || matchedProduct?.description
+        || (isMist ? 'Compact hydrogen mist spray for skin rejuvenation. Antioxidant-rich hydrogen water delivery.' : '')
+      ).trim();
+      return { size, description, category: probe.category };
+    };
     const productDescription = isBottleProduct(product)
       ? 'Portable PEM/SPE electrolysis bottle. Generates hydrogen-rich water in 5 minutes. BPA-free, USB-C rechargeable.'
       : product.description;
+    const comboDescriptionHtml = isCombo ? (() => {
+      const seen = new Set();
+      const itemLines = product.comboItems.map((item) => {
+        const key = String(item.productId || item.productName || '').toLowerCase();
+        if (seen.has(key)) return '';
+        seen.add(key);
+        const info = getComboItemDisplayInfo(item);
+        if (!info.description) return '';
+        const title = `${item.productName}${info.size ? ` (${info.size})` : ''}`;
+        return `<p><strong>${escapeHtml(title)}:</strong> ${escapeHtml(info.description)}</p>`;
+      }).filter(Boolean).join('');
+      const baseLine = productDescription ? `<p>${escapeHtml(productDescription)}</p>` : '';
+      return `<div class="detail-description detail-description--combo">${baseLine}${itemLines}</div>`;
+    })() : `<p class="detail-description">${escapeHtml(productDescription)}</p>`;
 
     // Get unique sizes and colors
     const sizes = [...new Set(product.variants.map(v => v.size).filter(Boolean))];
@@ -6130,16 +6241,16 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       ` : `
         <p class="detail-price">${formatPrice(variant.price)}</p>
       `}
-      <p class="detail-description">${escapeHtml(productDescription)}</p>
-      ${product.isCombo && Array.isArray(product.comboItems) && product.comboItems.length ? `
+      ${comboDescriptionHtml}
+      ${isCombo ? `
         <div class="combo-product-details">
           <strong>Included in this combo</strong>
           <div class="combo-product-details__items">
-            ${product.comboItems.map((item) => { const fallback = getProductFallbackImage({ ...item, name: item.productName || item.name, category: item.category || (String(item.productName || '').toLowerCase().includes('bottle') ? 'bottles' : String(item.productName || '').toLowerCase().includes('mist') ? 'sprays' : '') }); const image = normalizeProductImageUrl(item.imageUrl || fallback); return `<div class="combo-product-details__item"><img src="${escapeHtml(image)}" alt="" onerror="this.onerror=null;this.src='${escapeHtml(fallback)}';" /><span>${escapeHtml(item.productName)}<small>${escapeHtml([item.size, item.color].filter(Boolean).join(' / ') || item.sku || 'Default variant')}</small></span></div>`; }).join('')}
+            ${product.comboItems.map((item) => { const info = getComboItemDisplayInfo(item); const fallback = getProductFallbackImage({ ...item, name: item.productName || item.name, category: info.category || (String(item.productName || '').toLowerCase().includes('bottle') ? 'bottles' : String(item.productName || '').toLowerCase().includes('mist') ? 'sprays' : '') }); const image = normalizeProductImageUrl(item.imageUrl || fallback); return `<div class="combo-product-details__item"><img src="${escapeHtml(image)}" alt="" onerror="this.onerror=null;this.src='${escapeHtml(fallback)}';" /><span>${escapeHtml(item.productName)}<small>${escapeHtml([info.size, item.color].filter(Boolean).join(' / ') || item.sku || 'Default variant')}</small></span></div>`; }).join('')}
           </div>
         </div>
       ` : ''}
-      ${Object.keys(getProductSpecifications(product, variant)).length ? '<button class="more-details-button" id="moreDetailsButton" type="button" aria-expanded="false" aria-controls="productSpecifications">More details <span aria-hidden="true">＋</span></button>' : ''}
+      ${Object.keys(getProductSpecifications(product, variant)).length ? `<button class="more-details-button" id="moreDetailsButton" type="button" aria-expanded="false" aria-controls="productSpecifications">More details <span class="more-details-button__toggle" aria-hidden="true">${renderAccordionChevron()}</span></button>` : ''}
       ${renderProductSpecifications(product, variant)}
 
       ${sizes.length > 0 ? `
@@ -6207,7 +6318,6 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       const isOpen = !specificationsPanel.hidden;
       specificationsPanel.hidden = isOpen;
       moreDetailsButton.setAttribute('aria-expanded', String(!isOpen));
-      moreDetailsButton.querySelector('span').textContent = isOpen ? '＋' : '−';
     });
 
     const replacementPolicyButton = document.getElementById('replacementPolicyButton');
@@ -6217,7 +6327,6 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       replacementPolicyButton.setAttribute('aria-expanded', String(!isOpen));
       replacementPolicyContent?.setAttribute('aria-hidden', String(isOpen));
       replacementPolicyButton.closest('.replacement-policy-accordion')?.classList.toggle('is-open', !isOpen);
-      replacementPolicyButton.querySelector('.replacement-policy-accordion__toggle').textContent = isOpen ? '+' : '−';
     });
 
     // Bind variant selectors
@@ -6445,9 +6554,11 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     if (!target || !target.name) return;
     const name = target.name;
 
-    if (name === 'phone' || name === 'mobile') {
+    if (name === 'phone' || name === 'mobile' || name === 'alternatePhone') {
       const form = target.form;
-      const phoneCountryCode = form?.elements?.phoneCountryCode?.value || form?.elements?.mobileCountryCode?.value || state.checkoutDraft?.phoneCountryCode || '+91';
+      const phoneCountryCode = name === 'alternatePhone'
+        ? (form?.elements?.altPhoneCountryCode?.value || '+91')
+        : (form?.elements?.phoneCountryCode?.value || form?.elements?.mobileCountryCode?.value || state.checkoutDraft?.phoneCountryCode || '+91');
       const maxLen = (phoneCountryCode === '+91' || phoneCountryCode === '+1') ? 10 : (phoneCountryCode === '+44' ? 11 : 15);
       target.value = target.value.replace(/\D/g, '').slice(0, maxLen);
     } else if (name === 'postalCode') {
@@ -8384,25 +8495,10 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     });
   }
 
-  // â”€â”€â”€ Razorpay Checkout Flow â”€â”€â”€
-  async function initiateCheckout({ directToCheckout = false } = {}) {
+  // ─── Razorpay Checkout Flow ───
+  async function initiateCheckout() {
     if (!state.authResolved) {
       await loadCustomerContext();
-    }
-
-    if (state.currentUser && !directToCheckout) {
-      const defaultAddress = getDefaultAddress();
-      const customer = getAuthenticatedCheckoutCustomer(defaultAddress);
-      if (!customer.name || !customer.phone) {
-        openCheckoutAddAddressModal({
-          title: 'Complete your details',
-          helpText: 'Add your name, phone, address, and pincode to continue checkout.',
-        });
-        return;
-      }
-
-      openAuthenticatedCheckoutAddressModal();
-      return;
     }
 
     showCheckoutPage();

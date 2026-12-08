@@ -2345,31 +2345,30 @@
                               Availability
                               
                             </div>
-                            <div class='facets__summary-icon'>
+                            <div class='facets__summary-icon' style='color:#AE5431;'>
                               <svg
-	class='icon icon-minus'
-	width='24'
-	height='24'
+	class='icon icon-chevron'
+	width='16'
+	height='16'
 	viewBox='0 0 24 24'
 	fill='none'
+	stroke='currentColor'
+	stroke-width='2.2'
+	stroke-linecap='round'
+	stroke-linejoin='round'
 	xmlns='http://www.w3.org/2000/svg'
+	aria-hidden='true'
+	style='transition:transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);'
 >
-	<path d="M11.0891 12.9102H6.66602V11.7564H11.0891L12.2429 11.7563L16.666 11.7564V12.9102H12.2429H11.0891Z" fill="currentColor"/>
-</svg>
-
-                              <svg
-	class=' icon-plus'
-	width='12'
-	height='12'
-	viewBox='0 0 12 12'
-	fill='none'
-	xmlns='http://www.w3.org/2000/svg'
->
-	<rect x="5" width="2" height="12" rx="1" fill="currentColor"/>
-	<rect x="12" y="5" width="2" height="12" rx="1" transform="rotate(90 12 5)" fill="currentColor"/>
+	<polyline points="6 9 12 15 18 9"/>
 </svg>
 
                             </div>
+                            <style>
+                              details[open] > .facets__summary .facets__summary-icon .icon-chevron {
+                                transform: rotate(180deg);
+                              }
+                            </style>
                           </div>
                         </summary>
                         <div
