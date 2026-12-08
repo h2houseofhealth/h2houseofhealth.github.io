@@ -12,7 +12,7 @@
     <link rel="icon" type="image/png" href="/booking/assets/brand/H2_icon.png" />
     <link rel="stylesheet" href="/booking/styles.css" />
     <link rel="stylesheet" href="../styles.css" />
-    <link rel="stylesheet" href="admin.css?v=20261201-influencer-redesign-v1" />
+    <link rel="stylesheet" href="admin.css?v=20261207-admin-resilience" />
   </head>
   <body class="merch-page merch-admin-page">
     <div class="admin-shell">
@@ -91,7 +91,13 @@
         </header>
 
         <main class="admin-content" id="adminContent">
-          <section class="admin-view is-active" data-view="dashboard" id="dashboardView"></section>
+          <section class="admin-view is-active" data-view="dashboard" id="dashboardView">
+            <div class="admin-boot-fallback" id="adminBootFallback">
+              <p class="admin-kicker">House Merch Admin</p>
+              <h3>Loading dashboard...</h3>
+              <p>Connecting to the store API and verifying your admin session.</p>
+            </div>
+          </section>
           <section class="admin-view" data-view="products" id="productsView"></section>
           <section class="admin-view" data-view="trash" id="trashView"></section>
           <section class="admin-view" data-view="offers" id="offersView"></section>
@@ -113,6 +119,31 @@
 
     <div class="admin-toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
 
-    <script src="admin.js?v=20261204-combo-paise-fix"></script>
+    <script defer src="admin.js?v=20261208-admin-split5"></script>
+    <script defer src="admin-panels.js?v=20261208-admin-split5"></script>
+    <script defer src="admin-actions.js?v=20261208-admin-split5"></script>
+    <noscript>
+      <style>#adminBootFallback { display: none; }</style>
+      <div class="admin-view-error" style="margin:24px auto;">
+        <h3>JavaScript is required</h3>
+        <p>Enable JavaScript to use the House Merch Admin portal.</p>
+      </div>
+    </noscript>
+    <script>
+      document.addEventListener('DOMContentLoaded', function () {
+        if (window.__H2MerchAdminLoaded) return;
+        var host = document.getElementById('dashboardView') || document.getElementById('adminContent');
+        if (!host) return;
+        host.innerHTML =
+          '<div class="admin-view-error">' +
+            '<div class="admin-view-error__icon" aria-hidden="true">&#9888;&#65039;</div>' +
+            '<h3>Unable to initialize Merch Admin</h3>' +
+            '<p>The admin application script failed to load or parse cleanly. Check the browser console for details and reload the page.</p>' +
+            '<div class="admin-view-error__actions">' +
+              '<button type="button" class="admin-btn admin-btn--primary" onclick="location.reload()">Reload Page</button>' +
+            '</div>' +
+          '</div>';
+      });
+    </script>
   </body>
 </html>

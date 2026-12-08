@@ -2505,12 +2505,18 @@ function getWishlistProductPrice(item) {
 
     state.merchCouponLoading = true;
     try {
+      const checkoutEmailInput = document.querySelector('#checkoutPage input[name="email"]');
+      const checkoutPhoneInput = document.querySelector('#checkoutPage input[name="phone"]');
+      const customerEmail = String(state.checkoutDraft?.email || checkoutEmailInput?.value || state.currentUser?.email || '').trim().toLowerCase();
+      const customerPhone = String(state.checkoutDraft?.phone || checkoutPhoneInput?.value || state.currentUser?.mobile || '').trim();
       const result = await api('/api/merch/preview-coupon', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           couponCode: code,
           bundleCode: state.merchBundleCode || '',
+          customerEmail,
+          customerPhone,
           subtotalAmountPaise: Math.round(getCartTotal() * 100),
           productIds: state.cart.map((item) => Number(item.productId)).filter(Boolean),
           productLineTotals: state.cart.reduce((totals, item) => {
@@ -2608,15 +2614,16 @@ function getWishlistProductPrice(item) {
     const cartAvailableCoupons = document.getElementById('cartAvailableCoupons');
     if (cartAvailableCoupons) {
       const publicCoupons = (state.availableCoupons || []).filter(isPublicMerchCoupon);
-      const ffCouponCode = (state.campaignAttribution?.attributionType === 'friends_family' && state.campaignAttribution?.couponCode)
+      const trackedAttrType = state.campaignAttribution?.attributionType;
+      const trackedCouponCode = (['friends_family', 'private'].includes(trackedAttrType) && state.campaignAttribution?.couponCode)
         ? state.campaignAttribution.couponCode
         : null;
       const coupons = [...publicCoupons];
-      if (ffCouponCode && !coupons.some((c) => String(c.code).toUpperCase() === String(ffCouponCode).toUpperCase())) {
+      if (trackedCouponCode && !coupons.some((c) => String(c.code).toUpperCase() === String(trackedCouponCode).toUpperCase())) {
         coupons.unshift({
-          code: ffCouponCode,
-          couponCategory: 'friends_family',
-          description: 'Friends & Family special offer',
+          code: trackedCouponCode,
+          couponCategory: trackedAttrType === 'private' ? 'private' : (trackedAttrType === 'public' ? 'public' : 'friends_family'),
+          description: trackedAttrType === 'private' ? 'Exclusive private offer' : (trackedAttrType === 'public' ? 'Public offer' : 'Friends & Family special offer'),
         });
       }
       cartAvailableCoupons.hidden = coupons.length === 0;
@@ -2624,8 +2631,8 @@ function getWishlistProductPrice(item) {
         <p class="cart-available-coupons__title">Available coupons</p>
         ${coupons.map((coupon) => `
           <button type="button" class="cart-available-coupon${String(coupon.code) === String(state.merchCouponCode) ? ' is-selected' : ''}" data-cart-coupon-code="${escapeHtml(coupon.code)}">
-            <span><strong>${escapeHtml(coupon.code)}</strong><small>${escapeHtml(coupon.couponCategory === 'friends_family' ? 'Friends & Family special offer' : coupon.couponCategory === 'festival' ? 'Festival coupon' : coupon.couponCategory === 'seasonal' ? 'Seasonal coupon' : 'Public coupon')}${coupon.description ? ` · ${escapeHtml(coupon.description)}` : ''}</small></span>
-            <b>${escapeHtml(coupon.couponCategory === 'friends_family' ? 'Special Discount' : getCouponDiscountLabel(coupon))}</b>
+            <span><strong>${escapeHtml(coupon.code)}</strong><small>${escapeHtml(coupon.couponCategory === 'friends_family' ? 'Friends & Family special offer' : coupon.couponCategory === 'private' ? 'Exclusive private offer' : coupon.couponCategory === 'festival' ? 'Festival coupon' : coupon.couponCategory === 'seasonal' ? 'Seasonal coupon' : 'Public coupon')}${coupon.description ? ` · ${escapeHtml(coupon.description)}` : ''}</small></span>
+            <b>${escapeHtml(['friends_family', 'private'].includes(coupon.couponCategory) ? 'Special Discount' : getCouponDiscountLabel(coupon))}</b>
           </button>
         `).join('')}
       ` : '';
@@ -8568,6 +8575,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     const paramSlug = urlParams.get('campaign') || urlParams.get('c');
     const paramCoupon = urlParams.get('coupon');
     const paramFfSlug = urlParams.get('ff_slug');
+    const paramTrackSlug = urlParams.get('track_slug');
 
     let attribution = null;
     const cookieMatch = document.cookie.match(/(?:^|;\s*)h2_campaign_attribution=([^;]+)/);
@@ -8615,8 +8623,8 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       } catch (err) {
         console.warn('[Campaign resolve error]:', err?.message || err);
       }
-    } else if (paramFfSlug || paramCoupon) {
-      if (!attribution || attribution.attributionType !== 'friends_family') {
+    } else if (paramFfSlug || (paramCoupon && !paramTrackSlug)) {
+      if (!attribution || !['friends_family', 'private', 'public', 'influencer'].includes(attribution.attributionType)) {
         attribution = {
           attributionType: 'friends_family',
           couponCode: paramCoupon || '',
@@ -8634,7 +8642,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     state.campaignAttribution = attribution;
 
     // Only auto-seed the target product if the user directly arrived via an active influencer campaign link
-    const isDirectCampaignLanding = Boolean(paramSlug) && attribution.attributionType !== 'friends_family';
+    const isDirectCampaignLanding = Boolean(paramSlug) && !['friends_family', 'private', 'public'].includes(attribution.attributionType);
     if (isDirectCampaignLanding && attribution.targetProductId && attribution.targetVariantId) {
       const targetProductId = Number(attribution.targetProductId);
       const targetVariantId = Number(attribution.targetVariantId);

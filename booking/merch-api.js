@@ -46,9 +46,11 @@ try {
 module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, JWT_SECRET, jwt, sendMerchEmail = null, couponHelpers = {}, merchImageUpload = null }) {
   const {
     normalizeCouponCode,
+    getCouponByCode,
     validateCouponForUser,
     recordCouponRedemption,
   } = couponHelpers;
+  const PRIVATE_TRACKING_PROOF_COOKIE = 'h2_private_coupon_proof';
 
   const shiprocket = new ShiprocketService();
 
@@ -1240,6 +1242,48 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     } catch (_) {}
   } catch (seedErr) {
     console.warn('[Seed Ryan Influencer Error]:', seedErr?.message || seedErr);
+  }
+
+  // Ensure every non-private Merch coupon (including influencer coupons) has a shareable tracking_slug
+  try {
+    const campaignRows = db.prepare('SELECT coupon_id, slug FROM merch_campaigns WHERE is_active = 1 AND coupon_id IS NOT NULL ORDER BY id DESC').all();
+    const campaignSlugByCouponId = new Map();
+    campaignRows.forEach((cr) => {
+      if (!campaignSlugByCouponId.has(Number(cr.coupon_id)) && cr.slug) {
+        campaignSlugByCouponId.set(Number(cr.coupon_id), String(cr.slug).trim());
+      }
+    });
+    const missingSlugRows = db.prepare(`
+      SELECT id, code
+      FROM coupons
+      WHERE portal = 'merch'
+        AND COALESCE(coupon_type, 'public') <> 'private'
+        AND (tracking_slug IS NULL OR TRIM(tracking_slug) = '')
+    `).all();
+    for (const row of missingSlugRows) {
+      const campSlug = campaignSlugByCouponId.get(Number(row.id));
+      let nextSlug = campSlug || '';
+      if (!nextSlug) {
+        const base = String(row.code || 'coupon').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'coupon';
+        let candidate = base;
+        let counter = 1;
+        while (true) {
+          const usedInCoupons = db.prepare('SELECT id FROM coupons WHERE LOWER(tracking_slug) = LOWER(?) AND id != ? LIMIT 1').get(candidate, Number(row.id));
+          const usedInCampaigns = db.prepare('SELECT id FROM merch_campaigns WHERE LOWER(slug) = LOWER(?) AND COALESCE(coupon_id, 0) != ? LIMIT 1').get(candidate, Number(row.id));
+          if (!usedInCoupons && !usedInCampaigns) {
+            nextSlug = candidate;
+            break;
+          }
+          counter += 1;
+          candidate = `${base}-${counter}`;
+        }
+      }
+      if (nextSlug) {
+        db.prepare('UPDATE coupons SET tracking_slug = ? WHERE id = ?').run(nextSlug, Number(row.id));
+      }
+    }
+  } catch (backfillErr) {
+    console.warn('[Merch Tracking Slug Backfill Error]:', backfillErr?.message || backfillErr);
   }
 
   function hasTable(tableName) {
@@ -8553,6 +8597,115 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   mountMerchApi.evaluateMerchCouponPricing = evaluateMerchCouponPricing;
   mountMerchApi.parseCouponScopeRules = parseCouponScopeRules;
 
+  function signPrivateCouponTrackingProof({ couponId, couponCode, trackingSlug }) {
+    if (!JWT_SECRET || !jwt) return '';
+    return jwt.sign(
+      {
+        kind: 'private_coupon_tracking',
+        couponId: Number(couponId),
+        couponCode: normalizeMerchCouponCode(couponCode),
+        trackingSlug: String(trackingSlug || '').trim(),
+      },
+      JWT_SECRET,
+      { expiresIn: '30d' }
+    );
+  }
+
+  function verifyPrivateCouponTrackingProof(rawToken, coupon) {
+    if (!rawToken || !JWT_SECRET || !jwt || !coupon) return false;
+    if (String(coupon.portal || 'booking').trim().toLowerCase() !== 'merch') return false;
+    if (String(coupon.couponType || coupon.coupon_type || '').trim().toLowerCase() !== 'private') return false;
+    const dbSlug = String(coupon.trackingSlug || coupon.tracking_slug || '').trim().toLowerCase();
+    if (!dbSlug) return false;
+    try {
+      const decoded = jwt.verify(String(rawToken), JWT_SECRET);
+      return Boolean(
+        decoded &&
+        decoded.kind === 'private_coupon_tracking' &&
+        Number(decoded.couponId) === Number(coupon.id) &&
+        normalizeMerchCouponCode(decoded.couponCode) === normalizeMerchCouponCode(coupon.code) &&
+        String(decoded.trackingSlug || '').trim().toLowerCase() === dbSlug
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function countSuccessfulGuestMerchCouponOrders(couponId) {
+    try {
+      const row = db.prepare(`
+        SELECT COUNT(*) AS total
+        FROM merch_orders
+        WHERE coupon_id = ?
+          AND customer_user_id IS NULL
+          AND discount_amount > 0
+          AND (payment_status = 'paid' OR (payment_method = 'cod' AND payment_status IN ('cod_pending', 'paid')))
+          AND status NOT IN ('cancelled', 'refunded', 'payment_failed')
+      `).get(Number(couponId));
+      return Number(row?.total || 0);
+    } catch {
+      return 0;
+    }
+  }
+
+  function hasSuccessfulMerchCouponOrderForCustomer({ couponId, userId, userEmail, customerPhone }) {
+    const numUserId = Number(userId || 0);
+    const normalizedEmail = String(userEmail || '').trim().toLowerCase();
+    const isRealCustomerEmail = Boolean(normalizedEmail && !normalizedEmail.endsWith('@h2houseofhealth.local'));
+    const rawPhoneDigits = String(customerPhone || '').replace(/\D/g, '');
+    const normalizedPhoneTail = rawPhoneDigits.length >= 10 ? rawPhoneDigits.slice(-10) : rawPhoneDigits;
+    if (!numUserId && !isRealCustomerEmail && !normalizedPhoneTail) return false;
+    try {
+      const rows = db.prepare(`
+        SELECT customer_user_id AS customerUserId, customer_email AS customerEmail,
+               guest_email AS guestEmail, customer_phone AS customerPhone, guest_phone AS guestPhone
+        FROM merch_orders
+        WHERE coupon_id = ?
+          AND discount_amount > 0
+          AND (payment_status = 'paid' OR (payment_method = 'cod' AND payment_status IN ('cod_pending', 'paid')))
+          AND status NOT IN ('cancelled', 'refunded', 'payment_failed')
+      `).all(Number(couponId));
+      return rows.some((row) => {
+        if (numUserId > 0 && Number(row.customerUserId || 0) === numUserId) return true;
+        if (isRealCustomerEmail) {
+          const cEmail = String(row.customerEmail || '').trim().toLowerCase();
+          const gEmail = String(row.guestEmail || '').trim().toLowerCase();
+          if (cEmail === normalizedEmail || gEmail === normalizedEmail) return true;
+          return false;
+        }
+        if (numUserId === 0 && normalizedPhoneTail) {
+          for (const p of [row.customerPhone, row.guestPhone]) {
+            const digits = String(p || '').replace(/\D/g, '');
+            const tail = digits.length >= 10 ? digits.slice(-10) : digits;
+            if (tail && tail === normalizedPhoneTail) return true;
+          }
+        }
+        return false;
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  function recordGuestCouponUsedByEmail(couponId, rawEmail) {
+    const email = String(rawEmail || '').trim().toLowerCase();
+    if (!Number.isInteger(Number(couponId)) || !email || email.endsWith('@h2houseofhealth.local')) return;
+    try {
+      const row = db.prepare('SELECT used_by FROM coupons WHERE id = ?').get(Number(couponId));
+      if (!row) return;
+      let existing = [];
+      try {
+        existing = JSON.parse(row.used_by || '[]');
+      } catch {
+        existing = [];
+      }
+      const usedBySet = new Set(Array.isArray(existing) ? existing.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean) : []);
+      if (usedBySet.has(email)) return;
+      usedBySet.add(email);
+      db.prepare('UPDATE coupons SET used_by = ? WHERE id = ?').run(JSON.stringify(Array.from(usedBySet)), Number(couponId));
+    } catch {}
+  }
+
   function validateMerchCouponForUser(args) {
     if (typeof validateCouponForUser !== 'function') {
       return { error: 'Coupon validation is unavailable.' };
@@ -8585,14 +8738,41 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         }
       });
     }
+    const candidateCoupon = typeof getCouponByCode === 'function' ? getCouponByCode(args.code) : null;
+    const hasValidPrivateTrackingProof = verifyPrivateCouponTrackingProof(args.privateTrackingProofToken, candidateCoupon);
     const enrichedArgs = {
       ...args,
       productIds,
       productLineTotals,
       variantLineTotals,
     };
-    const result = validateCouponForUser({ ...enrichedArgs, appliesTo: 'merch', portal: 'merch' });
+    const result = validateCouponForUser({
+      ...enrichedArgs,
+      appliesTo: 'merch',
+      portal: 'merch',
+      allowPrivateTrackingBypass: hasValidPrivateTrackingProof,
+    });
     if (result?.error || !result?.coupon) return result;
+
+    if (['private', 'public', 'seasonal', 'festival', 'first_purchase', 'influencer'].includes(result.coupon.couponType) && result.coupon.portal === 'merch') {
+      const loggedInCount = Number(db.prepare('SELECT COUNT(*) AS total FROM coupon_redemptions WHERE coupon_id = ?').get(Number(result.coupon.id))?.total || 0);
+      const guestCount = countSuccessfulGuestMerchCouponOrders(result.coupon.id);
+      if (Number.isFinite(result.coupon.maxRedemptions) && result.coupon.maxRedemptions > 0 && (loggedInCount + guestCount) >= result.coupon.maxRedemptions) {
+        return { error: 'This coupon has reached its maximum usage limit.' };
+      }
+    }
+
+    if (hasValidPrivateTrackingProof) {
+      if (hasSuccessfulMerchCouponOrderForCustomer({
+        couponId: result.coupon.id,
+        userId: args.userId,
+        userEmail: args.userEmail,
+        customerPhone: args.customerPhone,
+      })) {
+        return { error: 'You have already used this coupon.' };
+      }
+      result.privateTrackingLinkApplied = true;
+    }
 
     if (result.coupon.influencerId) {
       const influencer = db.prepare('SELECT active, name FROM merch_influencers WHERE id = ?').get(Number(result.coupon.influencerId));
@@ -8785,7 +8965,10 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     if (
       coupon?.couponType === 'friends_family' ||
       coupon?.coupon_type === 'friends_family' ||
-      attribution?.attributionType === 'friends_family'
+      coupon?.couponType === 'private' ||
+      coupon?.coupon_type === 'private' ||
+      attribution?.attributionType === 'friends_family' ||
+      attribution?.attributionType === 'private'
     ) {
       return { total: 0, byProduct: new Map() };
     }
@@ -8928,6 +9111,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         targetVariantIds: parsedVariantIds,
         timestamp: Date.now(),
       };
+      res.clearCookie(PRIVATE_TRACKING_PROOF_COOKIE, { path: '/' });
       res.cookie('h2_campaign_attribution', JSON.stringify(attribution), {
         maxAge: 30 * 24 * 60 * 60 * 1000,
         sameSite: 'lax',
@@ -8938,25 +9122,37 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       return res.redirect(`/merch/wellness-products/?campaign=${encodeURIComponent(campaign.slug)}#checkout`);
     }
 
-    // Step 2: Check if slug matches a Friends & Family coupon
+    // Step 2: Check if slug matches a Friends & Family coupon OR an explicitly tracked Merch Public/Seasonal/Festival/Private/Influencer coupon
     const ffCoupon = db.prepare(`
-      SELECT id, code, tracking_slug, is_active, active, valid_from, valid_till, expires_at,
-             max_redemptions, coupon_type, discount_type, discount_value, description
-      FROM coupons
-      WHERE coupon_type = 'friends_family'
-        AND (LOWER(tracking_slug) = LOWER(?) OR (tracking_slug IS NULL AND LOWER(code) = LOWER(?)))
+      SELECT c.id, c.code, c.tracking_slug, c.is_active, c.active, c.valid_from, c.valid_till, c.expires_at,
+             c.max_redemptions, c.coupon_type, c.discount_type, c.discount_value, c.description, c.portal,
+             c.influencer_id, i.name AS influencer_name, COALESCE(i.active, 1) AS influencer_active
+      FROM coupons c
+      LEFT JOIN merch_influencers i ON i.id = c.influencer_id
+      WHERE (
+        (c.coupon_type = 'friends_family' AND (LOWER(c.tracking_slug) = LOWER(?) OR (c.tracking_slug IS NULL AND LOWER(c.code) = LOWER(?))))
+        OR
+        ((c.coupon_type IN ('private', 'public', 'seasonal', 'festival', 'first_purchase', 'influencer') OR c.influencer_id IS NOT NULL) AND c.portal = 'merch' AND c.tracking_slug IS NOT NULL AND TRIM(c.tracking_slug) != '' AND LOWER(c.tracking_slug) = LOWER(?))
+      )
       LIMIT 1
-    `).get(rawSlug, rawSlug);
+    `).get(rawSlug, rawSlug, rawSlug);
 
-    if (!ffCoupon || (Number(ffCoupon.is_active ?? ffCoupon.active ?? 0) !== 1)) {
+    const isInfluencerTracked = Boolean(ffCoupon && (Number(ffCoupon.influencer_id || 0) > 0 || ffCoupon.coupon_type === 'influencer'));
+    if (!ffCoupon || (Number(ffCoupon.is_active ?? ffCoupon.active ?? 0) !== 1) || (isInfluencerTracked && Number(ffCoupon.influencer_active ?? 1) !== 1)) {
+      res.clearCookie(PRIVATE_TRACKING_PROOF_COOKIE, { path: '/' });
+      res.clearCookie('h2_campaign_attribution', { path: '/' });
       return res.redirect('/merch/wellness-products/');
     }
 
     const ffExpiry = ffCoupon.valid_till || ffCoupon.expires_at;
     if (ffExpiry && new Date(ffExpiry).getTime() < Date.now()) {
+      res.clearCookie(PRIVATE_TRACKING_PROOF_COOKIE, { path: '/' });
+      res.clearCookie('h2_campaign_attribution', { path: '/' });
       return res.redirect('/merch/wellness-products/');
     }
     if (ffCoupon.valid_from && new Date(ffCoupon.valid_from).getTime() > Date.now()) {
+      res.clearCookie(PRIVATE_TRACKING_PROOF_COOKIE, { path: '/' });
+      res.clearCookie('h2_campaign_attribution', { path: '/' });
       return res.redirect('/merch/wellness-products/');
     }
 
@@ -8966,14 +9162,21 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       try {
         const stats = db.prepare('SELECT COUNT(*) AS total FROM coupon_redemptions WHERE coupon_id = ?').get(ffCoupon.id);
         totalRedemptions = Number(stats?.total || 0);
+        if (isInfluencerTracked || ['private', 'public', 'seasonal', 'festival', 'first_purchase'].includes(ffCoupon.coupon_type)) {
+          totalRedemptions += countSuccessfulGuestMerchCouponOrders(ffCoupon.id);
+        }
       } catch {}
       if (totalRedemptions >= ffCoupon.max_redemptions) {
+        res.clearCookie(PRIVATE_TRACKING_PROOF_COOKIE, { path: '/' });
+        res.clearCookie('h2_campaign_attribution', { path: '/' });
         return res.redirect('/merch/wellness-products/');
       }
     }
 
     // Record Click in merch_coupon_clicks
     const effectiveSlug = ffCoupon.tracking_slug || ffCoupon.code;
+    const isPrivateTracking = ffCoupon.coupon_type === 'private';
+    const isPublicTracking = !isInfluencerTracked && ['public', 'seasonal', 'festival', 'first_purchase'].includes(ffCoupon.coupon_type);
     try {
       const rawIp = String(req.headers['x-forwarded-for']?.split(',')[0] || req.socket?.remoteAddress || '').trim();
       const ipHash = rawIp ? crypto.createHash('sha256').update(rawIp + 'h2_clicks_salt_2026').digest('hex') : null;
@@ -8988,23 +9191,54 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       console.warn('[FF Click Error]:', clickErr?.message || clickErr);
     }
 
-    // Set Attribution Cookie explicitly as friends_family with NO influencer attribution
-    const ffAttribution = {
-      attributionType: 'friends_family',
-      couponCode: ffCoupon.code,
-      couponId: ffCoupon.id,
-      trackingSlug: effectiveSlug,
-      influencerId: null,
-      influencerName: '',
-      timestamp: Date.now(),
-    };
-    res.cookie('h2_campaign_attribution', JSON.stringify(ffAttribution), {
+    // Preserve influencer attribution when this tracked coupon belongs to an influencer; otherwise explicitly keep NO influencer attribution
+    const trackedAttribution = isInfluencerTracked
+      ? {
+          attributionType: 'influencer',
+          couponCode: ffCoupon.code,
+          couponId: ffCoupon.id,
+          trackingSlug: effectiveSlug,
+          influencerId: Number(ffCoupon.influencer_id || 0) || null,
+          influencerName: ffCoupon.influencer_name || '',
+          timestamp: Date.now(),
+        }
+      : {
+          attributionType: isPrivateTracking ? 'private' : (isPublicTracking ? 'public' : 'friends_family'),
+          couponCode: ffCoupon.code,
+          couponId: ffCoupon.id,
+          trackingSlug: effectiveSlug,
+          influencerId: null,
+          influencerName: '',
+          timestamp: Date.now(),
+        };
+    res.cookie('h2_campaign_attribution', JSON.stringify(trackedAttribution), {
       maxAge: 30 * 24 * 60 * 60 * 1000,
       sameSite: 'lax',
       path: '/',
       httpOnly: false,
     });
 
+    if (isPrivateTracking) {
+      const proofToken = signPrivateCouponTrackingProof({
+        couponId: ffCoupon.id,
+        couponCode: ffCoupon.code,
+        trackingSlug: effectiveSlug,
+      });
+      if (proofToken) {
+        res.cookie(PRIVATE_TRACKING_PROOF_COOKIE, proofToken, {
+          maxAge: 30 * 24 * 60 * 60 * 1000,
+          sameSite: 'lax',
+          path: '/',
+          httpOnly: true,
+        });
+      }
+      return res.redirect(`/merch/wellness-products/?coupon=${encodeURIComponent(ffCoupon.code)}&track_slug=${encodeURIComponent(effectiveSlug)}`);
+    }
+
+    res.clearCookie(PRIVATE_TRACKING_PROOF_COOKIE, { path: '/' });
+    if (isPublicTracking || isInfluencerTracked) {
+      return res.redirect(`/merch/wellness-products/?coupon=${encodeURIComponent(ffCoupon.code)}&track_slug=${encodeURIComponent(effectiveSlug)}`);
+    }
     return res.redirect(`/merch/wellness-products/?coupon=${encodeURIComponent(ffCoupon.code)}&ff_slug=${encodeURIComponent(effectiveSlug)}`);
   });
 
@@ -9187,6 +9421,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         `;
       }
 
+      const hasShowAtCheckout = hasColumn('coupons', 'show_at_checkout');
       const textSafetyNet = `
         ${hasFestivalName ? "AND LOWER(COALESCE(festival_name, '')) NOT LIKE '%influencer%'" : ''}
         ${hasDescription ? "AND LOWER(COALESCE(description, '')) NOT LIKE '%influencer%'" : ''}
@@ -9196,6 +9431,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         SELECT id, code, description, discount_type AS discountType, discount_value AS discountValue,
                applies_to AS appliesTo, max_redemptions AS maxRedemptions, per_user_limit AS perUserLimit,
                active, is_active AS isActive, coupon_type AS couponType,
+               ${hasShowAtCheckout ? 'COALESCE(show_at_checkout, 1)' : '1'} AS showAtCheckout,
                commission_type AS commissionType, commission_rate AS commissionRate,
                valid_from AS validFrom, valid_till AS validTill, expires_at AS expiresAt,
                festival_name AS festivalName, ${hasInfluencerId ? 'influencer_id' : 'NULL'} AS influencerId, created_at AS createdAt
@@ -9204,6 +9440,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
           AND active = 1
           AND COALESCE(is_active, 1) = 1
           AND COALESCE(coupon_type, 'public') = 'public'
+          ${hasShowAtCheckout ? 'AND COALESCE(show_at_checkout, 1) = 1' : ''}
           ${hasInfluencerId ? 'AND influencer_id IS NULL' : ''}
           ${campaignExclusion}
           ${textSafetyNet}
@@ -9212,7 +9449,26 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
             OR (valid_till IS NULL AND (expires_at IS NULL OR datetime(expires_at) > datetime('now'))))
         ORDER BY datetime(created_at) DESC, id DESC
       `).all();
+      const nowMs = Date.now();
       const coupons = rows.filter((row) => {
+        if (Number(row.showAtCheckout ?? 1) !== 1) return false;
+        if (row.validFrom) {
+          const validFromMs = new Date(row.validFrom).getTime();
+          if (Number.isFinite(validFromMs) && validFromMs > nowMs) return false;
+        }
+        const expiryRaw = row.validTill || row.expiresAt || null;
+        if (expiryRaw) {
+          const expiryMs = new Date(expiryRaw).getTime();
+          if (Number.isFinite(expiryMs) && expiryMs <= nowMs) return false;
+        }
+        const maxRedemptions = Number(row.maxRedemptions);
+        if (Number.isFinite(maxRedemptions) && maxRedemptions > 0) {
+          const loggedInCount = Number(
+            db.prepare('SELECT COUNT(*) AS total FROM coupon_redemptions WHERE coupon_id = ?').get(Number(row.id))?.total || 0
+          );
+          const guestCount = countSuccessfulGuestMerchCouponOrders(row.id);
+          if (loggedInCount + guestCount >= maxRedemptions) return false;
+        }
         const appliesTo = String(row.appliesTo || 'all').trim().toLowerCase();
         if (['all', 'merch'].includes(appliesTo)) return true;
         const match = appliesTo.match(/^product:([\d,]+)$/);
@@ -9286,6 +9542,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       code: couponCode,
       userId: authUser?.id ?? null,
       userEmail: req.body?.customerEmail || authUser?.email || null,
+      customerPhone: req.body?.customerPhone || authUser?.mobile || null,
       productIds: req.body?.productIds || [],
       productLineTotals: req.body?.productLineTotals || {},
       variantIds: req.body?.variantIds || [],
@@ -9294,6 +9551,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       campaignId: req.body?.campaignId || null,
       items: req.body?.items || [],
       subtotalAmountPaise,
+      privateTrackingProofToken: req.cookies?.[PRIVATE_TRACKING_PROOF_COOKIE] || '',
     });
 
     if (couponResult.error) {
@@ -9312,9 +9570,10 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       }
     } catch {}
 
-    const isFF = couponResult?.coupon?.couponType === 'friends_family' ||
-                 couponResult?.coupon?.coupon_type === 'friends_family' ||
-                 campaignAttribution?.attributionType === 'friends_family';
+    const trackedPublicTypes = ['friends_family', 'private', 'public', 'seasonal', 'festival', 'first_purchase'];
+    const isFF = trackedPublicTypes.includes(couponResult?.coupon?.couponType) ||
+                 trackedPublicTypes.includes(couponResult?.coupon?.coupon_type) ||
+                 trackedPublicTypes.includes(campaignAttribution?.attributionType);
     if (isFF) {
       return { campaignId: null, influencerId: null };
     }
@@ -9503,7 +9762,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       ? validateMerchCouponForUser({
           code: effectiveCouponCode,
           userId: authUser?.id,
-          userEmail: authUser?.email || incomingCustomerEmail,
+          userEmail: realEmailToUse || authUser?.email || incomingCustomerEmail,
+          customerPhone: resolvedCustomer.phone || '',
           productIds: validatedItems.map((item) => item.productId),
           productLineTotals: validatedItems.reduce((totals, item) => ({ ...totals, [item.productId]: Number(totals[item.productId] || 0) + item.lineTotal }), {}),
           variantIds: validatedItems.map((item) => Number(item.variantId)),
@@ -9512,6 +9772,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
           campaignId: req.body?.campaignId || campaignAttributionCookie?.campaignId || null,
           items: validatedItems,
           subtotalAmountPaise: subtotal,
+          privateTrackingProofToken: req.cookies?.[PRIVATE_TRACKING_PROOF_COOKIE] || '',
         })
       : { coupon: null, couponCode: '', discountAmountPaise: 0, finalAmountPaise: subtotal };
     if (couponResult?.error) {
@@ -9521,7 +9782,10 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
 
     const isFF = couponResult?.coupon?.couponType === 'friends_family' ||
                  couponResult?.coupon?.coupon_type === 'friends_family' ||
-                 campaignAttributionCookie?.attributionType === 'friends_family';
+                 couponResult?.coupon?.couponType === 'private' ||
+                 couponResult?.coupon?.coupon_type === 'private' ||
+                 campaignAttributionCookie?.attributionType === 'friends_family' ||
+                 (!couponResult?.coupon && campaignAttributionCookie?.attributionType === 'private');
     if (isFF) {
       isInfluencerCampaignActive = false;
     }
@@ -9774,7 +10038,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     }
 
     // Update order atomically within transaction
-    let order = db.prepare('SELECT id, order_number, status, payment_status, stock_deducted, customer_user_id AS customerUserId, coupon_id AS couponId, coupon_code AS couponCode, discount_amount AS discountAmount FROM merch_orders WHERE razorpay_order_id = ?').get(razorpay_order_id);
+    let order = db.prepare('SELECT id, order_number, status, payment_status, stock_deducted, customer_user_id AS customerUserId, customer_email AS customerEmail, guest_email AS guestEmail, coupon_id AS couponId, coupon_code AS couponCode, discount_amount AS discountAmount FROM merch_orders WHERE razorpay_order_id = ?').get(razorpay_order_id);
     if (!order) {
       return res.status(404).json({ error: 'Order not found' });
     }
@@ -9982,14 +10246,18 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       }
     }
 
-    if (Number(order.couponId || 0) > 0 && Number(order.discountAmount || 0) > 0 && Number(order.customerUserId || 0) > 0) {
-      recordMerchCouponRedemption({
-        couponId: Number(order.couponId),
-        userId: Number(order.customerUserId),
-        contextType: 'merch_payment',
-        contextRef: String(order.id),
-        discountAmountPaise: Number(order.discountAmount || 0),
-      });
+    if (Number(order.couponId || 0) > 0 && Number(order.discountAmount || 0) > 0) {
+      if (Number(order.customerUserId || 0) > 0) {
+        recordMerchCouponRedemption({
+          couponId: Number(order.couponId),
+          userId: Number(order.customerUserId),
+          contextType: 'merch_payment',
+          contextRef: String(order.id),
+          discountAmountPaise: Number(order.discountAmount || 0),
+        });
+      } else {
+        recordGuestCouponUsedByEmail(Number(order.couponId), order.guestEmail || order.customerEmail);
+      }
     }
 
     if (order.customerUserId) {
@@ -10172,6 +10440,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       ? validateMerchCouponForUser({
           code: effectiveCouponCode,
           userId: authUser?.id,
+          userEmail: realEmailToUse || authUser?.email || incomingCustomerEmail,
+          customerPhone: resolvedCustomer.phone || '',
           productIds: validatedItems.map((item) => item.productId),
           productLineTotals: validatedItems.reduce((totals, item) => ({ ...totals, [item.productId]: Number(totals[item.productId] || 0) + item.lineTotal }), {}),
           variantIds: validatedItems.map((item) => Number(item.variantId)),
@@ -10180,6 +10450,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
           campaignId: req.body?.campaignId || campaignAttributionCookie?.campaignId || null,
           items: validatedItems,
           subtotalAmountPaise: subtotal,
+          privateTrackingProofToken: req.cookies?.[PRIVATE_TRACKING_PROOF_COOKIE] || '',
         })
       : { coupon: null, couponCode: '', discountAmountPaise: 0, finalAmountPaise: subtotal };
     if (couponResult?.error) {
@@ -10189,7 +10460,10 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
 
     const isFF = couponResult?.coupon?.couponType === 'friends_family' ||
                  couponResult?.coupon?.coupon_type === 'friends_family' ||
-                 campaignAttributionCookie?.attributionType === 'friends_family';
+                 couponResult?.coupon?.couponType === 'private' ||
+                 couponResult?.coupon?.coupon_type === 'private' ||
+                 campaignAttributionCookie?.attributionType === 'friends_family' ||
+                 (!couponResult?.coupon && campaignAttributionCookie?.attributionType === 'private');
     if (isFF) {
       isInfluencerCampaignActive = false;
     }
@@ -10290,14 +10564,18 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       decrementMerchPurchaseVariant(item.variantId, item.quantity);
     }
 
-    if (Number(couponResult.coupon?.id || 0) > 0 && Number(couponResult.discountAmountPaise || 0) > 0 && Number(authUser?.id || 0) > 0) {
-      recordMerchCouponRedemption({
-        couponId: Number(couponResult.coupon.id),
-        userId: Number(authUser.id),
-        contextType: 'merch_cod',
-        contextRef: String(orderId),
-        discountAmountPaise: Number(couponResult.discountAmountPaise || 0),
-      });
+    if (Number(couponResult.coupon?.id || 0) > 0 && Number(couponResult.discountAmountPaise || 0) > 0) {
+      if (Number(authUser?.id || 0) > 0) {
+        recordMerchCouponRedemption({
+          couponId: Number(couponResult.coupon.id),
+          userId: Number(authUser.id),
+          contextType: 'merch_cod',
+          contextRef: String(orderId),
+          discountAmountPaise: Number(couponResult.discountAmountPaise || 0),
+        });
+      } else {
+        recordGuestCouponUsedByEmail(Number(couponResult.coupon.id), realEmailToUse);
+      }
     }
 
     const customerUserId = authUser?.id || null;
