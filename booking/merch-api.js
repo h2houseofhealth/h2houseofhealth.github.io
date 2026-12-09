@@ -8308,6 +8308,9 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   }
 
   function classifyRyanItem(item) {
+    if (Boolean(item?.isCombo || Number(item?.is_combo || 0) === 1)) {
+      return { isBottle: false, isMist: false };
+    }
     const pid = Number(item.productId || item.product_id);
     const name = String(item.productName || item.name || '');
     const isBottle = pid === 11 || String(item.category || '').toLowerCase() === 'bottles' || /bottle/i.test(name);
@@ -9050,14 +9053,50 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     return { total, byProduct: lineCommissions };
   }
 
-  const MERCH_BUNDLE_DISCOUNT_PAISE = 2000 * 100;
+  function getActiveBottleMistComboPricePaise() {
+    const combos = db.prepare(`
+      SELECT p.id, p.slug, p.base_price,
+             COALESCE((
+               SELECT MIN(v.price)
+               FROM merch_variants v
+               WHERE v.product_id = p.id AND v.is_active = 1
+             ), p.base_price) AS selling_price
+      FROM merch_products p
+      WHERE p.is_combo = 1 AND p.is_active = 1 AND p.deleted_at IS NULL
+      ORDER BY CASE WHEN LOWER(p.slug) = 'h2-bottle-merch-combo' THEN 0 ELSE 1 END, p.id ASC
+    `).all();
+    for (const combo of combos) {
+      const comps = db.prepare(`
+        SELECT p.id AS productId, p.name AS productName, p.category
+        FROM merch_combo_items ci
+        JOIN merch_products p ON p.id = ci.component_product_id AND p.is_active = 1 AND p.deleted_at IS NULL
+        WHERE ci.combo_product_id = ?
+      `).all(Number(combo.id));
+      if (comps.length !== 2) continue;
+      let hasBottle = false;
+      let hasMist = false;
+      for (const comp of comps) {
+        const cls = classifyRyanItem(comp);
+        if (cls.isBottle) hasBottle = true;
+        else if (cls.isMist) hasMist = true;
+      }
+      if (hasBottle && hasMist) {
+        return Math.max(0, Math.round(Number(combo.selling_price || 0)));
+      }
+    }
+    return 0;
+  }
 
   function getMerchBundleDiscountPaise(bundleCode, items = []) {
     const pricing = getRyanPricing(items);
     const bundleCount = Math.max(0, Number(pricing.bundleCount || 0));
     if (bundleCount <= 0) return 0;
     const pairSubtotalPaise = Math.max(0, Math.round(Number(pricing.bundleSubtotalPaise || 0)));
-    return Math.min(pairSubtotalPaise, bundleCount * MERCH_BUNDLE_DISCOUNT_PAISE);
+    const comboSellingPricePaise = getActiveBottleMistComboPricePaise();
+    if (comboSellingPricePaise <= 0) return 0;
+    const targetBundleTotalPaise = bundleCount * comboSellingPricePaise;
+    if (targetBundleTotalPaise >= pairSubtotalPaise) return 0;
+    return Math.max(0, pairSubtotalPaise - targetBundleTotalPaise);
   }
 
   function recordMerchCouponRedemption(payload) {
@@ -9792,6 +9831,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         quantity,
         lineTotal,
         isBundle,
+        isCombo: Number(variant.is_combo || 0) === 1,
         source: isBundle ? 'bundle' : 'individual',
       });
     }
@@ -10447,6 +10487,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         quantity,
         lineTotal,
         isBundle,
+        isCombo: Number(variant.is_combo || 0) === 1,
         source: isBundle ? 'bundle' : 'individual',
       });
     }
