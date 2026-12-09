@@ -216,7 +216,7 @@
       { key: 'hoodie', rating: 5 },
     ],
     bundles: [
-      { keys: ['bottle', 'mist'], label: 'Bottle + Mist', flatDiscount: 2000 },
+      { keys: ['bottle', 'mist'], label: 'Bottle + Mist' },
     ],
     benefits: [
       'Secure Payments',
@@ -656,6 +656,18 @@
     }
   }
 
+  function getBottleMistComboProduct() {
+    const combos = (state.products || []).filter((p) => {
+      if (!p || !p.isCombo || p.archived) return false;
+      const items = Array.isArray(p.comboItems) ? p.comboItems : [];
+      if (items.length !== 2) return false;
+      const hasBottle = items.some((item) => /bottle/i.test(String(item.productName || '')) || String(item.productCategory || '').toLowerCase() === 'bottles');
+      const hasMist = items.some((item) => /(mist|spray)/i.test(String(item.productName || '')) || String(item.productCategory || '').toLowerCase() === 'sprays');
+      return hasBottle && hasMist;
+    });
+    return combos.find((p) => String(p.slug || '').toLowerCase() === 'h2-bottle-merch-combo') || combos[0] || null;
+  }
+
   function getSmartSidebarData() {
     const trending = Array.isArray(state.trendingProducts)
       ? state.trendingProducts.map((product) => ({ product, hypeLabel: product.hypeLabel }))
@@ -663,22 +675,40 @@
     const recommended = MERCH_SIDEBAR_DEMO_DATA.recommended
       .map((entry, index) => ({ ...entry, product: findSidebarProduct(entry.key, index) }))
       .filter((entry) => entry.product);
+    const comboProduct = getBottleMistComboProduct();
+    const comboVariant = comboProduct ? getDefaultPurchasableVariant(comboProduct) : null;
+    const isRyan = isRyanAttribution();
     const bundles = MERCH_SIDEBAR_DEMO_DATA.bundles.map((bundle) => {
       const products = bundle.keys.map((key, index) => findSidebarProduct(key, index)).filter(Boolean);
       const basePrice = products.reduce((total, product) => total + Number(getDefaultPurchasableVariant(product)?.price || product.basePrice || 0), 0);
-      const savingsAmount = getBundleDiscountForPair(basePrice, isRyanAttribution());
-      const offerPrice = Math.max(0, basePrice - savingsAmount);
+      let offerPrice = basePrice;
+      let savingsAmount = 0;
+      if (isRyan) {
+        savingsAmount = getBundleDiscountForPair(basePrice, true);
+        offerPrice = Math.max(0, basePrice - savingsAmount);
+      } else if (comboProduct && comboVariant) {
+        const comboPrice = Number(comboVariant.price || comboProduct.basePrice || comboProduct.price || 0);
+        if (comboPrice > 0 && comboPrice < basePrice) {
+          offerPrice = comboPrice;
+          savingsAmount = basePrice - comboPrice;
+        }
+      }
+      const pairAvailable = products.length === bundle.keys.length && products.every((product) => {
+        const variant = getDefaultPurchasableVariant(product);
+        return Boolean(variant && Number(variant.stock || 0) > 0);
+      });
+      const available = (!isRyan && comboProduct && comboVariant)
+        ? Number(comboVariant.stock || 0) > 0
+        : pairAvailable;
       return {
         ...bundle,
         products,
+        comboProduct,
         label: products.map((product) => product.name).join(' + ') || bundle.label,
         price: offerPrice,
         savingsAmount,
         savings: savingsAmount > 0 ? `Save ${formatPrice(savingsAmount)}` : '',
-        available: products.length === bundle.keys.length && products.every((product) => {
-          const variant = getDefaultPurchasableVariant(product);
-          return Boolean(variant && Number(variant.stock || 0) > 0);
-        }),
+        available,
       };
     }).filter((bundle) => bundle.products.length);
     return {
@@ -794,8 +824,13 @@
       const offerPrice = Math.round(subtotal * 0.85);
       return Math.max(0, subtotal - offerPrice);
     }
-    const flatDiscount = Number(MERCH_SIDEBAR_DEMO_DATA.bundles[0]?.flatDiscount || 2000);
-    return Math.min(subtotal, Math.max(0, flatDiscount));
+    const comboProduct = getBottleMistComboProduct();
+    const comboVariant = comboProduct ? getDefaultPurchasableVariant(comboProduct) : null;
+    const comboPrice = Number(comboVariant?.price || comboProduct?.basePrice || comboProduct?.price || 0);
+    if (comboPrice > 0 && comboPrice < subtotal) {
+      return Math.max(0, subtotal - comboPrice);
+    }
+    return 0;
   }
 
   function getMerchBundleDiscountAmount() {
@@ -870,6 +905,31 @@
   }
 
   async function addMerchBundleToCart() {
+    const hasInfluencer = hasActiveInfluencerCoupon();
+    const isRyan = isRyanAttribution();
+    const comboProduct = !isRyan ? getBottleMistComboProduct() : null;
+    const comboVariant = comboProduct ? getDefaultPurchasableVariant(comboProduct) : null;
+
+    if (!isRyan && comboProduct && comboVariant && Number(comboVariant.stock || 0) > 0) {
+      const added = addToCart(comboVariant.id, 1, comboProduct, { openDrawerAfterAdd: false, preserveCoupon: true });
+      if (!added) {
+        showCheckoutNotice('Bundle unavailable', 'This combo is currently out of stock.', { variant: 'error' });
+        renderSmartMerchSidebar();
+        return;
+      }
+      clearMerchBundleDiscount();
+      if (!state.merchCouponCode && state.campaignAttribution?.couponCode) {
+        state.merchCouponCode = state.campaignAttribution.couponCode;
+      }
+      if (state.merchCouponCode || state.campaignAttribution?.slug) {
+        await applyMerchCouponFromCart({ silent: true });
+      }
+      renderCart();
+      showCheckoutNotice('Added to Cart', `${comboProduct.name} was added to cart at ${formatPrice(comboVariant.price)}.`);
+      openCart();
+      return;
+    }
+
     const bundleItems = getMerchBundleCartItems();
     if (bundleItems.length !== 2) {
       showCheckoutNotice('Bundle unavailable', 'The H2 Hydrogen Bottle and H2 Hydrogen Mist Spray must both be in stock.', { variant: 'error' });
@@ -883,8 +943,6 @@
       localStorage.setItem(getBundleStorageKey(state.cartOwnerId), state.merchBundleCode);
     } catch {}
 
-    const hasInfluencer = hasActiveInfluencerCoupon();
-    const isRyan = isRyanAttribution();
     if (!hasInfluencer || isRyan) {
       const bundleTotal = bundleItems.reduce((sum, item) => sum + Number(item.variant.price || 0), 0);
       const bundleDiscount = getBundleDiscountForPair(bundleTotal, isRyan);
@@ -6841,6 +6899,30 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
   }
 
   async function addMerchBundleToCheckoutOrder() {
+    const hasInfluencer = hasActiveInfluencerCoupon();
+    const isRyan = isRyanAttribution();
+    const comboProduct = !isRyan ? getBottleMistComboProduct() : null;
+    const comboVariant = comboProduct ? getDefaultPurchasableVariant(comboProduct) : null;
+
+    if (!isRyan && comboProduct && comboVariant && Number(comboVariant.stock || 0) > 0) {
+      const added = addToCart(comboVariant.id, 1, comboProduct, { openDrawerAfterAdd: false, preserveCoupon: true });
+      if (!added) {
+        showCheckoutNotice('Bundle unavailable', 'This combo is currently out of stock.', { variant: 'error' });
+        return false;
+      }
+      clearMerchBundleDiscount();
+      if (!state.merchCouponCode && state.campaignAttribution?.couponCode) {
+        state.merchCouponCode = state.campaignAttribution.couponCode;
+      }
+      if (state.merchCouponCode || state.campaignAttribution?.slug) {
+        await applyMerchCouponFromCart({ silent: true });
+      }
+      saveCart();
+      showCheckoutToast(`${comboProduct.name} added to order.`);
+      renderCheckoutPage();
+      return true;
+    }
+
     const bundleItems = getMerchBundleCartItems();
     if (bundleItems.length !== 2) {
       showCheckoutNotice('Bundle unavailable', 'The H2 Hydrogen Bottle and H2 Hydrogen Mist Spray must both be in stock.', { variant: 'error' });
@@ -6857,8 +6939,6 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       localStorage.setItem('merch_bundle_code', state.merchBundleCode);
     } catch {}
 
-    const hasInfluencer = hasActiveInfluencerCoupon();
-    const isRyan = isRyanAttribution();
     if (!hasInfluencer || isRyan) {
       const bundleTotal = bundleItems.reduce((sum, item) => sum + Number(item.variant.price || 0), 0);
       const bundleDiscount = getBundleDiscountForPair(bundleTotal, isRyan);
@@ -6906,7 +6986,10 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
 
     if (!hasBundle && !promoProducts.length) return '';
 
-    const isBundleInOrder = Boolean(getActiveBundleInfo());
+    const comboProduct = getBottleMistComboProduct();
+    const comboVariant = comboProduct ? getDefaultPurchasableVariant(comboProduct) : null;
+    const isBundleInOrder = Boolean(getActiveBundleInfo())
+      || Boolean(comboProduct && state.cart.some((item) => Number(item.productId) === Number(comboProduct.id)));
 
     let bundleCardHtml = '';
     if (hasBundle) {
@@ -6917,8 +7000,19 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       const bottlePrice = Number(bottleVariant?.price || bottleProduct.basePrice || 0);
       const mistPrice = Number(mistVariant?.price || mistProduct.basePrice || 0);
       const regularTotal = bottlePrice + mistPrice;
-      const savingsAmount = getBundleDiscountForPair(regularTotal, isRyanAttribution());
-      const bundleOfferPrice = Math.max(0, regularTotal - savingsAmount);
+      const isRyan = isRyanAttribution();
+      let bundleOfferPrice = regularTotal;
+      let savingsAmount = 0;
+      if (isRyan) {
+        savingsAmount = getBundleDiscountForPair(regularTotal, true);
+        bundleOfferPrice = Math.max(0, regularTotal - savingsAmount);
+      } else if (comboProduct && comboVariant) {
+        const comboPrice = Number(comboVariant.price || comboProduct.basePrice || comboProduct.price || 0);
+        if (comboPrice > 0 && comboPrice < regularTotal) {
+          bundleOfferPrice = comboPrice;
+          savingsAmount = regularTotal - comboPrice;
+        }
+      }
       const savingsPercent = regularTotal > 0 ? Math.round((savingsAmount / regularTotal) * 100) : 0;
 
       const bottleImg = getVariantImageUrl(bottleVariant, bottleProduct) || bottleProduct.images?.[0] || FALLBACK_PRODUCT_IMAGE;
