@@ -850,8 +850,10 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       customer_id INTEGER NOT NULL REFERENCES merch_customer_profiles(id) ON DELETE CASCADE,
       label TEXT,
+      address_type TEXT,
       recipient_name TEXT NOT NULL,
       phone TEXT NOT NULL,
+      alternate_phone TEXT,
       line1 TEXT NOT NULL,
       line2 TEXT,
       city TEXT,
@@ -884,6 +886,13 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       UNIQUE(customer_id, product_id, variant_id)
     );
   `);
+
+  if (!hasColumn('merch_customer_addresses', 'address_type')) {
+    db.exec('ALTER TABLE merch_customer_addresses ADD COLUMN address_type TEXT');
+  }
+  if (!hasColumn('merch_customer_addresses', 'alternate_phone')) {
+    db.exec('ALTER TABLE merch_customer_addresses ADD COLUMN alternate_phone TEXT');
+  }
 
   if (!hasColumn('merch_customer_cart_items', 'is_bundle')) {
     db.exec(`
@@ -5227,7 +5236,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const comboItems = Number(product.is_combo || 0) === 1
       ? db.prepare(`
           SELECT ci.component_variant_id AS variantId, ci.quantity,
-                 cp.id AS productId, cp.name AS productName, cp.category AS productCategory,
+                 cp.id AS productId, cp.name AS productName, cp.slug AS productSlug,
+                 cp.description AS productDescription, cp.category AS productCategory,
                  COALESCE(cv.image_url, cp.image_url) AS rawImageUrl,
                  cv.sku, cv.size, cv.color, cv.price, cv.stock, cv.is_active AS isActive
           FROM merch_combo_items ci
@@ -5348,6 +5358,11 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         variantId: Number(item.variantId),
         productId: Number(item.productId),
         productName: String(item.productName || ''),
+        productSlug: String(item.productSlug || ''),
+        productCategory: String(item.productCategory || ''),
+        productDescription: String(item.productSlug || '').toLowerCase() === 'h2-water-bottle'
+          ? 'Portable PEM/SPE electrolysis bottle. Generates hydrogen-rich water in 5 minutes. BPA-free, USB-C rechargeable.'
+          : String(item.productDescription || ''),
         imageUrl: String(item.imageUrl || ''),
         sku: String(item.sku || ''),
         size: item.size || null,
@@ -6536,13 +6551,27 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       .get(normalizedEmail);
   }
 
+  function normalizeMerchAddressType(rawType = '') {
+    const val = String(rawType || '').trim().toLowerCase();
+    if (!val) return '';
+    if (val === 'home') return 'Home';
+    if (val === 'work' || val === 'office' || val === 'work / office' || val === 'work/office') return 'Work / Office';
+    if (val === 'other') return 'Other';
+    return '';
+  }
+
   function normalizeMerchAddressPayload(rawValue = {}, fallback = {}) {
     const parsed = parseMerchShippingAddress(rawValue) || {};
     const fullAddress = String(parsed.full || parsed.address || parsed.value || fallback.full || '').trim();
+    const rawType = parsed.addressType || parsed.address_type || fallback.addressType || fallback.address_type || parsed.label || fallback.label || '';
+    const addressType = normalizeMerchAddressType(rawType);
+    const label = addressType || String(parsed.label || parsed.name || fallback.label || '').trim();
     return {
-      label: String(parsed.label || parsed.name || fallback.label || '').trim(),
+      label,
+      addressType,
       recipientName: String(parsed.recipientName || parsed.recipient_name || fallback.recipientName || fallback.recipient_name || '').trim(),
       phone: String(parsed.phone || fallback.phone || '').trim(),
+      alternatePhone: String(parsed.alternatePhone || parsed.alternate_phone || fallback.alternatePhone || fallback.alternate_phone || '').trim(),
       line1: String(parsed.line1 || parsed.addressLine1 || fallback.line1 || fullAddress || '').trim(),
       line2: String(parsed.line2 || parsed.addressLine2 || fallback.line2 || '').trim(),
       city: String(parsed.city || fallback.city || '').trim(),
@@ -6575,7 +6604,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   function getMerchCustomerAddresses(customerId) {
     return db
       .prepare(
-        `SELECT id, customer_id AS customerId, label, recipient_name AS recipientName, phone, line1, line2,
+        `SELECT id, customer_id AS customerId, label, address_type AS addressType, recipient_name AS recipientName,
+                phone, alternate_phone AS alternatePhone, line1, line2,
                 city, state, postal_code AS postalCode, country, is_default AS isDefault,
                 created_at AS createdAt, updated_at AS updatedAt
          FROM merch_customer_addresses
@@ -6616,14 +6646,16 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     db
       .prepare(
         `INSERT INTO merch_customer_addresses
-          (customer_id, label, recipient_name, phone, line1, line2, city, state, postal_code, country, is_default, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`
+          (customer_id, label, address_type, recipient_name, phone, alternate_phone, line1, line2, city, state, postal_code, country, is_default, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`
       )
       .run(
         customerId,
         normalized.label || null,
+        normalized.addressType || null,
         normalized.recipientName,
         normalized.phone,
+        normalized.alternatePhone || null,
         normalized.line1,
         normalized.line2 || null,
         normalized.city || null,
@@ -10750,7 +10782,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
 
     const addresses = db
       .prepare(
-        `SELECT id, customer_id AS customerId, label, recipient_name AS recipientName, phone, line1, line2,
+        `SELECT id, customer_id AS customerId, label, address_type AS addressType, recipient_name AS recipientName,
+                phone, alternate_phone AS alternatePhone, line1, line2,
                 city, state, postal_code AS postalCode, country, is_default AS isDefault,
                 created_at AS createdAt, updated_at AS updatedAt
          FROM merch_customer_addresses
@@ -11033,7 +11066,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   function getMerchCustomerAddresses(customerId) {
     return db
       .prepare(
-        `SELECT id, customer_id AS customerId, label, recipient_name AS recipientName, phone, line1, line2,
+        `SELECT id, customer_id AS customerId, label, address_type AS addressType, recipient_name AS recipientName,
+                phone, alternate_phone AS alternatePhone, line1, line2,
                 city, state, postal_code AS postalCode, country, is_default AS isDefault,
                 created_at AS createdAt, updated_at AS updatedAt
          FROM merch_customer_addresses
@@ -11044,10 +11078,15 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   }
 
   function normalizeAddressInput(body = {}) {
+    const rawAddressType = String(body.addressType || body.address_type || '').trim();
+    const rawLabel = String(body.label || '').trim();
+    const addressType = normalizeMerchAddressType(rawAddressType || rawLabel) || 'Home';
     return {
-      label: String(body.label || '').trim(),
+      label: addressType || rawLabel,
+      addressType,
       recipientName: String(body.recipientName || body.recipient_name || '').trim(),
       phone: String(body.phone || body.mobile || '').trim(),
+      alternatePhone: String(body.alternatePhone || body.alternate_phone || '').trim(),
       line1: String(body.line1 || '').trim(),
       line2: String(body.line2 || '').trim(),
       city: String(body.city || '').trim(),
@@ -11058,6 +11097,37 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     };
   }
 
+  function validateMerchAddressInput(address) {
+    if (!address.recipientName || !address.phone || !address.line1) {
+      return 'Recipient, phone, and address line 1 are required';
+    }
+    if (!isValidMerchName(address.recipientName)) {
+      return 'Name should contain letters and spaces only';
+    }
+    if (!isValidMerchPhone(address.phone, address.country)) {
+      return 'Enter a valid phone number';
+    }
+    if (address.alternatePhone && !isValidMerchPhone(address.alternatePhone, address.country)) {
+      return 'Enter a valid alternate phone number';
+    }
+    if (!isValidMerchAddress(address.line1)) {
+      return 'Enter a valid address';
+    }
+    if (address.line2 && !isValidMerchAddress(address.line2)) {
+      return 'Enter a valid address';
+    }
+    if (address.city && !isValidMerchCityOrState(address.city)) {
+      return 'Enter a valid city name';
+    }
+    if (address.state && !isValidMerchCityOrState(address.state)) {
+      return 'Enter a valid state name';
+    }
+    if (address.postalCode && !isValidMerchPostalCode(address.postalCode, address.country)) {
+      return 'Enter a valid postal code';
+    }
+    return '';
+  }
+
   app.post('/api/merch/addresses', requireMerchAuth, (req, res) => {
     const profile = syncMerchGuestOrdersForUser(req.user) || ensureMerchCustomerProfileForUser(req.user);
     if (!profile) {
@@ -11065,29 +11135,9 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     }
 
     const address = normalizeAddressInput(req.body);
-    if (!address.recipientName || !address.phone || !address.line1) {
-      return res.status(400).json({ message: 'Recipient, phone, and address line 1 are required' });
-    }
-    if (!isValidMerchName(address.recipientName)) {
-      return res.status(400).json({ message: 'Name should contain letters and spaces only' });
-    }
-    if (!isValidMerchPhone(address.phone, address.country)) {
-      return res.status(400).json({ message: 'Enter a valid phone number' });
-    }
-    if (!isValidMerchAddress(address.line1)) {
-      return res.status(400).json({ message: 'Enter a valid address' });
-    }
-    if (address.line2 && !isValidMerchAddress(address.line2)) {
-      return res.status(400).json({ message: 'Enter a valid address' });
-    }
-    if (address.city && !isValidMerchCityOrState(address.city)) {
-      return res.status(400).json({ message: 'Enter a valid city name' });
-    }
-    if (address.state && !isValidMerchCityOrState(address.state)) {
-      return res.status(400).json({ message: 'Enter a valid state name' });
-    }
-    if (address.postalCode && !isValidMerchPostalCode(address.postalCode, address.country)) {
-      return res.status(400).json({ message: 'Enter a valid postal code' });
+    const validationError = validateMerchAddressInput(address);
+    if (validationError) {
+      return res.status(400).json({ message: validationError });
     }
 
     const existingCount = db
@@ -11102,14 +11152,16 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     db
       .prepare(
         `INSERT INTO merch_customer_addresses
-          (customer_id, label, recipient_name, phone, line1, line2, city, state, postal_code, country, is_default, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`
+          (customer_id, label, address_type, recipient_name, phone, alternate_phone, line1, line2, city, state, postal_code, country, is_default, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`
       )
       .run(
         profile.id,
         address.label || null,
+        address.addressType || null,
         address.recipientName,
         address.phone,
+        address.alternatePhone || null,
         address.line1,
         address.line2 || null,
         address.city || null,
@@ -11141,29 +11193,9 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     }
 
     const address = normalizeAddressInput(req.body);
-    if (!address.recipientName || !address.phone || !address.line1) {
-      return res.status(400).json({ message: 'Recipient, phone, and address line 1 are required' });
-    }
-    if (!isValidMerchName(address.recipientName)) {
-      return res.status(400).json({ message: 'Name should contain letters and spaces only' });
-    }
-    if (!isValidMerchPhone(address.phone, address.country)) {
-      return res.status(400).json({ message: 'Enter a valid phone number' });
-    }
-    if (!isValidMerchAddress(address.line1)) {
-      return res.status(400).json({ message: 'Enter a valid address' });
-    }
-    if (address.line2 && !isValidMerchAddress(address.line2)) {
-      return res.status(400).json({ message: 'Enter a valid address' });
-    }
-    if (address.city && !isValidMerchCityOrState(address.city)) {
-      return res.status(400).json({ message: 'Enter a valid city name' });
-    }
-    if (address.state && !isValidMerchCityOrState(address.state)) {
-      return res.status(400).json({ message: 'Enter a valid state name' });
-    }
-    if (address.postalCode && !isValidMerchPostalCode(address.postalCode, address.country)) {
-      return res.status(400).json({ message: 'Enter a valid postal code' });
+    const validationError = validateMerchAddressInput(address);
+    if (validationError) {
+      return res.status(400).json({ message: validationError });
     }
 
     if (address.isDefault) {
@@ -11173,15 +11205,18 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     db
       .prepare(
         `UPDATE merch_customer_addresses
-         SET label = ?, recipient_name = ?, phone = ?, line1 = ?, line2 = ?, city = ?, state = ?,
-             postal_code = ?, country = ?, is_default = CASE WHEN ? THEN 1 ELSE is_default END,
+         SET label = ?, address_type = ?, recipient_name = ?, phone = ?, alternate_phone = ?,
+             line1 = ?, line2 = ?, city = ?, state = ?, postal_code = ?, country = ?,
+             is_default = CASE WHEN ? THEN 1 ELSE is_default END,
              updated_at = datetime('now')
          WHERE id = ? AND customer_id = ?`
       )
       .run(
         address.label || null,
+        address.addressType || null,
         address.recipientName,
         address.phone,
+        address.alternatePhone || null,
         address.line1,
         address.line2 || null,
         address.city || null,
@@ -11626,7 +11661,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
 
     const savedAddresses = db
       .prepare(
-        `SELECT id, customer_id AS customerId, label, recipient_name AS recipientName, phone, line1, line2,
+        `SELECT id, customer_id AS customerId, label, address_type AS addressType, recipient_name AS recipientName,
+                phone, alternate_phone AS alternatePhone, line1, line2,
                 city, state, postal_code AS postalCode, country, is_default AS isDefault,
                 created_at AS createdAt, updated_at AS updatedAt
          FROM merch_customer_addresses
