@@ -225,7 +225,7 @@
         if (isMerchPage && typeof window.openAccountDrawer === 'function') {
           e.preventDefault();
           window.openAccountDrawer('account-wishlist');
-        } else {
+        } else if (!isBookingPage) {
           e.preventDefault();
           window.location.href = '/merch/wellness-products/?wishlist=1';
         }
