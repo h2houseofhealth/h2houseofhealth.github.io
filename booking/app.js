@@ -178,6 +178,8 @@ const state = {
   activeHydrogenSessionIndex: 0,
   activeHydrogenSessionDate: '',
   activeHydrogenSessionTime: '',
+  selectedHydrogenAddOnDate: '',
+  selectedHydrogenAddOnTime: '',
   selectedServiceDate: '',
   selectedBookingAddOnServiceName: '',
   bookingDialogContext: {
@@ -2854,9 +2856,15 @@ async function submitAuth() {
         });
         pendingSignupMobile = mobile;
       } else {
-        const email = elements.authEmail.value.trim();
+        const email = elements.authEmail.value.trim().toLowerCase();
         if (!email) {
           elements.authError.textContent = 'Email is required.';
+          elements.authEmail.focus();
+          return;
+        }
+        if (!isValidEmail(email)) {
+          elements.authError.textContent = 'Please enter a valid email address.';
+          elements.authEmail.focus();
           return;
         }
         result = await api('/api/auth/register/start', {
@@ -4897,7 +4905,7 @@ function buildHydrogenAddOnSlots({ sessionCount, baseDate, baseTime, existingSlo
 function populateAvailableTimeOptions(selectElement, serviceName, bookingDate, currentReservedSlot = null, preferredTime = '') {
   if (!selectElement) return;
   const selectedValue = normalizeSlotStartTime(
-    String(selectElement.value || preferredTime || currentReservedSlot?.bookingTime || '').trim()
+    String(preferredTime || selectElement.value || currentReservedSlot?.bookingTime || '').trim()
   );
   selectElement.innerHTML = '';
 
@@ -5205,6 +5213,7 @@ function renderBookingHydrogenAddOnScheduler(addOnService) {
         state.bookingDialogContext = {
           ...(state.bookingDialogContext || {}),
           addOnScheduleManuallyEdited: true,
+          defaultAddOnBookingTime: String(nextSlots[0]?.bookingTime || baseTime).trim() || baseTime,
           hydrogenAddOnSlots: nextSlots,
         };
         updateBookingSummary();
@@ -5270,9 +5279,9 @@ function updateBookingAddOnOptions() {
     );
     const existingAddOnBookingDate = String(state.bookingDialogContext?.existingAddOnBooking?.bookingDate || '').trim();
     const preferredTime = normalizeSlotStartTime(
-      String(elements.addOnTime?.value || '').trim() ||
-      String(state.bookingDialogContext?.defaultAddOnBookingTime || '').trim() ||
-      String(elements.bookingTime?.value || '').trim()
+      state.bookingDialogContext?.addOnScheduleManuallyEdited
+        ? String(state.bookingDialogContext?.defaultAddOnBookingTime || elements.addOnTime?.value || elements.bookingTime?.value || '').trim()
+        : String(elements.bookingTime?.value || state.bookingDialogContext?.defaultAddOnBookingTime || elements.addOnTime?.value || '').trim()
     );
     const reservedSlot =
       existingAddOnBookingDate === addOnDate && existingAddOnBookingTime
@@ -5344,9 +5353,10 @@ function updateBookingAddOnOptions() {
     renderBookingHydrogenAddOnScheduler(selectedAddOnService);
     if (elements.addOnDate) elements.addOnDate.innerHTML = '';
     if (elements.addOnTime) elements.addOnTime.innerHTML = '';
+    const latestContext = state.bookingDialogContext || context;
     state.bookingDialogContext = {
-      ...context,
-      hydrogenAddOnSlots: Array.isArray(context.hydrogenAddOnSlots) && context.hydrogenAddOnSlots.length
+      ...latestContext,
+      hydrogenAddOnSlots: Array.isArray(latestContext.hydrogenAddOnSlots) && latestContext.hydrogenAddOnSlots.length
         ? context.hydrogenAddOnSlots
         : buildHydrogenAddOnSlots({
             sessionCount: getHydrogenSessionCountFromServiceName(selectedAddOnService.name),
@@ -6450,7 +6460,7 @@ async function payAllUserBookings() {
   }
 }
 
-async function saveHydrogenPackBookings({ serviceName, extraSessions, slots, addOnServiceName, addOnSessionIndex, forceChargeable = false }) {
+async function saveHydrogenPackBookings({ serviceName, extraSessions, slots, addOnServiceName, addOnSessionIndex, addOnBookingDate = '', addOnBookingTime = '', forceChargeable = false }) {
   const isAdmin = state.user?.role === 'admin';
   if (isAdmin && !isAdminCustomerFormReady()) {
     setHydrogenComposerNotice('Enter customer name, email, and contact number first.', 'error');
@@ -6498,7 +6508,8 @@ async function saveHydrogenPackBookings({ serviceName, extraSessions, slots, add
   }
   if (!isAdmin && addOnServiceName) {
     const addOnSlot = slots?.[Number(addOnSessionIndex || 0)];
-    const cooldownConflict = findIvCooldownConflictClient(addOnServiceName, addOnSlot?.bookingDate || '');
+    const effectiveAddOnDate = String(addOnBookingDate || addOnSlot?.bookingDate || '').trim();
+    const cooldownConflict = findIvCooldownConflictClient(addOnServiceName, effectiveAddOnDate);
     if (cooldownConflict) {
       setHydrogenComposerNotice(getIvCooldownAlertMessage(cooldownConflict), 'error');
       renderServices();
@@ -6522,6 +6533,8 @@ async function saveHydrogenPackBookings({ serviceName, extraSessions, slots, add
       slots,
       addOnServiceName,
       addOnSessionIndex,
+      addOnBookingDate,
+      addOnBookingTime,
       forceChargeable,
     }),
   });
@@ -6576,6 +6589,8 @@ async function saveHydrogenPackBookings({ serviceName, extraSessions, slots, add
   state.selectedHydrogenExtraSessions = 0;
   state.selectedHydrogenAddOnServiceName = '';
   state.selectedHydrogenAddOnSessionIndex = 0;
+  state.selectedHydrogenAddOnDate = '';
+  state.selectedHydrogenAddOnTime = '';
   state.activeHydrogenSessionIndex = 0;
   state.activeHydrogenSessionDate = '';
   state.activeHydrogenSessionTime = '';
@@ -6614,7 +6629,7 @@ async function saveHydrogenPackBookings({ serviceName, extraSessions, slots, add
   showNotice({ title: shouldRouteToCart ? 'Added to cart' : 'Booking saved', body: lines });
 }
 
-async function updateHydrogenPackBookings({ bookingGroupId, serviceName, extraSessions, slots, addOnServiceName, addOnSessionIndex }) {
+async function updateHydrogenPackBookings({ bookingGroupId, serviceName, extraSessions, slots, addOnServiceName, addOnSessionIndex, addOnBookingDate = '', addOnBookingTime = '' }) {
   clearHydrogenComposerNotice();
   const isAdmin = state.user?.role === 'admin';
   const pastSlot = (Array.isArray(slots) ? slots : []).find(
@@ -6657,7 +6672,8 @@ async function updateHydrogenPackBookings({ bookingGroupId, serviceName, extraSe
   }
   if (addOnServiceName) {
     const addOnSlot = slots?.[Number(addOnSessionIndex || 0)];
-    const cooldownConflict = findIvCooldownConflictClient(addOnServiceName, addOnSlot?.bookingDate || '', '', bookingGroupId);
+    const effectiveAddOnDate = String(addOnBookingDate || addOnSlot?.bookingDate || '').trim();
+    const cooldownConflict = findIvCooldownConflictClient(addOnServiceName, effectiveAddOnDate, '', bookingGroupId);
     if (cooldownConflict) {
       setHydrogenComposerNotice(getIvCooldownAlertMessage(cooldownConflict), 'error');
       renderServices();
@@ -6674,6 +6690,8 @@ async function updateHydrogenPackBookings({ bookingGroupId, serviceName, extraSe
       slots,
       addOnServiceName,
       addOnSessionIndex,
+      addOnBookingDate,
+      addOnBookingTime,
     }),
   });
 
@@ -7322,6 +7340,8 @@ function resetHydrogenComposer({ keepCategory = false, keepFlow = false } = {}) 
   state.selectedHydrogenSlots = [];
   state.selectedHydrogenAddOnServiceName = '';
   state.selectedHydrogenAddOnSessionIndex = 0;
+  state.selectedHydrogenAddOnDate = '';
+  state.selectedHydrogenAddOnTime = '';
   state.focusHydrogenAddOnScheduler = false;
   state.hydrogenEditingGroupId = '';
   state.activeHydrogenSessionIndex = 0;
@@ -7377,6 +7397,34 @@ function openSingleSessionBookingEditor(booking) {
     notes: booking.notes || '',
     paymentStatus: booking.paymentStatus || 'unpaid',
   };
+  if (category === 'IV THERAPIES' || category === 'IV SHOTS') {
+    const bookingGroupId = String(booking?.bookingGroupId || '').trim();
+    const linkedHydrogenEntries = bookingGroupId
+      ? (state.bookings || []).filter(
+          (entry) =>
+            String(entry?.id || '') !== String(booking.id || '') &&
+            String(entry?.bookingGroupId || '').trim() === bookingGroupId &&
+            getBookingCategory(entry?.serviceName || '') === 'HYDROGEN SESSION' &&
+            String(entry?.status || '').trim().toLowerCase() !== 'cancelled'
+        )
+      : [];
+    const primaryAddOn = linkedHydrogenEntries[0] || null;
+    state.serviceDetailSelections[category] = {
+      ...(state.serviceDetailSelections[category] || {}),
+      selectedPlanName: booking.serviceName,
+      bookingDate: editableDate,
+      bookingTime: normalizeSlotStartTime(String(booking.bookingTime || '').trim()) || SLOT_OPTIONS[0].value,
+      addOnServiceName: primaryAddOn ? String(primaryAddOn.serviceName || '').trim() : '',
+      addOnBookingDate: primaryAddOn ? String(primaryAddOn.bookingDate || editableDate).trim() : editableDate,
+      addOnBookingTime: primaryAddOn
+        ? normalizeSlotStartTime(String(primaryAddOn.bookingTime || '').trim()) || SLOT_OPTIONS[0].value
+        : normalizeSlotStartTime(String(booking.bookingTime || '').trim()) || SLOT_OPTIONS[0].value,
+      addOnHydrogenSlots: linkedHydrogenEntries.map((entry) => ({
+        bookingDate: String(entry.bookingDate || editableDate).trim(),
+        bookingTime: normalizeSlotStartTime(String(entry.bookingTime || '').trim()) || SLOT_OPTIONS[0].value,
+      })),
+    };
+  }
   refreshSelectedCategoryAvailability(editableDate);
   render();
   requestAnimationFrame(() => {
@@ -9608,6 +9656,10 @@ function renderHydrogenUnifiedComposer({ detailsContainer, services, category, i
       ivShotName: selectedValue ? '' : shotSelect.value || '',
     };
     state.selectedHydrogenAddOnServiceName = selectedValue || shotSelect.value || '';
+    if (!state.selectedHydrogenAddOnServiceName) {
+      state.selectedHydrogenAddOnDate = '';
+      state.selectedHydrogenAddOnTime = '';
+    }
     if (selectedValue) shotSelect.value = '';
     refreshAddOnScheduleSelectors();
     renderServices();
@@ -9623,6 +9675,10 @@ function renderHydrogenUnifiedComposer({ detailsContainer, services, category, i
       ivShotName: selectedValue,
     };
     state.selectedHydrogenAddOnServiceName = selectedValue || therapySelect.value || '';
+    if (!state.selectedHydrogenAddOnServiceName) {
+      state.selectedHydrogenAddOnDate = '';
+      state.selectedHydrogenAddOnTime = '';
+    }
     if (selectedValue) therapySelect.value = '';
     refreshAddOnScheduleSelectors();
     renderServices();
@@ -9639,8 +9695,8 @@ function renderHydrogenUnifiedComposer({ detailsContainer, services, category, i
       .filter((slot) => slot.bookingDate && slot.bookingTime);
     const selectedAddOnName = String(state.selectedHydrogenAddOnServiceName || '').trim();
 
-    const priorDate = String(addOnDateSelect?.value || '').trim();
-    const priorTime = normalizeSlotStartTime(String(addOnTimeSelect?.value || '').trim());
+    const priorDate = String(addOnDateSelect?.value || state.selectedHydrogenAddOnDate || '').trim();
+    const priorTime = normalizeSlotStartTime(String(addOnTimeSelect?.value || state.selectedHydrogenAddOnTime || '').trim());
     const currentlyMapped = assignedSlots.find((slot) => slot.index === Number(state.selectedHydrogenAddOnSessionIndex || 0));
 
     const uniqueDates = [...new Set(assignedSlots.map((slot) => slot.bookingDate))];
@@ -9648,7 +9704,7 @@ function renderHydrogenUnifiedComposer({ detailsContainer, services, category, i
       addOnDateSelect.min = getTodayIsoDate();
       addOnDateSelect.max = getMaxBookingIsoDate();
       const preferredDate =
-        (priorDate && uniqueDates.includes(priorDate) && priorDate) ||
+        priorDate ||
         currentlyMapped?.bookingDate ||
         uniqueDates[0] ||
         '';
@@ -9658,23 +9714,24 @@ function renderHydrogenUnifiedComposer({ detailsContainer, services, category, i
     const selectedDate = String(addOnDateSelect?.value || '').trim();
     if (addOnTimeSelect) {
       addOnTimeSelect.innerHTML = '';
-      let effectiveSelectedDate = selectedDate;
+      let effectiveSelectedDate = selectedDate || uniqueDates[0] || '';
       let sameDateSlots = assignedSlots.filter((slot) => slot.bookingDate === effectiveSelectedDate);
-      if (!sameDateSlots.length && uniqueDates.length) {
+      if (!effectiveSelectedDate && uniqueDates.length) {
         effectiveSelectedDate = uniqueDates[0];
         if (addOnDateSelect) addOnDateSelect.value = effectiveSelectedDate;
         sameDateSlots = assignedSlots.filter((slot) => slot.bookingDate === effectiveSelectedDate);
       }
-      if (!sameDateSlots.length) {
+      if (!assignedSlots.length || !effectiveSelectedDate) {
         const option = document.createElement('option');
         option.value = '';
-        option.textContent = uniqueDates.length ? 'No slot for selected date' : 'Set hydrogen sessions first';
+        option.textContent = 'Set hydrogen sessions first';
         addOnTimeSelect.appendChild(option);
       } else {
         const preferredForDate =
-          currentlyMapped?.bookingDate === effectiveSelectedDate
+          priorTime ||
+          (currentlyMapped?.bookingDate === effectiveSelectedDate
             ? currentlyMapped?.bookingTime || ''
-            : sameDateSlots[0]?.bookingTime || '';
+            : sameDateSlots[0]?.bookingTime || assignedSlots[0]?.bookingTime || '');
         const selectedAddOnServiceName = String(state.selectedHydrogenAddOnServiceName || '').trim();
         if (selectedAddOnServiceName) {
           populateAvailableTimeOptions(
@@ -9688,7 +9745,7 @@ function renderHydrogenUnifiedComposer({ detailsContainer, services, category, i
             preferredForDate
           );
         } else {
-          for (const slot of sameDateSlots) {
+          for (const slot of (sameDateSlots.length ? sameDateSlots : assignedSlots)) {
             const option = document.createElement('option');
             option.value = slot.bookingTime;
             option.textContent = formatBookingTimeLabel(slot.bookingTime);
@@ -9697,8 +9754,8 @@ function renderHydrogenUnifiedComposer({ detailsContainer, services, category, i
         }
       }
       const preferredTime =
+        priorTime ||
         currentlyMapped?.bookingTime ||
-        (priorTime && sameDateSlots.some((slot) => slot.bookingTime === priorTime) && priorTime) ||
         String(addOnTimeSelect.value || '').trim() ||
         '';
       if ([...addOnTimeSelect.options].some((option) => option.value === preferredTime && !option.disabled)) {
@@ -9706,9 +9763,15 @@ function renderHydrogenUnifiedComposer({ detailsContainer, services, category, i
       }
     }
 
+    const effectiveAddOnDate = String(addOnDateSelect?.value || '').trim();
+    const effectiveAddOnTime = normalizeSlotStartTime(String(addOnTimeSelect?.value || '').trim());
+    if (selectedAddOnName && assignedSlots.length) {
+      state.selectedHydrogenAddOnDate = effectiveAddOnDate;
+      state.selectedHydrogenAddOnTime = effectiveAddOnTime;
+    }
+
     const mapped = assignedSlots.find(
-      (slot) => slot.bookingDate === String(addOnDateSelect?.value || '').trim()
-        && slot.bookingTime === normalizeSlotStartTime(String(addOnTimeSelect?.value || '').trim())
+      (slot) => slot.bookingDate === effectiveAddOnDate && slot.bookingTime === effectiveAddOnTime
     );
     state.selectedHydrogenAddOnSessionIndex = mapped ? mapped.index : (assignedSlots[0]?.index || 0);
 
@@ -9855,9 +9918,14 @@ function renderHydrogenUnifiedComposer({ detailsContainer, services, category, i
   addOnTimeSelect = addOnSchedulePanel.querySelector('.hydrogen-addon-time-select');
   addOnScheduleHint = addOnSchedulePanel.querySelector('.hydrogen-addon-schedule-hint');
   addOnDateSelect?.addEventListener('change', () => {
+    state.selectedHydrogenAddOnDate = String(addOnDateSelect.value || '').trim();
     refreshAddOnScheduleSelectors();
   });
   addOnTimeSelect?.addEventListener('change', () => {
+    const nextDate = String(addOnDateSelect?.value || '').trim();
+    const nextTime = normalizeSlotStartTime(String(addOnTimeSelect?.value || '').trim());
+    state.selectedHydrogenAddOnDate = nextDate;
+    state.selectedHydrogenAddOnTime = nextTime;
     const assignedSlots = state.selectedHydrogenSlots
       .slice(0, requiredSlots)
       .map((slot, idx) => ({
@@ -9867,8 +9935,7 @@ function renderHydrogenUnifiedComposer({ detailsContainer, services, category, i
       }))
       .filter((slot) => slot.bookingDate && slot.bookingTime);
     const mapped = assignedSlots.find(
-      (slot) => slot.bookingDate === String(addOnDateSelect?.value || '').trim()
-        && slot.bookingTime === normalizeSlotStartTime(String(addOnTimeSelect?.value || '').trim())
+      (slot) => slot.bookingDate === nextDate && slot.bookingTime === nextTime
     );
     state.selectedHydrogenAddOnSessionIndex = mapped ? mapped.index : (assignedSlots[0]?.index || 0);
   });
@@ -9956,9 +10023,16 @@ function renderHydrogenUnifiedComposer({ detailsContainer, services, category, i
       const computedExtraSessions = Math.max(0, requiredSlots - packageSessions);
       const addOnServiceName = state.selectedHydrogenAddOnServiceName || '';
       const addOnSessionIndex = addOnServiceName ? Math.max(0, Number(state.selectedHydrogenAddOnSessionIndex || 0)) : null;
+      const addOnBookingDate = addOnServiceName
+        ? String(addOnDateSelect?.value || state.selectedHydrogenAddOnDate || slots?.[Number(addOnSessionIndex || 0)]?.bookingDate || '').trim()
+        : '';
+      const addOnBookingTime = addOnServiceName
+        ? normalizeSlotStartTime(
+            String(addOnTimeSelect?.value || state.selectedHydrogenAddOnTime || slots?.[Number(addOnSessionIndex || 0)]?.bookingTime || '').trim()
+          )
+        : '';
       if (addOnServiceName) {
-        const addOnSlot = slots?.[Number(addOnSessionIndex || 0)];
-        if (addOnSlot && hasStandaloneIvOnDateClient(addOnSlot.bookingDate, addOnSlot.bookingTime, state.hydrogenEditingGroupId)) {
+        if (addOnBookingDate && addOnBookingTime && hasStandaloneIvOnDateClient(addOnBookingDate, addOnBookingTime, state.hydrogenEditingGroupId)) {
           setHydrogenComposerNotice(
             'A separate Therapy/Shot is already booked at this time. Please choose a different slot time.',
             'error'
@@ -9976,6 +10050,8 @@ function renderHydrogenUnifiedComposer({ detailsContainer, services, category, i
           slots,
           addOnServiceName,
           addOnSessionIndex,
+          addOnBookingDate,
+          addOnBookingTime,
         });
       } else {
         await saveHydrogenPackBookings({
@@ -9984,6 +10060,8 @@ function renderHydrogenUnifiedComposer({ detailsContainer, services, category, i
           slots,
           addOnServiceName,
           addOnSessionIndex,
+          addOnBookingDate,
+          addOnBookingTime,
           forceChargeable,
         });
       }
@@ -17339,13 +17417,15 @@ async function api(url, options = {}) {
         })
       );
       const addOnIndex = Number(payload.addOnSessionIndex || 0);
-      const addOnSlot = Array.isArray(payload.slots) ? payload.slots[addOnIndex] : null;
-      const addOnBookings = payload.addOnServiceName && addOnSlot
+      const fallbackAddOnSlot = Array.isArray(payload.slots) ? payload.slots[addOnIndex] : null;
+      const effectiveAddOnDate = String(payload.addOnBookingDate || fallbackAddOnSlot?.bookingDate || '').trim();
+      const effectiveAddOnTime = normalizeSlotStartTime(String(payload.addOnBookingTime || fallbackAddOnSlot?.bookingTime || '').trim());
+      const addOnBookings = payload.addOnServiceName && effectiveAddOnDate && effectiveAddOnTime
         ? [
             createGuestCartBooking({
               serviceName: payload.addOnServiceName,
-              bookingDate: addOnSlot.bookingDate,
-              bookingTime: addOnSlot.bookingTime,
+              bookingDate: effectiveAddOnDate,
+              bookingTime: effectiveAddOnTime,
               bookingGroupId,
               notes: payload.notes ? `${String(payload.notes).trim()} - Add-on for ${payload.serviceName}` : `Add-on for ${payload.serviceName}`,
             }),
@@ -17478,7 +17558,21 @@ function escapeHtml(value) {
 
 function isValidEmail(value) {
   const normalized = String(value || '').trim();
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized);
+  if (!normalized || normalized.length > 254) return false;
+  const parts = normalized.split('@');
+  if (parts.length !== 2) return false;
+  const [local, domain] = parts;
+  if (!local || local.length > 64 || /\s/.test(local)) return false;
+  if (local.startsWith('.') || local.endsWith('.') || local.includes('..')) return false;
+  if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i.test(local)) return false;
+  if (!domain || domain.length < 3 || domain.length > 253 || /\s/.test(domain)) return false;
+  if (!domain.includes('.') || domain.startsWith('.') || domain.endsWith('.') || domain.includes('..')) return false;
+  const labels = domain.split('.');
+  if (labels.some((label) => !label || label.length > 63 || !/^[a-z0-9-]+$/i.test(label) || label.startsWith('-') || label.endsWith('-'))) {
+    return false;
+  }
+  const tld = labels[labels.length - 1];
+  return /^[a-z]{2,}$/i.test(tld);
 }
 
 function setHydrogenComposerNotice(message = '', type = 'error') {
