@@ -2931,6 +2931,26 @@ body.is-auth-loading .merch-auth-cta {
   line-height: 1.3;
 }
 
+.checkout-product-nav-link,
+.cart-product-nav-link {
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.checkout-product-nav-link:not(.checkout-product-nav-link--image):hover,
+.cart-product-nav-link:not(.cart-product-nav-link--image):hover {
+  color: #ae5431;
+  text-decoration: underline;
+}
+
+.checkout-product-nav-link--image,
+.cart-product-nav-link--image {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
 .shopify-summary-product__right {
   display: flex;
   align-items: center;

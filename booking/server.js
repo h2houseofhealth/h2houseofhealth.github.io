@@ -1277,7 +1277,7 @@ app.post('/api/auth/register/start', async (req, res) => {
   }
 
   if (!isValidEmail(email)) {
-    return res.status(400).json({ message: 'valid email is required' });
+    return res.status(400).json({ message: 'Please enter a valid email address.' });
   }
 
   const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
@@ -1397,6 +1397,9 @@ app.post('/api/auth/register/verify', (req, res) => {
   }
 
   const normalizedEmail = String(email).trim().toLowerCase();
+  if (!isValidEmail(normalizedEmail)) {
+    return res.status(400).json({ message: 'Please enter a valid email address.' });
+  }
   const pending = db.prepare(
     `SELECT email, name, otp_hash AS otpHash, expires_at AS expiresAt, attempts_left AS attemptsLeft, otp_verified AS otpVerified
      FROM pending_registrations
@@ -1463,6 +1466,9 @@ app.post('/api/auth/register/complete', (req, res) => {
   if (!email || !password) {
     return res.status(400).json({ message: 'email and password are required' });
   }
+  if (!isValidEmail(email)) {
+    return res.status(400).json({ message: 'Please enter a valid email address.' });
+  }
 
   if (String(password).length < 8) {
     return res.status(400).json({ message: 'password must be at least 8 characters' });
@@ -1522,6 +1528,9 @@ app.post('/api/auth/login', (req, res) => {
     }
 
     const normalizedEmail = String(email).trim().toLowerCase();
+  if (!isValidEmail(normalizedEmail)) {
+    return res.status(400).json({ message: 'Please enter a valid email address.' });
+  }
     let user = null;
     try {
       user = db
@@ -1723,7 +1732,7 @@ app.post('/api/auth/password/forgot', async (req, res) => {
   }
 
   if (!isValidEmail(email)) {
-    return res.status(400).json({ message: 'valid email is required' });
+    return res.status(400).json({ message: 'Please enter a valid email address.' });
   }
 
   const user = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
@@ -2175,7 +2184,7 @@ app.get('/webhooks/whatsapp', (req, res) => {
 app.post('/api/admin/ses/verify-recipient', requireAuth, requireAdmin, async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   if (!isValidEmail(email)) {
-    return res.status(400).json({ message: 'valid email is required' });
+    return res.status(400).json({ message: 'Please enter a valid email address.' });
   }
 
   const verification = await requestSesRecipientVerification(email);
@@ -5343,6 +5352,7 @@ app.post('/api/hydrogen/create-order', requireAuth, async (req, res) => {
   const addOnSessionIndexRaw = req.body?.addOnSessionIndex;
   let addOnService = null;
   let addOnSessionIndex = null;
+  let resolvedAddOnSlot = null;
   if (addOnServiceName) {
     addOnService = getServiceByName(addOnServiceName);
     if (!addOnService || !isAddOnService(addOnService)) {
@@ -5352,6 +5362,17 @@ app.post('/api/hydrogen/create-order', requireAuth, async (req, res) => {
     if (!Number.isInteger(addOnSessionIndex) || addOnSessionIndex < 0 || addOnSessionIndex >= totalSessions) {
       return res.status(400).json({ message: 'addOnSessionIndex must point to a valid session.' });
     }
+    const addOnSlotResolution = resolveHydrogenPackAddOnSlot(
+      req.body,
+      normalizedSlots,
+      addOnSessionIndex,
+      addOnService,
+      typeof targetUser !== 'undefined' ? targetUser : req.user
+    );
+    if (addOnSlotResolution.error) {
+      return res.status(400).json({ message: addOnSlotResolution.error });
+    }
+    resolvedAddOnSlot = addOnSlotResolution.slot;
   }
   const addOnPriceInr = addOnService ? getEffectiveServicePriceInr(addOnService, req.user) : 0;
   const forceChargeable = Boolean(req.body?.forceChargeable || req.body?.chargeAllSessions);
@@ -5373,7 +5394,7 @@ app.post('/api/hydrogen/create-order', requireAuth, async (req, res) => {
     });
   }
   if (addOnService) {
-    const addOnSlot = normalizedSlots[addOnSessionIndex];
+    const addOnSlot = resolvedAddOnSlot || normalizedSlots[addOnSessionIndex];
     const cooldownConflict = findIvCooldownConflict(req.user.id, addOnService.name, addOnSlot?.bookingDate);
     if (cooldownConflict) {
       return res.status(409).json({
@@ -5451,7 +5472,7 @@ app.post('/api/hydrogen/create-order', requireAuth, async (req, res) => {
       });
 
       if (addOnService) {
-        const addOnSlot = entries[addOnSessionIndex];
+        const addOnSlot = resolvedAddOnSlot || entries[addOnSessionIndex];
         if (!addOnSlot) {
           throw new Error('Invalid add-on session selection');
         }
@@ -5580,6 +5601,7 @@ app.post('/api/hydrogen/book-pack', requireAuth, (req, res) => {
   const addOnSessionIndexRaw = req.body?.addOnSessionIndex;
   let addOnService = null;
   let addOnSessionIndex = null;
+  let resolvedAddOnSlot = null;
   if (addOnServiceName) {
     addOnService = getServiceByName(addOnServiceName);
     if (!addOnService || !isAddOnService(addOnService)) {
@@ -5589,6 +5611,17 @@ app.post('/api/hydrogen/book-pack', requireAuth, (req, res) => {
     if (!Number.isInteger(addOnSessionIndex) || addOnSessionIndex < 0 || addOnSessionIndex >= totalSessions) {
       return res.status(400).json({ message: 'addOnSessionIndex must point to a valid session.' });
     }
+    const addOnSlotResolution = resolveHydrogenPackAddOnSlot(
+      req.body,
+      normalizedSlots,
+      addOnSessionIndex,
+      addOnService,
+      typeof targetUser !== 'undefined' ? targetUser : req.user
+    );
+    if (addOnSlotResolution.error) {
+      return res.status(400).json({ message: addOnSlotResolution.error });
+    }
+    resolvedAddOnSlot = addOnSlotResolution.slot;
   }
   const addOnPriceInr = addOnService ? getEffectiveServicePriceInr(addOnService, req.user) : 0;
   const forceChargeable = Boolean(req.body?.forceChargeable || req.body?.chargeAllSessions);
@@ -5611,7 +5644,7 @@ app.post('/api/hydrogen/book-pack', requireAuth, (req, res) => {
     });
   }
   if (addOnService) {
-    const addOnSlot = normalizedSlots[addOnSessionIndex];
+    const addOnSlot = resolvedAddOnSlot || normalizedSlots[addOnSessionIndex];
     const cooldownConflict = findIvCooldownConflict(req.user.id, addOnService.name, addOnSlot?.bookingDate);
     if (cooldownConflict) {
       return res.status(409).json({
@@ -5681,7 +5714,7 @@ app.post('/api/hydrogen/book-pack', requireAuth, (req, res) => {
       });
 
       if (addOnService) {
-        const addOnSlot = entries[addOnSessionIndex];
+        const addOnSlot = resolvedAddOnSlot || entries[addOnSessionIndex];
         if (!addOnSlot) {
           throw new Error('Invalid add-on session selection');
         }
@@ -5824,6 +5857,7 @@ app.post('/api/admin/hydrogen/book-pack', requireAuth, requireAdmin, (req, res) 
   const addOnSessionIndexRaw = req.body?.addOnSessionIndex;
   let addOnService = null;
   let addOnSessionIndex = null;
+  let resolvedAddOnSlot = null;
   if (addOnServiceName) {
     addOnService = getServiceByName(addOnServiceName);
     if (!addOnService || !isAddOnService(addOnService)) {
@@ -5833,6 +5867,17 @@ app.post('/api/admin/hydrogen/book-pack', requireAuth, requireAdmin, (req, res) 
     if (!Number.isInteger(addOnSessionIndex) || addOnSessionIndex < 0 || addOnSessionIndex >= totalSessions) {
       return res.status(400).json({ message: 'addOnSessionIndex must point to a valid session.' });
     }
+    const addOnSlotResolution = resolveHydrogenPackAddOnSlot(
+      req.body,
+      normalizedSlots,
+      addOnSessionIndex,
+      addOnService,
+      typeof targetUser !== 'undefined' ? targetUser : req.user
+    );
+    if (addOnSlotResolution.error) {
+      return res.status(400).json({ message: addOnSlotResolution.error });
+    }
+    resolvedAddOnSlot = addOnSlotResolution.slot;
   }
   const addOnPriceInr = addOnService ? getEffectiveServicePriceInr(addOnService, targetUser) : 0;
   const forceChargeable = Boolean(req.body?.forceChargeable || req.body?.chargeAllSessions);
@@ -5916,7 +5961,7 @@ app.post('/api/admin/hydrogen/book-pack', requireAuth, requireAdmin, (req, res) 
       });
 
       if (addOnService) {
-        const addOnSlot = entries[addOnSessionIndex];
+        const addOnSlot = resolvedAddOnSlot || entries[addOnSessionIndex];
         if (!addOnSlot) {
           throw new Error('Invalid add-on session selection');
         }
@@ -6122,6 +6167,7 @@ app.put('/api/hydrogen/packages/:groupId', requireAuth, (req, res) => {
   const addOnSessionIndexRaw = req.body?.addOnSessionIndex;
   let addOnService = null;
   let addOnSessionIndex = null;
+  let resolvedAddOnSlot = null;
   if (addOnServiceName) {
     addOnService = getServiceByName(addOnServiceName);
     if (!addOnService || !isAddOnService(addOnService)) {
@@ -6131,6 +6177,17 @@ app.put('/api/hydrogen/packages/:groupId', requireAuth, (req, res) => {
     if (!Number.isInteger(addOnSessionIndex) || addOnSessionIndex < 0 || addOnSessionIndex >= totalSessions) {
       return res.status(400).json({ message: 'addOnSessionIndex must point to a valid session.' });
     }
+    const addOnSlotResolution = resolveHydrogenPackAddOnSlot(
+      req.body,
+      normalizedSlots,
+      addOnSessionIndex,
+      addOnService,
+      typeof targetUser !== 'undefined' ? targetUser : req.user
+    );
+    if (addOnSlotResolution.error) {
+      return res.status(400).json({ message: addOnSlotResolution.error });
+    }
+    resolvedAddOnSlot = addOnSlotResolution.slot;
   }
 
   const groupHasPaidBookings = existingBookings.some((entry) => String(entry.paymentStatus || '').toLowerCase() === 'paid');
@@ -6146,7 +6203,7 @@ app.put('/api/hydrogen/packages/:groupId', requireAuth, (req, res) => {
       const nextSlot = normalizedSlots[index] || {};
       return entry.bookingDate !== nextSlot.bookingDate || normalizeSlotStartTime(entry.bookingTime) !== nextSlot.bookingTime;
     });
-    const addOnSlot = addOnService ? normalizedSlots[addOnSessionIndex] : null;
+    const addOnSlot = addOnService ? (resolvedAddOnSlot || normalizedSlots[addOnSessionIndex]) : null;
     const addOnSlotChanged = Boolean(
       existingAddOnBookings[0] &&
         addOnSlot &&
@@ -6219,7 +6276,7 @@ app.put('/api/hydrogen/packages/:groupId', requireAuth, (req, res) => {
 
   let addOnSummary = null;
   if (addOnService) {
-    const addOnSlot = normalizedSlots[addOnSessionIndex];
+    const addOnSlot = resolvedAddOnSlot || normalizedSlots[addOnSessionIndex];
     const cooldownConflict = findIvCooldownConflict(req.user.id, addOnService.name, addOnSlot.bookingDate, excludeIds);
     if (cooldownConflict) {
       return res.status(409).json({
@@ -6352,7 +6409,7 @@ app.put('/api/hydrogen/packages/:groupId', requireAuth, (req, res) => {
       });
 
       if (addOnService) {
-        const addOnSlot = normalizedSlots[addOnSessionIndex];
+        const addOnSlot = resolvedAddOnSlot || normalizedSlots[addOnSessionIndex];
         const addOnNote = `IV add-on for ${service.name} (Session ${addOnSessionIndex + 1})`;
         if (existingAddOnBooking) {
           const addOnSlotChanged =
@@ -8629,10 +8686,10 @@ app.post('/api/guest/checkout', async (req, res) => {
            WHERE service_name = ? AND booking_date = ? AND booking_time = ? 
            AND status IN ('booked', 'confirmed') AND payment_status = 'paid'`
         )
-        .get(serviceName, bookingDate, bookingTime);
+        .get(serviceName, bookingDate, normalizedTime);
 
-      if (Number(slotCheck.total || 0) >= MAX_BOOKINGS_PER_SLOT_HYDROGEN) {
-        errors.push(`Slot full for ${serviceName} on ${bookingDate} at ${bookingTime}`);
+      if (Number(slotCheck.total || 0) >= getSlotCapacityForServiceName(service.name)) {
+        errors.push(`Slot full for ${serviceName} on ${bookingDate} at ${normalizedTime}`);
         continue;
       }
 
@@ -8653,7 +8710,7 @@ app.post('/api/guest/checkout', async (req, res) => {
         guestPhone.trim(),
         serviceName,
         bookingDate,
-        bookingTime,
+        normalizedTime,
         'pending',
         'pending',
         'unpaid',
@@ -13303,31 +13360,11 @@ function verifyGuestCheckoutAccessToken(token) {
       guestName: String(payload.guestName || '').trim(),
       guestEmail: String(payload.guestEmail || '').trim(),
       guestPhone: String(payload.guestPhone || '').trim(),
-      couponCode: normalizeCouponCode(payload.couponCode || ''),
+      couponCode: String(payload.couponCode || '').trim(),
     };
   } catch {
     return null;
   }
-}
-
-function loadBookingsByIds(bookingIds = []) {
-  const ids = (Array.isArray(bookingIds) ? bookingIds : [])
-    .map((id) => Number(id))
-    .filter((id) => Number.isInteger(id) && id > 0);
-  if (!ids.length) return [];
-  const placeholders = ids.map(() => '?').join(', ');
-  return db
-    .prepare(
-      `SELECT id, user_id AS userId, booking_group_id AS bookingGroupId, service_name AS serviceName,
-              booking_date AS bookingDate, booking_time AS bookingTime, status, payment_status AS paymentStatus,
-              payment_order_id AS paymentOrderId, payment_reference AS paymentReference, is_topup_session AS isTopUpSession,
-              guest_name AS guestName, guest_email AS guestEmail, guest_phone AS guestPhone,
-              created_at AS createdAt
-       FROM bookings
-       WHERE id IN (${placeholders})
-       ORDER BY booking_date, booking_time, id`
-    )
-    .all(...ids);
 }
 
 function createInvoiceAccessToken(payload) {
@@ -15653,6 +15690,31 @@ function requireAuth(req, res, next) {
   return res.status(401).json({ message: 'unauthorized' });
 }
 
+function resolveHydrogenPackAddOnSlot(reqBody, normalizedSlots, addOnSessionIndex, addOnService, user) {
+  const fallbackSlot = normalizedSlots[addOnSessionIndex] || {};
+  const bookingDate = String(reqBody?.addOnBookingDate || fallbackSlot.bookingDate || '').trim();
+  const rawTime = String(reqBody?.addOnBookingTime || fallbackSlot.bookingTime || '').trim();
+  const bookingTime = normalizeSlotStartTime(rawTime);
+  const validation = validateBookingPayload(
+    {
+      serviceName: addOnService.name,
+      bookingDate,
+      bookingTime: bookingTime || rawTime,
+      notes: '',
+    },
+    user
+  );
+  if (validation.error) {
+    return { error: `Invalid add-on schedule: ${validation.error}` };
+  }
+  return {
+    slot: {
+      bookingDate: validation.data.bookingDate,
+      bookingTime: validation.data.bookingTime,
+    },
+  };
+}
+
 function validateBookingPayload(body, user, options = {}) {
   if (!body || typeof body !== 'object') {
     return { error: 'invalid payload' };
@@ -16786,7 +16848,22 @@ function isValidPersonName(name) {
 }
 
 function isValidEmail(email) {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
+  const normalized = String(email || '').trim().toLowerCase();
+  if (!normalized || normalized.length > 254 || /\s/.test(normalized)) return false;
+  const parts = normalized.split('@');
+  if (parts.length !== 2) return false;
+  const [local, domain] = parts;
+  if (!local || local.length > 64) return false;
+  if (local.startsWith('.') || local.endsWith('.') || local.includes('..')) return false;
+  if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i.test(local)) return false;
+  if (!domain || domain.length < 3 || domain.length > 253 || !domain.includes('.')) return false;
+  if (domain.startsWith('.') || domain.endsWith('.') || domain.includes('..')) return false;
+  const labels = domain.split('.');
+  if (labels.some((label) => !label || label.length > 63 || !/^[a-z0-9-]+$/i.test(label) || label.startsWith('-') || label.endsWith('-'))) {
+    return false;
+  }
+  const tld = labels[labels.length - 1];
+  return /^[a-z]{2,}$/i.test(tld);
 }
 
 function regionFromSmtpHost(host) {

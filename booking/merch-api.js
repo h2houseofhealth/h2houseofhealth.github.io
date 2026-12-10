@@ -1903,8 +1903,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       AND LOWER(COALESCE(${p}guest_email, '')) NOT LIKE '%test%'
       AND LOWER(COALESCE(${p}customer_email, '')) NOT LIKE '%@example.com'
       AND LOWER(COALESCE(${p}guest_email, '')) NOT LIKE '%@example.com'
-      AND LOWER(COALESCE(${p}customer_email, '')) NOT LIKE '%@h2houseofhealth.local'
-      AND LOWER(COALESCE(${p}guest_email, '')) NOT LIKE '%@h2houseofhealth.local'
+      AND (LOWER(COALESCE(${p}customer_email, '')) NOT LIKE '%@h2houseofhealth.local' OR LOWER(COALESCE(${p}customer_email, '')) LIKE 'customer-%@h2houseofhealth.local' OR LOWER(COALESCE(${p}customer_email, '')) LIKE 'walkin-%@h2houseofhealth.local' OR LOWER(COALESCE(${p}customer_email, '')) LIKE 'guest-%@h2houseofhealth.local')
+      AND (LOWER(COALESCE(${p}guest_email, '')) NOT LIKE '%@h2houseofhealth.local' OR LOWER(COALESCE(${p}guest_email, '')) LIKE 'customer-%@h2houseofhealth.local' OR LOWER(COALESCE(${p}guest_email, '')) LIKE 'walkin-%@h2houseofhealth.local' OR LOWER(COALESCE(${p}guest_email, '')) LIKE 'guest-%@h2houseofhealth.local')
       AND LOWER(COALESCE(${p}razorpay_order_id, '')) NOT LIKE 'order\\_test\\_%' ESCAPE '\\'
       AND LOWER(COALESCE(${p}razorpay_payment_id, '')) NOT LIKE 'pay\\_test\\_%' ESCAPE '\\'
       AND NOT (COALESCE(${p}total_amount, 0) > 0 AND COALESCE(${p}total_amount, 0) <= 100)
@@ -5695,6 +5695,16 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     };
   }
 
+  function isNonCustomerLocalTestEmail(email) {
+    const normalized = String(email || '').trim().toLowerCase();
+    return (
+      normalized.endsWith('@h2houseofhealth.local') &&
+      !normalized.startsWith('customer-') &&
+      !normalized.startsWith('walkin-') &&
+      !normalized.startsWith('guest-')
+    );
+  }
+
   function isTestMerchOrder(order) {
     if (!order) return false;
     if (Number(order.isInternalTest ?? order.is_internal_test ?? 0) === 1 || order.isInternalTest === true) return true;
@@ -5712,7 +5722,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     if (customerName.includes('test') || guestName.includes('test')) return true;
     if (customerEmail.includes('test') || guestEmail.includes('test')) return true;
     if (customerEmail.endsWith('@example.com') || guestEmail.endsWith('@example.com')) return true;
-    if (customerEmail.endsWith('@h2houseofhealth.local') || guestEmail.endsWith('@h2houseofhealth.local')) return true;
+    if (isNonCustomerLocalTestEmail(customerEmail) || isNonCustomerLocalTestEmail(guestEmail)) return true;
     if (totalAmount > 0 && totalAmount <= 100) return true;
     return false;
   }
@@ -5740,7 +5750,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const name = String(customer.name || customer.fullName || '').trim().toLowerCase();
     const email = String(customer.email || '').trim().toLowerCase();
     if (name === 'portal admin' || name.includes('test')) return true;
-    if (email.includes('test') || email.endsWith('@example.com') || email.endsWith('@h2houseofhealth.local')) return true;
+    if (email.includes('test') || email.endsWith('@example.com') || isNonCustomerLocalTestEmail(email)) return true;
     return false;
   }
 
@@ -5779,11 +5789,15 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       clauses.push("date(mo.created_at) <= date(?)");
       params.push(endDate);
     }
-    if (Number.isInteger(Number(customerUserId)) && Number(customerUserId) > 0) {
+    const hasUserFilter = Number.isInteger(Number(customerUserId)) && Number(customerUserId) > 0;
+    const hasCustomerFilter = Number.isInteger(Number(customerId)) && Number(customerId) > 0;
+    if (hasUserFilter && hasCustomerFilter) {
+      clauses.push('(mo.customer_user_id = ? OR mo.customer_id = ?)');
+      params.push(Number(customerUserId), Number(customerId));
+    } else if (hasUserFilter) {
       clauses.push('mo.customer_user_id = ?');
       params.push(Number(customerUserId));
-    }
-    if (Number.isInteger(Number(customerId)) && Number(customerId) > 0) {
+    } else if (hasCustomerFilter) {
       clauses.push('mo.customer_id = ?');
       params.push(Number(customerId));
     }

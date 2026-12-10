@@ -311,7 +311,12 @@
       const custName = String(customer.name || customer.fullName || '').toLowerCase();
       const custEmail = String(customer.email || '').toLowerCase();
       if (custName === 'portal admin' || custName.includes('test')) return false;
-      if (custEmail.includes('test') || custEmail.endsWith('@example.com') || custEmail.endsWith('@h2houseofhealth.local')) return false;
+      const isNonCustomerLocalEmail =
+        custEmail.endsWith('@h2houseofhealth.local') &&
+        !custEmail.startsWith('customer-') &&
+        !custEmail.startsWith('walkin-') &&
+        !custEmail.startsWith('guest-');
+      if (custEmail.includes('test') || custEmail.endsWith('@example.com') || isNonCustomerLocalEmail) return false;
       if (Number(customer.merchandiseOrders || 0) <= 0 || Number(customer.lifetimeMerchSpend || 0) <= 0) return false;
 
       const matchesQuery = !query || [
