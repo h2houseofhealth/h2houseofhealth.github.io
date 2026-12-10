@@ -1000,6 +1000,9 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   if (!hasColumn('merch_orders', 'internal_test_marked_at')) {
     db.exec('ALTER TABLE merch_orders ADD COLUMN internal_test_marked_at TEXT');
   }
+  if (!hasColumn('merch_orders', 'razorpay_mode')) {
+    db.exec('ALTER TABLE merch_orders ADD COLUMN razorpay_mode TEXT');
+  }
   if (!hasColumn('merch_orders', 'stock_deducted')) {
     db.exec('ALTER TABLE merch_orders ADD COLUMN stock_deducted INTEGER NOT NULL DEFAULT 0');
     try {
@@ -1884,10 +1887,18 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     `).get(normalizedCode);
   }
 
+  function getCurrentRazorpayMode() {
+    const keyId = String(RAZORPAY_KEY_ID || '').trim().toLowerCase();
+    if (keyId.startsWith('rzp_test_')) return 'test';
+    if (keyId.startsWith('rzp_live_')) return 'live';
+    return String(process.env.RAZORPAY_MODE || '').trim().toLowerCase() === 'test' ? 'test' : 'live';
+  }
+
   function buildReportableInfluencerOrderSql(alias = 'mo') {
     const p = alias ? `${alias}.` : '';
     return `(
       COALESCE(${p}is_internal_test, 0) = 0
+      AND LOWER(COALESCE(${p}razorpay_mode, '')) != 'test'
       AND LOWER(COALESCE(${p}status, 'pending')) NOT IN ('cancelled', 'refunded', 'failed')
       AND LOWER(COALESCE(${p}payment_status, 'pending')) IN ('paid', 'cod_pending')
       AND NOT (
@@ -1895,19 +1906,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         AND LOWER(COALESCE(${p}payment_status, 'pending')) = 'pending'
         AND (${p}razorpay_payment_id IS NULL OR TRIM(${p}razorpay_payment_id) = '')
       )
-      AND UPPER(COALESCE(${p}order_number, '')) NOT LIKE '%TEST%'
-      AND UPPER(COALESCE(${p}order_number, '')) NOT LIKE '%SMOKE%'
-      AND LOWER(COALESCE(${p}customer_name, '')) NOT LIKE '%test%'
-      AND LOWER(COALESCE(${p}guest_name, '')) NOT LIKE '%test%'
-      AND LOWER(COALESCE(${p}customer_email, '')) NOT LIKE '%test%'
-      AND LOWER(COALESCE(${p}guest_email, '')) NOT LIKE '%test%'
-      AND LOWER(COALESCE(${p}customer_email, '')) NOT LIKE '%@example.com'
-      AND LOWER(COALESCE(${p}guest_email, '')) NOT LIKE '%@example.com'
-      AND LOWER(COALESCE(${p}customer_email, '')) NOT LIKE '%@h2houseofhealth.local'
-      AND LOWER(COALESCE(${p}guest_email, '')) NOT LIKE '%@h2houseofhealth.local'
       AND LOWER(COALESCE(${p}razorpay_order_id, '')) NOT LIKE 'order\\_test\\_%' ESCAPE '\\'
       AND LOWER(COALESCE(${p}razorpay_payment_id, '')) NOT LIKE 'pay\\_test\\_%' ESCAPE '\\'
-      AND NOT (COALESCE(${p}total_amount, 0) > 0 AND COALESCE(${p}total_amount, 0) <= 100)
     )`;
   }
 
@@ -5553,13 +5553,13 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       id: Number(order.id),
       orderNumber: String(order.orderNumber || order.order_number || ''),
       customerName: String(order.customerName || order.customer_name || ''),
-      customerEmail: realCustomerEmail,
+      customerEmail: realCustomerEmail || null,
       customerPhone: String(order.customerPhone || order.customer_phone || ''),
       guestName: String(order.guestName || order.guest_name || ''),
-      guestEmail: realGuestEmail,
+      guestEmail: realGuestEmail || null,
       guestPhone: String(order.guestPhone || order.guest_phone || ''),
       isGuest: Number(order.isGuest || order.is_guest || 0) === 1,
-      email: realCustomerEmail,
+      email: realCustomerEmail || null,
       hasRealEmail: Boolean(realCustomerEmail),
       displayEmail: realCustomerEmail || 'Email not provided',
       phone: String(order.customerPhone || order.customer_phone || ''),
@@ -5602,6 +5602,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       isCustomerNotified,
       razorpayOrderId: String(order.razorpayOrderId || order.razorpay_order_id || ''),
       razorpayPaymentId: String(order.razorpayPaymentId || order.razorpay_payment_id || ''),
+      razorpayMode: order.razorpayMode || order.razorpay_mode || null,
       shippingAddress: shippingAddress ? formatMerchAddressLine(shippingAddress) : String(order.shippingAddress || order.shipping_address || ''),
       billingAddress: billingAddress ? formatMerchAddressLine(billingAddress) : String(order.billingAddress || order.billing_address || order.shippingAddress || order.shipping_address || ''),
       trackingNumber: String(order.trackingNumber || order.tracking_number || order.shiprocketAwbCode || order.shiprocket_awb_code || ''),
@@ -5698,22 +5699,11 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   function isTestMerchOrder(order) {
     if (!order) return false;
     if (Number(order.isInternalTest ?? order.is_internal_test ?? 0) === 1 || order.isInternalTest === true) return true;
-    const orderNumber = String(order.orderNumber || order.order_number || '').trim().toUpperCase();
-    const customerName = String(order.customerName || order.customer_name || '').trim().toLowerCase();
-    const customerEmail = String(order.customerEmail || order.customer_email || '').trim().toLowerCase();
-    const guestName = String(order.guestName || order.guest_name || '').trim().toLowerCase();
-    const guestEmail = String(order.guestEmail || order.guest_email || '').trim().toLowerCase();
+    const razorpayMode = String(order.razorpayMode || order.razorpay_mode || '').trim().toLowerCase();
+    if (razorpayMode === 'test') return true;
     const razorpayOrderId = String(order.razorpayOrderId || order.razorpay_order_id || '').trim().toLowerCase();
     const razorpayPaymentId = String(order.razorpayPaymentId || order.razorpay_payment_id || order.paymentReference || '').trim().toLowerCase();
-    const totalAmount = Number(order.totalAmount ?? order.total_amount ?? 0);
-
-    if (orderNumber.includes('TEST') || orderNumber.includes('SMOKE')) return true;
     if (razorpayOrderId.startsWith('order_test_') || razorpayPaymentId.startsWith('pay_test_')) return true;
-    if (customerName.includes('test') || guestName.includes('test')) return true;
-    if (customerEmail.includes('test') || guestEmail.includes('test')) return true;
-    if (customerEmail.endsWith('@example.com') || guestEmail.endsWith('@example.com')) return true;
-    if (customerEmail.endsWith('@h2houseofhealth.local') || guestEmail.endsWith('@h2houseofhealth.local')) return true;
-    if (totalAmount > 0 && totalAmount <= 100) return true;
     return false;
   }
 
@@ -5738,10 +5728,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   function isTestMerchCustomer(customer) {
     if (!customer) return false;
     const name = String(customer.name || customer.fullName || '').trim().toLowerCase();
-    const email = String(customer.email || '').trim().toLowerCase();
-    if (name === 'portal admin' || name.includes('test')) return true;
-    if (email.includes('test') || email.endsWith('@example.com') || email.endsWith('@h2houseofhealth.local')) return true;
-    return false;
+    return name === 'portal admin';
   }
 
   function isVisibleMerchOrder(order, { includeTests = false, includeUnpaid = false } = {}) {
@@ -5798,7 +5785,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
              mo.payment_status AS paymentStatus, mo.stock_deducted AS stockDeducted,
              mo.is_internal_test AS isInternalTest, mo.internal_test_reason AS internalTestReason,
              mo.internal_test_marked_by AS internalTestMarkedBy, mo.internal_test_marked_at AS internalTestMarkedAt,
-             mo.razorpay_order_id AS razorpayOrderId,
+             mo.razorpay_order_id AS razorpayOrderId, mo.razorpay_mode AS razorpayMode,
              mo.razorpay_payment_id AS razorpayPaymentId, mo.shipping_address AS shippingAddress,
              mo.billing_address AS billingAddress,
              mo.tracking_number AS trackingNumber, mo.carrier_name AS carrierName,
@@ -6885,7 +6872,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     customer.displayEmail = customer.hasRealEmail ? customer.email : 'Email not provided';
     if (!customer.hasRealEmail) {
       customer.rawEmail = customer.email;
-      customer.email = '';
+      customer.email = null;
     }
     return customer;
   }
@@ -9716,10 +9703,10 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       }
     }
 
-    const dbCustomerEmail = realEmailToUse || (authUser ? `customer-${authUser.id}@h2houseofhealth.local` : (incomingCustomerPhone ? `customer-${Date.now()}@h2houseofhealth.local` : ''));
+    const dbCustomerEmail = realEmailToUse || '';
     const resolvedCustomer = {
       name: incomingCustomerName,
-      email: realEmailToUse,
+      email: realEmailToUse || null,
       phone: incomingCustomerPhone,
     };
 
@@ -9927,18 +9914,19 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       amount: totalAmount,
       currency: 'INR',
       receipt: orderNumber,
-      notes: { customerEmail: resolvedCustomer.email, orderNumber, couponCode: hasActiveCoupon ? String(couponResult.couponCode || effectiveCouponCode || '') : '', bundleCode: bundleDiscountPaise > 0 ? (bundleCode || 'H2BUNDLE15') : '', currency: 'INR' },
+      notes: { customerEmail: resolvedCustomer.email || '', orderNumber, couponCode: hasActiveCoupon ? String(couponResult.couponCode || effectiveCouponCode || '') : '', bundleCode: bundleDiscountPaise > 0 ? (bundleCode || 'H2BUNDLE15') : '', currency: 'INR' },
     }).then(rpOrder => {
       // Save order to DB
+      const razorpayMode = getCurrentRazorpayMode();
       const insertOrder = db.prepare(`
-        INSERT INTO merch_orders (order_number, customer_name, customer_email, customer_phone, guest_name, guest_email, guest_phone, is_guest, customer_user_id, customer_id, status, subtotal, gst_amount, shipping_charge, discount_amount, coupon_id, coupon_code, influencer_id, campaign_id, commission_amount_paise, commission_snapshot_at, total_amount, payment_method, payment_status, razorpay_order_id, shipping_address, billing_address)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, 'online', 'pending', ?, ?, ?)
+        INSERT INTO merch_orders (order_number, customer_name, customer_email, customer_phone, guest_name, guest_email, guest_phone, is_guest, customer_user_id, customer_id, status, subtotal, gst_amount, shipping_charge, discount_amount, coupon_id, coupon_code, influencer_id, campaign_id, commission_amount_paise, commission_snapshot_at, total_amount, payment_method, payment_status, razorpay_order_id, razorpay_mode, shipping_address, billing_address)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, 'online', 'pending', ?, ?, ?, ?)
       `);
       const result = insertOrder.run(
         orderNumber, resolvedCustomer.name, dbCustomerEmail, resolvedCustomer.phone,
         guestName, isGuestCheckout ? (realEmailToUse || null) : null, guestPhone, isGuestCheckout ? 1 : 0, authUser?.id || null, merchProfile?.id || null,
         subtotal, gstAmount, shippingCharge, discountAmount, couponResult.coupon?.id || null, couponResult.couponCode || null, finalInfluencerId, campaignId, commissionSnapshot.total, totalAmount,
-        rpOrder.id, JSON.stringify(shippingAddressPayload || {}), JSON.stringify(billingAddressPayload || shippingAddressPayload || {})
+        rpOrder.id, razorpayMode, JSON.stringify(shippingAddressPayload || {}), JSON.stringify(billingAddressPayload || shippingAddressPayload || {})
       );
       const orderId = result.lastInsertRowid;
 
@@ -10179,9 +10167,9 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         if (allItemsInStock) {
           // Normal path: Mark as paid, set stock_deducted = 1, and decrement stock
           db.prepare(`
-            UPDATE merch_orders SET status = 'processing', payment_status = 'paid', stock_deducted = 1, razorpay_payment_id = ?, updated_at = datetime('now')
+            UPDATE merch_orders SET status = 'processing', payment_status = 'paid', stock_deducted = 1, razorpay_payment_id = ?, razorpay_mode = COALESCE(NULLIF(razorpay_mode, ''), ?), updated_at = datetime('now')
             WHERE id = ? AND status = 'pending'
-          `).run(razorpay_payment_id, currentOrder.id);
+          `).run(razorpay_payment_id, getCurrentRazorpayMode(), currentOrder.id);
 
           for (const item of items) {
             const itemQty = Math.max(1, Math.floor(Number(item.quantity || 1)));
@@ -10198,9 +10186,9 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
           // Do NOT throw 500, do NOT deduct negative stock, preserve razorpay_payment_id and mark as stock_shortage.
           console.warn(`[Merch] Concurrency race condition on order ${currentOrder.id} (${currentOrder.order_number}): Payment captured (${razorpay_payment_id}) but stock unavailable. Routing to stock shortage.`);
           db.prepare(`
-            UPDATE merch_orders SET status = 'stock_shortage', payment_status = 'paid', stock_deducted = 0, razorpay_payment_id = ?, updated_at = datetime('now')
+            UPDATE merch_orders SET status = 'stock_shortage', payment_status = 'paid', stock_deducted = 0, razorpay_payment_id = ?, razorpay_mode = COALESCE(NULLIF(razorpay_mode, ''), ?), updated_at = datetime('now')
             WHERE id = ? AND status = 'pending'
-          `).run(razorpay_payment_id, currentOrder.id);
+          `).run(razorpay_payment_id, getCurrentRazorpayMode(), currentOrder.id);
 
           for (const shortage of shortagesToRecord) {
             const existing = db.prepare(`
@@ -10273,9 +10261,9 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         // Fallback for near-simultaneous race: route to stock shortage cleanly
         db.transaction(() => {
           db.prepare(`
-            UPDATE merch_orders SET status = 'stock_shortage', payment_status = 'paid', stock_deducted = 0, razorpay_payment_id = ?, updated_at = datetime('now')
+            UPDATE merch_orders SET status = 'stock_shortage', payment_status = 'paid', stock_deducted = 0, razorpay_payment_id = ?, razorpay_mode = COALESCE(NULLIF(razorpay_mode, ''), ?), updated_at = datetime('now')
             WHERE id = ?
-          `).run(razorpay_payment_id, order.id);
+          `).run(razorpay_payment_id, getCurrentRazorpayMode(), order.id);
 
           const items = db.prepare('SELECT oi.*, v.sku AS variant_sku FROM merch_order_items oi LEFT JOIN merch_variants v ON v.id = oi.variant_id WHERE oi.order_id = ?').all(order.id);
           for (const item of items) {
@@ -10438,10 +10426,10 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       }
     }
 
-    const dbCustomerEmail = realEmailToUse || (authUser ? `customer-${authUser.id}@h2houseofhealth.local` : (incomingCustomerPhone ? `customer-${Date.now()}@h2houseofhealth.local` : ''));
+    const dbCustomerEmail = realEmailToUse || '';
     const resolvedCustomer = {
       name: incomingCustomerName,
-      email: realEmailToUse,
+      email: realEmailToUse || null,
       phone: incomingCustomerPhone,
     };
 
@@ -11482,9 +11470,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       }
 
       const isRealEmail = hasRealEmail(incomingEmail);
-      const dbCustomerEmail = isRealEmail
-        ? incomingEmail
-        : (matchedUserId ? `customer-${matchedUserId}@h2houseofhealth.local` : `walkin-${Date.now()}@h2houseofhealth.local`);
+      const dbCustomerEmail = isRealEmail ? incomingEmail : '';
 
       // Validate items and check stock
       const validatedItems = [];
@@ -11718,7 +11704,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
                 customer_user_id AS customerUserId, customer_id AS customerId,
                 total_amount AS totalAmount, discount_amount AS discountAmount, coupon_code AS couponCode,
                 payment_method AS paymentMethod, payment_status AS paymentStatus, status,
-                is_internal_test AS isInternalTest, razorpay_order_id AS razorpayOrderId, razorpay_payment_id AS razorpayPaymentId,
+                is_internal_test AS isInternalTest, razorpay_order_id AS razorpayOrderId, razorpay_payment_id AS razorpayPaymentId, razorpay_mode AS razorpayMode,
                 created_at AS createdAt, shipping_address AS shippingAddress, billing_address AS billingAddress
          FROM merch_orders
          ORDER BY datetime(created_at) ASC, id ASC`
@@ -11878,7 +11864,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     }
 
     const customers = Array.from(customersByKey.values())
-      .filter((customer) => !isTestMerchCustomer(customer) && customer.merchandiseOrders > 0 && customer.lifetimeMerchSpend > 0)
+      .filter((customer) => !isTestMerchCustomer(customer) && customer.merchandiseOrders > 0)
       .map((customer) => finalizeMerchCustomerRecord(customer))
       .sort((left, right) => {
         const leftTime = getMerchCustomerActivityTimestamp(left.lastOrder?.createdAt || left.registrationDate);
