@@ -487,6 +487,47 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     }
   }
 
+  // One-time fix for environments where update-combo-to-bottle-and-mist-v2 picked Black Bottle + Black Mist via ORDER BY stock DESC.
+  // Never overwrites any other admin-configured combination, and never re-runs once recorded.
+  const fixInitialComboSeedKey = 'fix-initial-combo-seed-silver-white-v1';
+  if (!db.prepare('SELECT migration_key FROM merch_catalog_migrations WHERE migration_key = ?').get(fixInitialComboSeedKey)) {
+    try {
+      const bottleProduct = db.prepare("SELECT id FROM merch_products WHERE (lower(slug) = 'h2-water-bottle' OR lower(category) = 'bottles') AND deleted_at IS NULL LIMIT 1").get();
+      const mistProduct = db.prepare("SELECT id FROM merch_products WHERE (lower(slug) = 'h2-mist-spray' OR lower(category) = 'sprays') AND deleted_at IS NULL LIMIT 1").get();
+      if (bottleProduct && mistProduct) {
+        const silverBottle = db.prepare("SELECT id FROM merch_variants WHERE product_id = ? AND is_active = 1 AND deleted_at IS NULL AND (LOWER(color) = 'silver' OR sku = 'HM-BTL-460-SLV') ORDER BY id ASC LIMIT 1").get(bottleProduct.id);
+        const whiteMist = db.prepare("SELECT id FROM merch_variants WHERE product_id = ? AND is_active = 1 AND deleted_at IS NULL AND (LOWER(color) = 'white' OR sku = 'HM-SPR-013-WHT') ORDER BY id ASC LIMIT 1").get(mistProduct.id);
+        if (silverBottle && whiteMist) {
+          const existingCombos = db.prepare("SELECT id FROM merch_products WHERE is_combo = 1 AND (slug = 'h2-bottle-merch-combo' OR slug = 'h2-bottle-mist-combo') AND deleted_at IS NULL").all();
+          for (const combo of existingCombos) {
+            const currentItems = db.prepare(`
+              SELECT ci.component_product_id, LOWER(COALESCE(v.color, '')) AS color, COALESCE(v.sku, '') AS sku
+              FROM merch_combo_items ci
+              JOIN merch_variants v ON v.id = ci.component_variant_id
+              WHERE ci.combo_product_id = ?
+            `).all(combo.id);
+            const hasBuggyInitialSeed = currentItems.length === 2
+              && (
+                currentItems.some((c) => Number(c.component_product_id) === Number(bottleProduct.id) && (c.color === 'black' || c.sku === 'HM-BTL-460-BLK'))
+                || currentItems.some((c) => Number(c.component_product_id) === Number(mistProduct.id) && (c.color === 'black' || c.sku === 'HM-SPR-013-BLK'))
+              );
+            if (hasBuggyInitialSeed) {
+              db.transaction(() => {
+                db.prepare('DELETE FROM merch_combo_items WHERE combo_product_id = ?').run(combo.id);
+                const insertItem = db.prepare('INSERT OR IGNORE INTO merch_combo_items (combo_product_id, component_product_id, component_variant_id, quantity) VALUES (?, ?, ?, 1)');
+                insertItem.run(combo.id, bottleProduct.id, silverBottle.id);
+                insertItem.run(combo.id, mistProduct.id, whiteMist.id);
+              })();
+            }
+          }
+        }
+      }
+      db.prepare('INSERT OR IGNORE INTO merch_catalog_migrations (migration_key) VALUES (?)').run(fixInitialComboSeedKey);
+    } catch (fixErr) {
+      console.warn('[Merch Combo Seed Fix] Notice:', fixErr.message);
+    }
+  }
+
   // Ensure authoritative color variant images by SKU across all environments
   try {
     db.prepare("UPDATE merch_variants SET sku = 'COMBO-BTL-MST-460' WHERE sku = 'COMBO-BTL-HOD-460'").run();
@@ -9428,6 +9469,26 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     return { variant, components, stock };
   }
 
+  /**
+   * Rejects customer checkout payloads that attempt to override admin-configured
+   * combo constituent variants.
+   */
+  function validateComboItemPayload(item, purchase) {
+    if (!purchase || Number(purchase.variant?.is_combo || 0) !== 1) return null;
+    const requestedOverrides = item?.comboItems || item?.components || item?.constituents || item?.componentVariantIds || item?.selectedVariants;
+    if (Array.isArray(requestedOverrides) && requestedOverrides.length > 0) {
+      const configuredIds = (purchase.components || []).map((c) => Number(c.variantId)).sort((a, b) => a - b);
+      const requestedIds = requestedOverrides
+        .map((entry) => Number(typeof entry === 'object' && entry !== null ? (entry.variantId || entry.component_variant_id || entry.id) : entry))
+        .filter((id) => Number.isFinite(id) && id > 0)
+        .sort((a, b) => a - b);
+      if (requestedIds.length !== configuredIds.length || requestedIds.some((id, idx) => id !== configuredIds[idx])) {
+        return 'Combo constituent variants are fixed by store configuration and cannot be modified.';
+      }
+    }
+    return null;
+  }
+
   function normalizeMerchImageInput(value) {
     const raw = String(value || '').trim();
     if (!raw) return '';
@@ -9790,6 +9851,11 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       if (purchase.stock < totalQty) {
         return res.status(409).json({ error: `Insufficient stock for ${purchase.variant.product_name} (available: ${purchase.stock})` });
       }
+    }
+    for (const item of items) {
+      const purchase = getMerchPurchaseVariant(Number(item.variantId || 0));
+      const comboErr = validateComboItemPayload(item, purchase);
+      if (comboErr) return res.status(400).json({ error: comboErr });
     }
 
     let campaignAttributionCookie = null;
@@ -10481,6 +10547,11 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       if (purchase.stock < totalQty) {
         return res.status(409).json({ error: `Insufficient stock for ${purchase.variant.product_name} (available: ${purchase.stock})` });
       }
+    }
+    for (const item of items) {
+      const purchase = getMerchPurchaseVariant(Number(item.variantId || 0));
+      const comboErr = validateComboItemPayload(item, purchase);
+      if (comboErr) return res.status(400).json({ error: comboErr });
     }
 
     for (const item of items) {
