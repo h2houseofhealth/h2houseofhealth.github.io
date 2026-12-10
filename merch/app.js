@@ -1045,20 +1045,22 @@
     };
   }
 
+  const RYAN_BUNDLE_EXTRA_DISCOUNT_INR = 1709;
+  const RYAN_INDIVIDUAL_DISCOUNT_PCT = 5;
+
   function getBundleDiscountForPair(pairSubtotalInr, isRyan = false) {
     const subtotal = Math.max(0, Number(pairSubtotalInr || 0));
     if (subtotal <= 0) return 0;
-    if (isRyan) {
-      const offerPrice = Math.round(subtotal * 0.85);
-      return Math.max(0, subtotal - offerPrice);
-    }
     const comboProduct = getBottleMistComboProduct();
     const comboVariant = comboProduct ? getDefaultPurchasableVariant(comboProduct) : null;
     const comboPrice = Number(comboVariant?.price || comboProduct?.basePrice || comboProduct?.price || 0);
-    if (comboPrice > 0 && comboPrice < subtotal) {
-      return Math.max(0, subtotal - comboPrice);
+    const baseBundleDiscount = (comboPrice > 0 && comboPrice < subtotal)
+      ? Math.max(0, subtotal - comboPrice)
+      : 0;
+    if (isRyan) {
+      return baseBundleDiscount + RYAN_BUNDLE_EXTRA_DISCOUNT_INR;
     }
-    return 0;
+    return baseBundleDiscount;
   }
 
   const BUY_NOW_STORAGE_KEY = 'h2_merch_buy_now_session';
@@ -1138,7 +1140,7 @@
       const bottleQty = countCartBottles(targetItems);
       const mistQty = countCartMists(targetItems);
       const pairUnitPrice = (bottleQty > 0 ? bottleTotal / bottleQty : 0) + (mistQty > 0 ? mistTotal / mistQty : 0);
-      return getBundleDiscountForPair(pairUnitPrice, isRyan) * bundleQty;
+      return getBundleDiscountForPair(pairUnitPrice, false) * bundleQty;
     }
     const activeBundle = getActiveBundleInfo(targetItems);
     if (!activeBundle) {
@@ -1150,7 +1152,7 @@
     const bottleUnitPrice = Number(activeBundle.bottleItem.price || 0);
     const mistUnitPrice = Number(activeBundle.mistItem.price || 0);
     const bundleUnitPrice = bottleUnitPrice + mistUnitPrice;
-    return getBundleDiscountForPair(bundleUnitPrice, isRyan) * Number(activeBundle.bundleQty || 1);
+    return getBundleDiscountForPair(bundleUnitPrice, false) * Number(activeBundle.bundleQty || 1);
   }
 
   function getActiveBundleInfo(items = state.cart) {
@@ -2846,8 +2848,28 @@ function getWishlistProductPrice(item) {
     let couponDiscount = 0;
     if (hasActiveCoupon) {
       if (isRyan) {
-        const indBottles = getCartIndividualBottleCount(activeItems);
-        couponDiscount = indBottles * 1150;
+        const standaloneBundleCount = getCartBundleCount(activeItems);
+        const comboBundleCount = activeItems.reduce((sum, item) => (
+          getComboItemOfferBreakdown(item) ? sum + Math.max(0, Number(item.quantity || 0)) : sum
+        ), 0);
+        const bottleQty = countCartBottles(activeItems);
+        const mistQty = countCartMists(activeItems);
+        const indBottles = Math.max(0, bottleQty - standaloneBundleCount);
+        const indMists = Math.max(0, mistQty - standaloneBundleCount);
+        const bottleTotal = activeItems.reduce((sum, item) => {
+          if (isComboCartItem(item)) return sum;
+          const isBottle = Number(item.productId) === 11 || String(item.category || '').toLowerCase() === 'bottles' || /bottle/i.test(String(item.name || item.productName || ''));
+          return isBottle ? sum + Number(item.price || 0) * Math.max(0, Number(item.quantity || 0)) : sum;
+        }, 0);
+        const mistTotal = activeItems.reduce((sum, item) => {
+          if (isComboCartItem(item)) return sum;
+          const isMist = Number(item.productId) === 12 || String(item.category || '').toLowerCase() === 'sprays' || /(mist|spray)/i.test(String(item.name || item.productName || ''));
+          return isMist ? sum + Number(item.price || 0) * Math.max(0, Number(item.quantity || 0)) : sum;
+        }, 0);
+        const bottleAvg = bottleQty > 0 ? bottleTotal / bottleQty : 0;
+        const mistAvg = mistQty > 0 ? mistTotal / mistQty : 0;
+        const indDiscount = Math.round(((indBottles * bottleAvg + indMists * mistAvg) * RYAN_INDIVIDUAL_DISCOUNT_PCT) / 100 * 100) / 100;
+        couponDiscount = ((standaloneBundleCount + comboBundleCount) * RYAN_BUNDLE_EXTRA_DISCOUNT_INR) + indDiscount;
       } else if (bundleDiscount === 0) {
         couponDiscount = Math.max(0, Number(state.merchCouponPreview.discountAmountInr || 0));
       }
@@ -3256,7 +3278,9 @@ function getWishlistProductPrice(item) {
         if (labelEl) {
           const infName = state.merchCouponPreview?.influencerName || state.campaignAttribution?.influencerName || (isRyanAttribution() ? 'Ryan' : '');
           labelEl.textContent = infName
-            ? `${infName} discount (${indBottles} ${totals.bundleDiscount > 0 ? 'standalone ' : ''}bottle${indBottles === 1 ? '' : 's'})`
+            ? (indBottles > 0 && totals.displayBundleDiscount === 0
+              ? `${infName} discount (${indBottles} bottle${indBottles === 1 ? '' : 's'})`
+              : `${infName} discount`)
             : 'Coupon discount';
         }
         if (valEl) valEl.textContent = `- ${formatPrice(totals.couponDiscount)}`;
