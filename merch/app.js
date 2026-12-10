@@ -99,6 +99,8 @@
   const state = {
     products: [],
     cart: [],
+    checkoutMode: 'cart', // 'cart' | 'buy-now'
+    buyNowItems: [],
     cartOwnerId: null,
     selectedCategory: 'all',
     sortBy: 'newest',
@@ -833,29 +835,86 @@
     return 0;
   }
 
-  function getMerchBundleDiscountAmount() {
+  const BUY_NOW_STORAGE_KEY = 'h2_merch_buy_now_session';
+
+  function isBuyNowCheckout() {
+    return state.checkoutMode === 'buy-now' && Array.isArray(state.buyNowItems) && state.buyNowItems.length > 0;
+  }
+
+  function getActiveCheckoutItems() {
+    return isBuyNowCheckout() ? state.buyNowItems : state.cart;
+  }
+
+  function saveBuyNowSession() {
+    try {
+      if (!Array.isArray(state.buyNowItems) || !state.buyNowItems.length) {
+        sessionStorage.removeItem(BUY_NOW_STORAGE_KEY);
+        return;
+      }
+      sessionStorage.setItem(BUY_NOW_STORAGE_KEY, JSON.stringify({
+        items: state.buyNowItems,
+        couponCode: state.merchCouponCode || '',
+      }));
+    } catch {}
+  }
+
+  function loadBuyNowSession() {
+    try {
+      const raw = sessionStorage.getItem(BUY_NOW_STORAGE_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed?.items) || !parsed.items.length) return false;
+      state.buyNowItems = parsed.items;
+      state.checkoutMode = 'buy-now';
+      if (parsed.couponCode) {
+        state.merchCouponCode = String(parsed.couponCode);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function clearBuyNowSession() {
+    state.checkoutMode = 'cart';
+    state.buyNowItems = [];
+    try {
+      sessionStorage.removeItem(BUY_NOW_STORAGE_KEY);
+    } catch {}
+  }
+
+  function persistActiveCheckoutItems() {
+    if (isBuyNowCheckout()) {
+      saveBuyNowSession();
+    } else {
+      saveCart();
+    }
+  }
+
+  function getMerchBundleDiscountAmount(items = state.cart) {
+    const targetItems = Array.isArray(items) ? items : [];
     const isRyan = isRyanAttribution();
     if (hasActiveInfluencerCoupon() && !isRyan) {
       return 0;
     }
-    const bundleQty = getCartBundleCount();
+    const bundleQty = getCartBundleCount(targetItems);
     if (bundleQty > 0) {
-      const bottleTotal = (state.cart || []).reduce((sum, item) => {
+      const bottleTotal = targetItems.reduce((sum, item) => {
         const isBottle = Number(item.productId) === 11 || String(item.category || '').toLowerCase() === 'bottles' || /bottle/i.test(String(item.name || item.productName || ''));
         return isBottle ? sum + Number(item.price || 0) * Math.max(0, Number(item.quantity || 0)) : sum;
       }, 0);
-      const mistTotal = (state.cart || []).reduce((sum, item) => {
+      const mistTotal = targetItems.reduce((sum, item) => {
         const isMist = Number(item.productId) === 12 || String(item.category || '').toLowerCase() === 'sprays' || /(mist|spray)/i.test(String(item.name || item.productName || ''));
         return isMist ? sum + Number(item.price || 0) * Math.max(0, Number(item.quantity || 0)) : sum;
       }, 0);
-      const bottleQty = countCartBottles(state.cart);
-      const mistQty = countCartMists(state.cart);
+      const bottleQty = countCartBottles(targetItems);
+      const mistQty = countCartMists(targetItems);
       const pairUnitPrice = (bottleQty > 0 ? bottleTotal / bottleQty : 0) + (mistQty > 0 ? mistTotal / mistQty : 0);
       return getBundleDiscountForPair(pairUnitPrice, isRyan) * bundleQty;
     }
-    const activeBundle = getActiveBundleInfo();
+    const activeBundle = getActiveBundleInfo(targetItems);
     if (!activeBundle) {
-      if (state.merchBundleCode === 'H2BUNDLE15' && !isRyan) {
+      if (!isBuyNowCheckout() && state.merchBundleCode === 'H2BUNDLE15' && !isRyan) {
         clearMerchBundleDiscount();
       }
       return 0;
@@ -866,13 +925,14 @@
     return getBundleDiscountForPair(bundleUnitPrice, isRyan) * Number(activeBundle.bundleQty || 1);
   }
 
-  function getActiveBundleInfo() {
+  function getActiveBundleInfo(items = state.cart) {
+    const targetItems = Array.isArray(items) ? items : [];
     const bundleDef = getMerchBundleDefinition();
     if (!bundleDef || !bundleDef.products || bundleDef.products.length !== 2) return null;
     const bottleProduct = bundleDef.products[0];
     const mistProduct = bundleDef.products[1];
-    const bottleItem = state.cart.find((item) => Boolean(item.isBundle) && Number(item.productId) === Number(bottleProduct.id));
-    const mistItem = state.cart.find((item) => Boolean(item.isBundle) && Number(item.productId) === Number(mistProduct.id));
+    const bottleItem = targetItems.find((item) => Boolean(item.isBundle) && Number(item.productId) === Number(bottleProduct.id));
+    const mistItem = targetItems.find((item) => Boolean(item.isBundle) && Number(item.productId) === Number(mistProduct.id));
     if (!bottleItem || !mistItem) return null;
     const bundleQty = Math.min(Number(bottleItem.quantity || 1), Number(mistItem.quantity || 1));
     if (bundleQty <= 0) return null;
@@ -2249,12 +2309,50 @@ function getWishlistProductPrice(item) {
     return true;
   }
 
+  function buildBuyNowItem(variantId, quantity, product) {
+    const variant = product?.variants?.find(v => Number(v.id) === Number(variantId));
+    if (!variant || Number(variant.stock || 0) <= 0) return null;
+    const maxStock = Number(variant.stock || 99);
+    const qty = Math.min(Math.max(1, Number(quantity || 1)), maxStock);
+    const offerInfo = getVariantOfferDetails(variant, product);
+    const effectivePrice = offerInfo ? offerInfo.offerPrice : variant.price;
+    return {
+      variantId: Number(variant.id),
+      productId: product.id,
+      productName: product.name,
+      variantLabel: [variant.size, variant.color].filter(Boolean).join(' / '),
+      price: effectivePrice,
+      originalPrice: offerInfo ? offerInfo.originalPrice : null,
+      discountLabel: offerInfo ? offerInfo.discountLabel : null,
+      offerName: offerInfo ? offerInfo.name : null,
+      quantity: qty,
+      image: getVariantImageUrl(variant, product),
+      sku: variant.sku,
+      isBundle: false,
+      isCombo: Boolean(product.isCombo),
+      source: 'buy-now',
+    };
+  }
+
   async function buyNow(variantId, quantity, product) {
-    const added = addToCart(variantId, quantity, product, { openDrawerAfterAdd: false });
-    if (!added) {
+    const buyNowItem = buildBuyNowItem(variantId, quantity, product);
+    if (!buyNowItem) {
       showCheckoutNotice(isHoodieProduct(product) ? 'Sold out' : 'Out of stock', 'This product is currently unavailable.', { variant: 'error' });
       return;
     }
+
+    state.checkoutMode = 'buy-now';
+    state.buyNowItems = [buyNowItem];
+    state.merchBundleCode = '';
+    state.merchBundlePreview = null;
+    if (state.campaignAttribution?.couponCode) {
+      state.merchCouponCode = state.campaignAttribution.couponCode;
+      state.merchCouponPreview = null;
+      state.merchCouponError = '';
+    } else {
+      clearMerchCoupon();
+    }
+    saveBuyNowSession();
 
     await initiateCheckout({ directToCheckout: true });
   }
@@ -2268,12 +2366,7 @@ function getWishlistProductPrice(item) {
     }
 
     if (action === 'buy-now') {
-      const added = addToCart(variant.id, 1, product, { openDrawerAfterAdd: false });
-      if (!added) {
-        showCheckoutNotice(isHoodieProduct(product) ? 'Sold out' : 'Out of stock', 'This product is currently unavailable.', { variant: 'error' });
-        return;
-      }
-      await initiateCheckout({ directToCheckout: true });
+      await buyNow(variant.id, 1, product);
       return;
     }
 
@@ -2349,13 +2442,15 @@ function getWishlistProductPrice(item) {
     }
   }
 
-  function getRawCartTotal() {
-    return state.cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  function getRawCartTotal(items = state.cart) {
+    const targetItems = Array.isArray(items) ? items : [];
+    return targetItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
   }
 
-  function getCartTotal() {
-    const rawTotal = getRawCartTotal();
-    const bundleDiscount = getMerchBundleDiscountAmount();
+  function getCartTotal(items = state.cart) {
+    const targetItems = Array.isArray(items) ? items : [];
+    const rawTotal = getRawCartTotal(targetItems);
+    const bundleDiscount = getMerchBundleDiscountAmount(targetItems);
     return Math.max(0, rawTotal - bundleDiscount);
   }
 
@@ -2501,7 +2596,8 @@ function getWishlistProductPrice(item) {
 
   async function loadMerchCoupons() {
     try {
-      const productIds = [...new Set(state.cart.map((item) => Number(item.productId)).filter(Boolean))];
+      const activeItems = state.currentView === 'checkout' ? getActiveCheckoutItems() : state.cart;
+      const productIds = [...new Set(activeItems.map((item) => Number(item.productId)).filter(Boolean))];
       const query = productIds.length ? `?productIds=${encodeURIComponent(productIds.join(','))}` : '';
       const result = await api(`/api/merch/coupons${query}`);
       state.availableCoupons = Array.isArray(result?.coupons) ? result.coupons : [];
@@ -2513,15 +2609,16 @@ function getWishlistProductPrice(item) {
   }
 
   function getCheckoutTotals() {
-    const rawSubtotal = getRawCartTotal();
-    const bundleDiscount = getMerchBundleDiscountAmount();
+    const activeItems = getActiveCheckoutItems();
+    const rawSubtotal = getRawCartTotal(activeItems);
+    const bundleDiscount = getMerchBundleDiscountAmount(activeItems);
     const isRyan = isRyanAttribution();
     const hasActiveCoupon = Boolean(state.merchCouponPreview);
 
     let couponDiscount = 0;
     if (hasActiveCoupon) {
       if (isRyan) {
-        const indBottles = getCartIndividualBottleCount();
+        const indBottles = getCartIndividualBottleCount(activeItems);
         couponDiscount = indBottles * 1150;
       } else if (bundleDiscount === 0) {
         couponDiscount = Math.max(0, Number(state.merchCouponPreview.discountAmountInr || 0));
@@ -2626,12 +2723,14 @@ function getWishlistProductPrice(item) {
       return;
     }
 
-    // If cart is empty, retain coupon code in state and storage without running pricing API
-    if (!state.cart || state.cart.length === 0) {
+    const activeItems = state.currentView === 'checkout' ? getActiveCheckoutItems() : state.cart;
+
+    // If active items are empty, retain coupon code in state and storage without running pricing API
+    if (!activeItems || activeItems.length === 0) {
       state.merchCouponCode = code;
       state.merchCouponPreview = null;
       state.merchCouponError = '';
-      saveCart();
+      persistActiveCheckoutItems();
       if (els.cartCouponCode) els.cartCouponCode.value = code;
       if (checkoutCoupon) checkoutCoupon.value = code;
       renderMerchCouponPreview();
@@ -2649,28 +2748,29 @@ function getWishlistProductPrice(item) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           couponCode: code,
-          bundleCode: state.merchBundleCode || '',
+          bundleCode: isBuyNowCheckout() ? (getActiveBundleInfo(activeItems) ? (state.merchBundleCode || 'H2BUNDLE15') : '') : (state.merchBundleCode || ''),
           customerEmail,
           customerPhone,
-          subtotalAmountPaise: Math.round(getCartTotal() * 100),
-          productIds: state.cart.map((item) => Number(item.productId)).filter(Boolean),
-          productLineTotals: state.cart.reduce((totals, item) => {
+          subtotalAmountPaise: Math.round(getCartTotal(activeItems) * 100),
+          productIds: activeItems.map((item) => Number(item.productId)).filter(Boolean),
+          productLineTotals: activeItems.reduce((totals, item) => {
             const productId = Number(item.productId || 0);
             if (productId) totals[productId] = Number(totals[productId] || 0) + Math.round(item.price * item.quantity * 100);
             return totals;
           }, {}),
-          variantIds: state.cart.map((item) => Number(item.variantId)).filter(Boolean),
-          variantLineTotals: state.cart.reduce((totals, item) => {
+          variantIds: activeItems.map((item) => Number(item.variantId)).filter(Boolean),
+          variantLineTotals: activeItems.reduce((totals, item) => {
             const variantId = Number(item.variantId || 0);
             if (variantId) totals[variantId] = Number(totals[variantId] || 0) + Math.round(item.price * item.quantity * 100);
             return totals;
           }, {}),
-          items: state.cart.map((item) => ({
+          items: activeItems.map((item) => ({
             productId: item.productId,
             variantId: item.variantId,
             quantity: item.quantity,
             price: item.price,
             productName: item.productName || item.name || '',
+            isCombo: Boolean(item.isCombo),
           })),
           campaignSlug: state.campaignAttribution?.slug || null,
           campaignId: state.campaignAttribution?.campaignId || null,
@@ -2828,13 +2928,20 @@ function getWishlistProductPrice(item) {
     }
 
     const nonBundleItems = state.cart.filter((item) => !item.isBundle);
-    const individualItemsHtml = nonBundleItems.map(item => `
+    const individualItemsHtml = nonBundleItems.map(item => {
+      const cartProduct = (state.products || []).find((p) => Number(p.id) === Number(item.productId))
+        || (state.products || []).find((p) => (p.variants || []).some((v) => Number(v.id) === Number(item.variantId)));
+      const resolvedProductId = cartProduct?.id || item.productId || '';
+      const navAttrs = resolvedProductId
+        ? `href="#product=${escapeHtml(String(resolvedProductId))}&variant=${escapeHtml(String(item.variantId))}" data-product-nav="${escapeHtml(String(resolvedProductId))}" data-variant-nav="${escapeHtml(String(item.variantId))}"`
+        : '';
+      return `
       <div class="cart-item">
         <div class="cart-item__image">
-          <img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.productName)}" />
+          ${resolvedProductId ? `<a ${navAttrs} class="cart-product-nav-link cart-product-nav-link--image" aria-label="View ${escapeHtml(item.productName)}"><img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.productName)}" /></a>` : `<img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.productName)}" />`}
         </div>
         <div class="cart-item__details">
-          <p class="cart-item__name">${escapeHtml(item.productName)}</p>
+          <p class="cart-item__name">${resolvedProductId ? `<a ${navAttrs} class="cart-product-nav-link">${escapeHtml(item.productName)}</a>` : escapeHtml(item.productName)}</p>
           <p class="cart-item__variant">${escapeHtml(item.variantLabel)} × ${item.quantity}</p>
           <div class="shopify-summary-product__stepper" style="margin-top:6px;margin-bottom:6px;" role="group" aria-label="Quantity for ${escapeHtml(item.productName)}">
             <button type="button" class="shopify-summary-product__step-btn" data-cart-step-variant="${item.variantId}" data-cart-step-dir="down" aria-label="Decrease quantity" ${item.quantity <= 1 ? 'title="Remove item"' : ''}>−</button>
@@ -2853,7 +2960,8 @@ function getWishlistProductPrice(item) {
         </div>
         <button class="cart-item__remove" data-cart-remove-variant="${item.variantId}" aria-label="Remove">✕</button>
       </div>
-    `).join('');
+    `;
+    }).join('');
 
     els.cartItems.innerHTML = bundleCartHtml + individualItemsHtml;
 
@@ -3559,6 +3667,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       return true;
     }
     if (window.location.hash === '#checkout') {
+      loadBuyNowSession();
       showCheckoutPage();
       return true;
     }
@@ -6056,6 +6165,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     const product = state.products.find(p => Number(p.id) === Number(productId));
     if (!product) return;
 
+    clearBuyNowSession();
     state.currentView = 'detail';
     state.selectedProduct = product;
     let targetVariant = null;
@@ -6101,6 +6211,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
   }
 
   function showShop() {
+    clearBuyNowSession();
     state.currentView = 'shop';
     state.selectedProduct = null;
     state.selectedVariant = null;
@@ -7429,12 +7540,13 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
   }
 
   function renderCheckoutSummary() {
+    const activeItems = getActiveCheckoutItems();
     const totals = getCheckoutTotals();
     const hasShippingAddress = Boolean(state.checkoutDraft?.line1 && state.checkoutDraft?.city && state.checkoutDraft?.state && state.checkoutDraft?.postalCode);
     const isRyan = isRyanAttribution();
-    const indBottles = getCartIndividualBottleCount();
+    const indBottles = getCartIndividualBottleCount(activeItems);
 
-    const activeBundle = getActiveBundleInfo();
+    const activeBundle = getActiveBundleInfo(activeItems);
     let bundleHtml = '';
     if (activeBundle) {
       const bottleProduct = activeBundle.bottleProduct;
@@ -7483,7 +7595,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       `;
     }
 
-    const nonBundleItems = state.cart.filter((item) => !item.isBundle);
+    const nonBundleItems = activeItems.filter((item) => !item.isBundle);
 
     const individualItemsHtml = nonBundleItems.map((item) => {
       const product = (state.products || []).find((p) => Number(p.id) === Number(item.productId))
@@ -7504,14 +7616,19 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         `;
       }
 
+      const resolvedProductId = product?.id || item.productId || '';
+      const navAttrs = resolvedProductId
+        ? `href="#product=${escapeHtml(String(resolvedProductId))}&variant=${escapeHtml(String(item.variantId))}" data-product-nav="${escapeHtml(String(resolvedProductId))}" data-variant-nav="${escapeHtml(String(item.variantId))}"`
+        : '';
+
       return `
       <div class="shopify-summary-product">
         <div class="shopify-summary-product__image">
-          <img src="${escapeHtml(item.image || FALLBACK_PRODUCT_IMAGE)}" alt="${escapeHtml(item.productName)}" />
+          ${resolvedProductId ? `<a ${navAttrs} class="checkout-product-nav-link checkout-product-nav-link--image" aria-label="View ${escapeHtml(item.productName)}"><img src="${escapeHtml(item.image || FALLBACK_PRODUCT_IMAGE)}" alt="${escapeHtml(item.productName)}" /></a>` : `<img src="${escapeHtml(item.image || FALLBACK_PRODUCT_IMAGE)}" alt="${escapeHtml(item.productName)}" />`}
           <span>${escapeHtml(String(item.quantity))}</span>
         </div>
         <div class="shopify-summary-product__copy">
-          <strong>${escapeHtml(item.productName)}</strong>
+          <strong>${resolvedProductId ? `<a ${navAttrs} class="checkout-product-nav-link">${escapeHtml(item.productName)}</a>` : escapeHtml(item.productName)}</strong>
           <small>${escapeHtml(item.variantLabel || 'Default')}</small>
           <small class="shopify-summary-product__qty-label">${escapeHtml(`${item.quantity} Piece${item.quantity === 1 ? '' : 's'}`)}</small>
           <div class="shopify-summary-product__controls">
@@ -7623,7 +7740,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         ${renderCheckoutRecommendations()}
 
         <div class="shopify-pricing">
-          ${countCartBottles() > 0 ? `
+          ${countCartBottles(activeItems) > 0 ? `
             <div class="shopify-disclaimer-box shopify-summary-disclaimer" style="margin-bottom:6px;padding:10px 12px;background:#FAF8F5;border:1px solid rgba(174,84,49,0.15);border-left:3px solid var(--h2-terracotta,#ae5431);border-radius:6px;color:#5C544F;font-size:11px;line-height:1.45;">
               <strong style="color:#1A1A1A;">Bottle Color Disclaimer:</strong> Bottle color availability may vary slightly depending on stock. All products are authentic and backed by H2 House of Health warranty.
             </div>
@@ -7801,7 +7918,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
   }
 
   function showCheckoutPage(customer = null, address = null) {
-    if (state.authResolved && !state.cart.length) {
+    if (state.authResolved && !getActiveCheckoutItems().length) {
       showShop();
       return;
     }
@@ -7939,13 +8056,19 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       button.addEventListener('click', async () => {
         const form = els.checkoutPage?.querySelector('#shopifyCheckoutForm');
         if (form) state.checkoutDraft = getCheckoutDraftFromForm(form);
-        const activeBundle = getActiveBundleInfo();
+        const activeItems = getActiveCheckoutItems();
+        const activeBundle = getActiveBundleInfo(activeItems);
         if (!activeBundle) return;
 
-        state.cart = state.cart.filter((item) => !item.isBundle);
-        clearMerchBundleDiscount();
-        saveCart();
-        if (!state.cart.length) {
+        if (isBuyNowCheckout()) {
+          state.buyNowItems = state.buyNowItems.filter((item) => !item.isBundle);
+          saveBuyNowSession();
+        } else {
+          state.cart = state.cart.filter((item) => !item.isBundle);
+          clearMerchBundleDiscount();
+          saveCart();
+        }
+        if (!getActiveCheckoutItems().length) {
           showShop();
         } else {
           if (state.campaignAttribution?.couponCode && !state.merchCouponCode) {
@@ -7965,7 +8088,8 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         if (form) state.checkoutDraft = getCheckoutDraftFromForm(form);
         const variantId = Number(button.dataset.checkoutStepVariant);
         const dir = button.dataset.checkoutStepDir;
-        const item = state.cart.find((it) => Number(it.variantId) === variantId && !it.isBundle);
+        const activeItems = getActiveCheckoutItems();
+        const item = activeItems.find((it) => Number(it.variantId) === variantId && !it.isBundle);
         if (!item) return;
 
         const hadCoupon = Boolean(state.merchCouponCode);
@@ -7974,13 +8098,13 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
           const prod = (state.products || []).find((p) => Number(p.id) === Number(item.productId));
           const variant = (prod?.variants || []).find((v) => Number(v.id) === variantId);
           const maxStock = Number(variant?.stock || 99);
-          const totalVariantQty = state.cart.filter((it) => Number(it.variantId) === variantId).reduce((s, it) => s + Number(it.quantity || 1), 0);
+          const totalVariantQty = activeItems.filter((it) => Number(it.variantId) === variantId).reduce((s, it) => s + Number(it.quantity || 1), 0);
           if (totalVariantQty >= maxStock) {
             showCheckoutNotice('Max stock reached', 'Cannot add more units due to inventory limits.', { variant: 'error' });
             return;
           }
           item.quantity = Number(item.quantity || 1) + 1;
-          saveCart();
+          persistActiveCheckoutItems();
           if (hadCoupon) {
             await applyMerchCouponFromCart({ silent: true });
           }
@@ -7988,15 +8112,20 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         } else if (dir === 'down') {
           if (Number(item.quantity || 1) > 1) {
             item.quantity = Number(item.quantity || 1) - 1;
-            saveCart();
+            persistActiveCheckoutItems();
             if (hadCoupon) {
               await applyMerchCouponFromCart({ silent: true });
             }
             renderCheckoutPage();
           } else {
-            state.cart = state.cart.filter((it) => it !== item);
-            saveCart();
-            if (!state.cart.length) {
+            if (isBuyNowCheckout()) {
+              state.buyNowItems = state.buyNowItems.filter((it) => it !== item);
+              saveBuyNowSession();
+            } else {
+              state.cart = state.cart.filter((it) => it !== item);
+              saveCart();
+            }
+            if (!getActiveCheckoutItems().length) {
               showShop();
             } else {
               if (hadCoupon) {
@@ -8015,12 +8144,18 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         if (form) state.checkoutDraft = getCheckoutDraftFromForm(form);
         const variantId = Number(button.dataset.checkoutRemoveVariant);
         const hadCoupon = Boolean(state.merchCouponCode);
-        const item = state.cart.find((it) => Number(it.variantId) === variantId && !it.isBundle);
+        const activeItems = getActiveCheckoutItems();
+        const item = activeItems.find((it) => Number(it.variantId) === variantId && !it.isBundle);
         if (!item) return;
 
-        state.cart = state.cart.filter((it) => it !== item);
-        saveCart();
-        if (!state.cart.length) {
+        if (isBuyNowCheckout()) {
+          state.buyNowItems = state.buyNowItems.filter((it) => it !== item);
+          saveBuyNowSession();
+        } else {
+          state.cart = state.cart.filter((it) => it !== item);
+          saveCart();
+        }
+        if (!getActiveCheckoutItems().length) {
           showShop();
         } else {
           if (state.campaignAttribution?.couponCode && !state.merchCouponCode) {
@@ -8042,7 +8177,8 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         const newVariantId = Number(select.value);
         if (!newVariantId || currentVariantId === newVariantId) return;
 
-        const item = state.cart.find((it) => Number(it.variantId) === currentVariantId && !it.isBundle);
+        const activeItems = getActiveCheckoutItems();
+        const item = activeItems.find((it) => Number(it.variantId) === currentVariantId && !it.isBundle);
         if (!item) return;
 
         const product = (state.products || []).find((p) => Number(p.id) === Number(item.productId))
@@ -8069,7 +8205,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
           targetQty = maxStock;
         }
 
-        const existingItem = state.cart.find((it) => it !== item && Number(it.variantId) === newVariantId && !it.isBundle);
+        const existingItem = activeItems.find((it) => it !== item && Number(it.variantId) === newVariantId && !it.isBundle);
         if (existingItem) {
           const combinedQty = Number(existingItem.quantity || 1) + targetQty;
           if (combinedQty > maxStock) {
@@ -8078,7 +8214,11 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
           } else {
             existingItem.quantity = combinedQty;
           }
-          state.cart = state.cart.filter((it) => it !== item);
+          if (isBuyNowCheckout()) {
+            state.buyNowItems = state.buyNowItems.filter((it) => it !== item);
+          } else {
+            state.cart = state.cart.filter((it) => it !== item);
+          }
         } else {
           const offerInfo = getVariantOfferDetails(newVariant, product);
           const effectivePrice = offerInfo ? offerInfo.offerPrice : newVariant.price;
@@ -8095,7 +8235,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
           item.quantity = targetQty;
         }
 
-        saveCart();
+        persistActiveCheckoutItems();
 
         const hadCoupon = Boolean(state.merchCouponCode || state.campaignAttribution?.couponCode);
         if (state.campaignAttribution?.couponCode && !state.merchCouponCode) {
@@ -8135,7 +8275,26 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         button.textContent = 'ADDING...';
 
         const hadCoupon = Boolean(state.merchCouponCode);
-        const added = addToCart(variantId, 1, product, { openDrawerAfterAdd: false, preserveCoupon: hadCoupon });
+        let added = false;
+        if (isBuyNowCheckout()) {
+          const item = buildBuyNowItem(variantId, 1, product);
+          if (item) {
+            const existing = state.buyNowItems.find((it) => Number(it.variantId) === Number(variantId) && !it.isBundle);
+            if (existing) {
+              const v = product.variants.find((x) => Number(x.id) === Number(variantId));
+              if (existing.quantity < Number(v?.stock || 99)) {
+                existing.quantity += 1;
+                added = true;
+              }
+            } else {
+              state.buyNowItems.push(item);
+              added = true;
+            }
+            if (added) saveBuyNowSession();
+          }
+        } else {
+          added = addToCart(variantId, 1, product, { openDrawerAfterAdd: false, preserveCoupon: hadCoupon });
+        }
         if (added) {
           if (hadCoupon) {
             await applyMerchCouponFromCart({ silent: true });
@@ -8536,6 +8695,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     // Checkout button — Razorpay integration
     els.checkoutBtn.addEventListener('click', () => {
       if (state.cart.length === 0) return;
+      clearBuyNowSession();
       initiateCheckout();
     });
 
@@ -8599,15 +8759,21 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
   }
 
   async function startRazorpayCheckout(customer, address) {
-    const items = state.cart.map(item => ({
+    const wasBuyNow = isBuyNowCheckout();
+    const activeItems = getActiveCheckoutItems();
+    const items = activeItems.map(item => ({
       variantId: item.variantId,
       quantity: item.quantity,
       isBundle: Boolean(item.isBundle),
-      source: item.isBundle ? 'bundle' : 'individual',
+      source: wasBuyNow ? 'buy-now' : (item.isBundle ? 'bundle' : 'individual'),
     }));
     const hasInfluencer = hasActiveInfluencerCoupon();
     const isRyan = isRyanAttribution();
-    const bundleCode = (hasInfluencer && !isRyan) ? '' : (state.merchBundleCode || 'H2BUNDLE15');
+    const bundleCode = (hasInfluencer && !isRyan)
+      ? ''
+      : (wasBuyNow
+        ? (getActiveBundleInfo(activeItems) ? (state.merchBundleCode || 'H2BUNDLE15') : '')
+        : (state.merchBundleCode || 'H2BUNDLE15'));
     const couponCode = state.merchCouponPreview?.code ? normalizeCouponCode(state.merchCouponPreview.code) : '';
 
     try {
@@ -8630,7 +8796,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       }
 
       const data = await res.json();
-      const confirmationCartItems = state.cart.map((item) => ({ ...item }));
+      const confirmationCartItems = activeItems.map((item) => ({ ...item }));
 
       // Load Razorpay script if not loaded
       if (!window.Razorpay) {
@@ -8674,12 +8840,19 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
               cartItems: confirmationCartItems,
             });
             saveConfirmation(confirmation);
-            state.cart = [];
-      state.merchCouponCode = '';
-      state.merchCouponPreview = null;
-      state.merchCouponError = '';
-      clearMerchBundleDiscount();
-            saveCart();
+            if (wasBuyNow) {
+              clearBuyNowSession();
+              state.merchCouponCode = '';
+              state.merchCouponPreview = null;
+              state.merchCouponError = '';
+            } else {
+              state.cart = [];
+              state.merchCouponCode = '';
+              state.merchCouponPreview = null;
+              state.merchCouponError = '';
+              clearMerchBundleDiscount();
+              saveCart();
+            }
             renderCart();
             closeCart();
             await loadCustomerContext();
@@ -9072,6 +9245,19 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     loadCart(state.currentUser);
     renderCartBadge();
     bindEvents();
+    document.addEventListener('click', (e) => {
+      const link = e.target && e.target.closest ? e.target.closest('a[data-product-nav]') : null;
+      if (!link) return;
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button === 1) return;
+      const productId = Number(link.dataset.productNav);
+      if (!productId) return;
+      e.preventDefault();
+      const variantId = link.dataset.variantNav ? Number(link.dataset.variantNav) : null;
+      if (state.cartDrawerOpen && typeof closeCart === 'function') {
+        closeCart();
+      }
+      showProductDetail(productId, variantId);
+    });
     await loadMerchProducts();
     await resolveCampaignAttribution();
     renderProductGrid();

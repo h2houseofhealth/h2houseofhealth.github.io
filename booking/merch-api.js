@@ -5766,11 +5766,15 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       clauses.push("date(mo.created_at) <= date(?)");
       params.push(endDate);
     }
-    if (Number.isInteger(Number(customerUserId)) && Number(customerUserId) > 0) {
+    const hasUserFilter = Number.isInteger(Number(customerUserId)) && Number(customerUserId) > 0;
+    const hasCustomerFilter = Number.isInteger(Number(customerId)) && Number(customerId) > 0;
+    if (hasUserFilter && hasCustomerFilter) {
+      clauses.push('(mo.customer_user_id = ? OR mo.customer_id = ?)');
+      params.push(Number(customerUserId), Number(customerId));
+    } else if (hasUserFilter) {
       clauses.push('mo.customer_user_id = ?');
       params.push(Number(customerUserId));
-    }
-    if (Number.isInteger(Number(customerId)) && Number(customerId) > 0) {
+    } else if (hasCustomerFilter) {
       clauses.push('mo.customer_id = ?');
       params.push(Number(customerId));
     }
