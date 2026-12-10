@@ -8242,12 +8242,22 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     let totalMists = 0;
     if (Array.isArray(items) && items.length > 0) {
       for (const item of items) {
+        const itemCategory = String(item.category || '').trim().toLowerCase();
+        const itemName = String(item.productName || item.name || '');
+        if (
+          Boolean(item.isCombo || Number(item.is_combo || 0) === 1) ||
+          itemCategory === 'combos' ||
+          itemCategory === 'combo' ||
+          /\bcombo\b|\bbundle\b/i.test(itemName)
+        ) {
+          continue;
+        }
         const isBottle = Number(item.productId || item.product_id) === 11 ||
-          String(item.category || '').toLowerCase() === 'bottles' ||
-          /bottle/i.test(String(item.productName || item.name || ''));
+          itemCategory === 'bottles' ||
+          /bottle/i.test(itemName);
         const isMist = Number(item.productId || item.product_id) === 12 ||
-          String(item.category || '').toLowerCase() === 'sprays' ||
-          /(mist|spray)/i.test(String(item.productName || item.name || ''));
+          itemCategory === 'sprays' ||
+          /(mist|spray)/i.test(itemName);
         const qty = Math.max(0, Number(item.quantity || 0));
         if (isBottle) totalBottles += qty;
         if (isMist) totalMists += qty;
@@ -9490,6 +9500,17 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         `;
       }
 
+      let influencerCodeExclusion = '';
+      if (hasTable('merch_influencers') && hasColumn('merch_influencers', 'coupon_code')) {
+        influencerCodeExclusion = `
+          AND NOT EXISTS (
+            SELECT 1 FROM merch_influencers mi
+            WHERE TRIM(COALESCE(mi.coupon_code, '')) != ''
+              AND LOWER(TRIM(mi.coupon_code)) = LOWER(TRIM(coupons.code))
+          )
+        `;
+      }
+
       const hasShowAtCheckout = hasColumn('coupons', 'show_at_checkout');
       const textSafetyNet = `
         ${hasFestivalName ? "AND LOWER(COALESCE(festival_name, '')) NOT LIKE '%influencer%'" : ''}
@@ -9512,6 +9533,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
           ${hasShowAtCheckout ? 'AND COALESCE(show_at_checkout, 1) = 1' : ''}
           ${hasInfluencerId ? 'AND influencer_id IS NULL' : ''}
           ${campaignExclusion}
+          ${influencerCodeExclusion}
           ${textSafetyNet}
           AND (valid_from IS NULL OR datetime(valid_from) <= datetime('now'))
           AND ((valid_till IS NOT NULL AND datetime(valid_till) > datetime('now'))
