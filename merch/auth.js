@@ -17,6 +17,25 @@ function resolveApiUrl() {
 
 const API_URL = resolveApiUrl();
 
+function isValidEmail(email) {
+  const normalized = String(email || '').trim();
+  if (!normalized || normalized.length > 254) return false;
+  const parts = normalized.split('@');
+  if (parts.length !== 2) return false;
+  const [local, domain] = parts;
+  if (!local || local.length > 64 || /\s/.test(local)) return false;
+  if (local.startsWith('.') || local.endsWith('.') || local.includes('..')) return false;
+  if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i.test(local)) return false;
+  if (!domain || domain.length < 3 || domain.length > 253 || /\s/.test(domain)) return false;
+  if (!domain.includes('.') || domain.startsWith('.') || domain.endsWith('.') || domain.includes('..')) return false;
+  const labels = domain.split('.');
+  if (labels.some((label) => !label || label.length > 63 || !/^[a-z0-9-]+$/i.test(label) || label.startsWith('-') || label.endsWith('-'))) {
+    return false;
+  }
+  const tld = labels[labels.length - 1];
+  return /^[a-z]{2,}$/i.test(tld);
+}
+
 function buildApiUrl(url = '') {
   const normalized = String(url || '').trim();
   if (!normalized) return API_URL || window.location.origin;
@@ -614,9 +633,15 @@ async function submitAuth() {
         });
         state.pendingSignupMobile = mobile;
       } else {
-        const email = elements.authEmail.value.trim();
+        const email = elements.authEmail.value.trim().toLowerCase();
         if (!email) {
           elements.authError.textContent = 'Email is required.';
+          elements.authEmail.focus();
+          return;
+        }
+        if (!isValidEmail(email)) {
+          elements.authError.textContent = 'Please enter a valid email address.';
+          elements.authEmail.focus();
           return;
         }
         result = await api('/api/auth/register/start', {

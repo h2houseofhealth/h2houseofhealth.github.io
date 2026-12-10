@@ -309,10 +309,8 @@
     if (rangeEnd) rangeEnd.setDate(rangeEnd.getDate() + 1);
     const filtered = state.customers.filter((customer) => {
       const custName = String(customer.name || customer.fullName || '').toLowerCase();
-      const custEmail = String(customer.email || '').toLowerCase();
-      if (custName === 'portal admin' || custName.includes('test')) return false;
-      if (custEmail.includes('test') || custEmail.endsWith('@example.com') || custEmail.endsWith('@h2houseofhealth.local')) return false;
-      if (Number(customer.merchandiseOrders || 0) <= 0 || Number(customer.lifetimeMerchSpend || 0) <= 0) return false;
+      if (custName === 'portal admin') return false;
+      if (Number(customer.merchandiseOrders || 0) <= 0) return false;
 
       const matchesQuery = !query || [
         customer.name,

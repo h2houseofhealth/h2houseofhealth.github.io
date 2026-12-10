@@ -436,12 +436,43 @@
   window.refreshGlobalNavbarAuth = checkAuth;
   window.resetGlobalNavbarAuth = resetAuthButtons;
 
+  function bindMailtoLinks() {
+    const isMobileDevice =
+      /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent || '') ||
+      (window.matchMedia && window.matchMedia('(pointer: coarse)').matches && window.innerWidth <= 1024);
+
+    if (isMobileDevice) return;
+
+    document.addEventListener('click', (e) => {
+      const link = e.target && e.target.closest ? e.target.closest('a[href^="mailto:"]') : null;
+      if (!link) return;
+      const rawHref = link.getAttribute('href') || '';
+      const mailtoBody = rawHref.slice(7);
+      const [rawAddress, rawQuery] = mailtoBody.split('?');
+      const toAddress = decodeURIComponent((rawAddress || '').trim());
+      if (!toAddress) return;
+
+      const params = new URLSearchParams(rawQuery || '');
+      const gmailParams = new URLSearchParams({
+        view: 'cm',
+        fs: '1',
+        to: toAddress,
+      });
+      if (params.get('subject')) gmailParams.set('su', params.get('subject'));
+      if (params.get('body')) gmailParams.set('body', params.get('body'));
+
+      e.preventDefault();
+      window.open(`https://mail.google.com/mail/?${gmailParams.toString()}`, '_blank', 'noopener,noreferrer');
+    });
+  }
+
   // --- Initialization ---
   function init() {
     highlightActiveLink();
     updateBadges();
     bindDrawer();
     bindActions();
+    bindMailtoLinks();
     handleDeepLinks();
     checkAuth();
 

@@ -1535,25 +1535,11 @@
   function isTestMerchOrderRecord(order) {
     if (!order) return false;
     if (order.isInternalTest === true || Number(order.is_internal_test || 0) === 1) return true;
-    const orderNum = String(order.orderNumber || order.order_number || '').trim().toUpperCase();
-    const custName = String(order.customerName || order.customer_name || '').trim().toLowerCase();
-    const guestName = String(order.guestName || order.guest_name || '').trim().toLowerCase();
-    const custEmail = String(order.customerEmail || order.customer_email || order.email || '').trim().toLowerCase();
-    const guestEmail = String(order.guestEmail || order.guest_email || '').trim().toLowerCase();
+    const rpMode = String(order.razorpayMode || order.razorpay_mode || '').trim().toLowerCase();
+    if (rpMode === 'test') return true;
     const rpOrderId = String(order.razorpayOrderId || order.razorpay_order_id || '').trim().toLowerCase();
     const rpPaymentId = String(order.razorpayPaymentId || order.razorpay_payment_id || '').trim().toLowerCase();
-    const totalAmt = Number(order.totalAmount ?? order.total_amount ?? 0);
-    return orderNum.includes('TEST') || orderNum.includes('SMOKE') ||
-      rpOrderId.startsWith('order_test_') || rpPaymentId.startsWith('pay_test_') ||
-      (custName.includes('test') && !custName.includes('walk-in')) ||
-      (guestName.includes('test') && !guestName.includes('walk-in')) ||
-      (custEmail.includes('test') && !custEmail.startsWith('walkin-')) ||
-      (guestEmail.includes('test') && !guestEmail.startsWith('walkin-')) ||
-      (custEmail.endsWith('@example.com') && !custEmail.startsWith('walkin-')) ||
-      (guestEmail.endsWith('@example.com') && !guestEmail.startsWith('walkin-')) ||
-      (custEmail.endsWith('@h2houseofhealth.local') && !custEmail.startsWith('walkin-') && !custEmail.startsWith('customer-')) ||
-      (guestEmail.endsWith('@h2houseofhealth.local') && !guestEmail.startsWith('walkin-') && !guestEmail.startsWith('customer-')) ||
-      (totalAmt > 0 && totalAmt <= 100);
+    return rpOrderId.startsWith('order_test_') || rpPaymentId.startsWith('pay_test_');
   }
 
   function isReportableInfluencerOrder(order) {
@@ -4380,6 +4366,7 @@
             <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
               <span class="admin-badge ${statusClass(displayStatus)}" style="white-space:normal;text-align:center;max-width:100%;">${escapeHtml(getStatusLabel(displayStatus))}</span>
               ${order.isInternalTest ? `<span class="admin-badge admin-badge--danger" style="font-size:10px;">INTERNAL TEST</span>` : ''}
+              ${String(order.razorpayMode || '').toLowerCase() === 'test' ? `<span class="admin-badge admin-badge--danger" style="font-size:10px;">RAZORPAY TEST</span>` : ''}
               ${order.fulfillmentStatus || isAwaitingRestock ? `
                 <span class="admin-badge ${fulfillmentClass}" style="font-size:10px;">${escapeHtml(fulfillmentLabel)}</span>
               ` : ''}
