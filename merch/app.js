@@ -535,8 +535,20 @@
     return false;
   }
 
+  function isComboCartItem(item) {
+    if (!item) return false;
+    if (Boolean(item.isCombo || Number(item.is_combo || 0) === 1)) return true;
+    const cat = String(item.category || '').trim().toLowerCase();
+    if (cat === 'combos' || cat === 'combo') return true;
+    const prod = (state.products || []).find((p) => Number(p.id) === Number(item.productId));
+    if (prod && (Boolean(prod.isCombo) || String(prod.category || '').trim().toLowerCase() === 'combos')) return true;
+    const name = String(item.name || item.productName || '');
+    return /\bcombo\b|\bbundle\b/i.test(name);
+  }
+
   function countCartBottles(cart = state.cart) {
     return (cart || []).reduce((count, item) => {
+      if (isComboCartItem(item)) return count;
       const isBottle = Number(item.productId) === 11 ||
         String(item.category || '').toLowerCase() === 'bottles' ||
         /bottle/i.test(String(item.name || item.productName || ''));
@@ -546,6 +558,7 @@
 
   function countCartMists(cart = state.cart) {
     return (cart || []).reduce((count, item) => {
+      if (isComboCartItem(item)) return count;
       const isMist = Number(item.productId) === 12 ||
         String(item.category || '').toLowerCase() === 'sprays' ||
         /(mist|spray)/i.test(String(item.name || item.productName || ''));
@@ -900,10 +913,12 @@
     const bundleQty = getCartBundleCount(targetItems);
     if (bundleQty > 0) {
       const bottleTotal = targetItems.reduce((sum, item) => {
+        if (isComboCartItem(item)) return sum;
         const isBottle = Number(item.productId) === 11 || String(item.category || '').toLowerCase() === 'bottles' || /bottle/i.test(String(item.name || item.productName || ''));
         return isBottle ? sum + Number(item.price || 0) * Math.max(0, Number(item.quantity || 0)) : sum;
       }, 0);
       const mistTotal = targetItems.reduce((sum, item) => {
+        if (isComboCartItem(item)) return sum;
         const isMist = Number(item.productId) === 12 || String(item.category || '').toLowerCase() === 'sprays' || /(mist|spray)/i.test(String(item.name || item.productName || ''));
         return isMist ? sum + Number(item.price || 0) * Math.max(0, Number(item.quantity || 0)) : sum;
       }, 0);
