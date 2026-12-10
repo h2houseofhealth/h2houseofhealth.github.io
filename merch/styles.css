@@ -3060,6 +3060,26 @@ body.is-auth-loading .merch-auth-cta {
   box-shadow: 0 0 0 2px rgba(185, 75, 36, 0.18);
 }
 
+.cart-item__variant-select {
+  margin: 4px 0 2px;
+  max-width: 100%;
+}
+
+.cart-item__combo-variants {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 4px;
+  font-size: 0.78rem;
+  color: #78350f;
+  line-height: 1.35;
+}
+
+.cart-item__combo-variant strong {
+  font-weight: 700;
+  color: #451a03;
+}
+
 .shopify-summary-product__step-btn {
   display: flex;
   align-items: center;
