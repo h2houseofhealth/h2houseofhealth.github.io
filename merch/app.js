@@ -546,6 +546,92 @@
     return /\bcombo\b|\bbundle\b/i.test(name);
   }
 
+  /**
+   * Computes regular combined price and savings for a combo product dynamically
+   * from its constituent product/variant prices in state.products.
+   */
+  function getComboProductOfferBreakdown(product, variant = null, quantity = 1) {
+    if (!product || !Boolean(product.isCombo || Number(product.is_combo || 0) === 1)) return null;
+    const targetVariant = variant || getDefaultPurchasableVariant(product);
+    const comboUnitPrice = Number(targetVariant?.price ?? product.basePrice ?? product.price ?? 0);
+    if (comboUnitPrice <= 0) return null;
+
+    const comboItems = Array.isArray(product.comboItems) ? product.comboItems : [];
+    const constituents = [];
+    let regularUnitTotal = 0;
+
+    for (const ci of comboItems) {
+      const cp = (state.products || []).find((p) => Number(p.id) === Number(ci.productId));
+      const cv = cp?.variants?.find((v) => Number(v.id) === Number(ci.variantId))
+        || (cp ? getDefaultPurchasableVariant(cp) : null);
+      const unitPrice = Number(cv?.price ?? cp?.basePrice ?? cp?.price ?? 0);
+      const ciQty = Math.max(1, Number(ci.quantity || 1));
+      if (unitPrice > 0) {
+        regularUnitTotal += unitPrice * ciQty;
+      }
+      const img = (cv && cp ? getVariantImageUrl(cv, cp) : '')
+        || ci.imageUrl
+        || (cp?.images?.[0] || cp?.imageUrl)
+        || getProductFallbackImage(cp || { name: ci.productName, category: ci.productCategory });
+      constituents.push({
+        productId: ci.productId || cp?.id || null,
+        name: ci.productName || cp?.name || '',
+        image: img,
+      });
+    }
+
+    // Fallback: if comboItems weren't populated yet, resolve from Bottle + Mist bundle definition
+    if (regularUnitTotal <= 0 && typeof getMerchBundleDefinition === 'function') {
+      const bundleDef = getMerchBundleDefinition();
+      if (bundleDef && Array.isArray(bundleDef.products) && bundleDef.products.length === 2) {
+        for (const bp of bundleDef.products) {
+          const bv = getDefaultPurchasableVariant(bp);
+          const unitPrice = Number(bv?.price ?? bp.basePrice ?? bp.price ?? 0);
+          if (unitPrice > 0) regularUnitTotal += unitPrice;
+          constituents.push({
+            productId: bp.id,
+            name: bp.name,
+            image: (bv ? getVariantImageUrl(bv, bp) : '') || bp.images?.[0] || bp.imageUrl || getProductFallbackImage(bp),
+          });
+        }
+      }
+    }
+
+    const unitSavings = Math.max(0, regularUnitTotal - comboUnitPrice);
+    if (unitSavings <= 0) return null;
+
+    const qty = Math.max(1, Number(quantity || 1));
+    return {
+      discountLabel: 'BUNDLE OFFER',
+      name: '',
+      originalPrice: regularUnitTotal,
+      offerPrice: comboUnitPrice,
+      savings: unitSavings,
+      regularLineTotal: regularUnitTotal * qty,
+      chargedLineTotal: comboUnitPrice * qty,
+      lineSavings: unitSavings * qty,
+      constituents,
+    };
+  }
+
+  function getComboItemOfferBreakdown(item) {
+    if (!item || !isComboCartItem(item)) return null;
+    const product = (state.products || []).find((p) => Number(p.id) === Number(item.productId))
+      || (state.products || []).find((p) => (p.variants || []).some((v) => Number(v.id) === Number(item.variantId)));
+    if (!product) return null;
+    const variant = (product.variants || []).find((v) => Number(v.id) === Number(item.variantId))
+      || { price: item.price };
+    const breakdown = getComboProductOfferBreakdown(product, { ...variant, price: item.price }, item.quantity);
+    return breakdown ? { ...breakdown, product } : null;
+  }
+
+  function getComboCartBundleSavings(items = state.cart) {
+    return (Array.isArray(items) ? items : []).reduce((sum, item) => {
+      const breakdown = getComboItemOfferBreakdown(item);
+      return sum + (breakdown ? breakdown.lineSavings : 0);
+    }, 0);
+  }
+
   function countCartBottles(cart = state.cart) {
     return (cart || []).reduce((count, item) => {
       if (isComboCartItem(item)) return count;
@@ -720,6 +806,7 @@
         products,
         comboProduct,
         label: products.map((product) => product.name).join(' + ') || bundle.label,
+        basePrice,
         price: offerPrice,
         savingsAmount,
         savings: savingsAmount > 0 ? `Save ${formatPrice(savingsAmount)}` : '',
@@ -778,7 +865,7 @@
             </div>
             <strong>${escapeHtml(bundle.label)}</strong>
             <span class="smart-merch-bundle__savings">${escapeHtml(bundle.savings)}</span>
-            <strong class="smart-merch-bundle__price">${escapeHtml(formatPrice(bundle.price))}</strong>
+            <strong class="smart-merch-bundle__price">${escapeHtml(formatPrice(bundle.price))}${bundle.savingsAmount > 0 && bundle.basePrice > bundle.price ? ` <del style="color:var(--text-muted);font-weight:400;font-size:0.85em;margin-left:4px;">${escapeHtml(formatPrice(bundle.basePrice))}</del>` : ''}</strong>
             <button type="button" class="btn btn-primary smart-merch-sidebar__cta" data-sidebar-action="shop-bundle" ${bundle.available ? '' : 'disabled'}>${bundle.available ? 'Shop Bundle' : 'Currently Unavailable'}</button>
             </div>
           `).join('')}
@@ -2644,10 +2731,18 @@ function getWishlistProductPrice(item) {
     const shipping = getMerchShippingCharge(Math.max(0, subtotal - couponDiscount));
     const total = Math.max(1, subtotal + shipping - couponDiscount);
     const totalSavings = bundleDiscount + couponDiscount;
+    const comboBundleSavings = getComboCartBundleSavings(activeItems);
+    const displayBundleDiscount = bundleDiscount + comboBundleSavings;
+    const displaySubtotal = rawSubtotal + comboBundleSavings;
+    const displayTotalSavings = displayBundleDiscount + couponDiscount;
     return {
       rawSubtotal,
       subtotal,
       bundleDiscount,
+      comboBundleSavings,
+      displaySubtotal,
+      displayBundleDiscount,
+      displayTotalSavings,
       couponDiscount,
       discount: couponDiscount,
       totalSavings,
@@ -2950,6 +3045,40 @@ function getWishlistProductPrice(item) {
       const navAttrs = resolvedProductId
         ? `href="#product=${escapeHtml(String(resolvedProductId))}&variant=${escapeHtml(String(item.variantId))}" data-product-nav="${escapeHtml(String(resolvedProductId))}" data-variant-nav="${escapeHtml(String(item.variantId))}"`
         : '';
+      const comboBreakdown = getComboItemOfferBreakdown(item);
+      if (comboBreakdown) {
+        const firstImg = comboBreakdown.constituents[0]?.image || item.image || FALLBACK_PRODUCT_IMAGE;
+        const secondImg = comboBreakdown.constituents[1]?.image || item.image || FALLBACK_PRODUCT_IMAGE;
+        const includesText = comboBreakdown.constituents.map((c) => c.name).filter(Boolean).join(' + ') || 'Bottle + Mist';
+        return `
+        <div class="cart-item cart-item--bundle" style="background:#fdfaf7;border:1px solid #eadcd2;border-radius:10px;padding:12px;margin-bottom:12px;display:flex;align-items:flex-start;gap:12px;">
+          <div class="shopify-summary-bundle__images" style="width:72px;height:56px;padding:2px;gap:2px;flex-shrink:0;">
+            <div class="shopify-summary-bundle__img" style="width:30px;height:48px;">
+              <img src="${escapeHtml(firstImg)}" alt="${escapeHtml(comboBreakdown.constituents[0]?.name || item.productName)}" style="width:100%;height:100%;object-fit:contain;" />
+            </div>
+            <span class="shopify-summary-bundle__plus" style="font-size:10px;">+</span>
+            <div class="shopify-summary-bundle__img" style="width:30px;height:48px;">
+              <img src="${escapeHtml(secondImg)}" alt="${escapeHtml(comboBreakdown.constituents[1]?.name || item.productName)}" style="width:100%;height:100%;object-fit:contain;" />
+            </div>
+          </div>
+          <div class="cart-item__details" style="min-width:0;flex:1;">
+            <span class="shopify-summary-bundle__badge" style="font-size:9px;padding:2px 5px;margin-bottom:3px;">BUNDLE OFFER</span>
+            <p class="cart-item__name" style="font-size:0.95em;font-weight:700;margin:0 0 2px;line-height:1.35;word-break:break-word;">${resolvedProductId ? `<a ${navAttrs} class="cart-product-nav-link">${escapeHtml(item.productName)}</a>` : escapeHtml(item.productName)}</p>
+            <p class="cart-item__variant" style="font-size:0.8em;color:#78350f;margin:0 0 4px;">Includes: ${escapeHtml(includesText)}</p>
+            <div class="shopify-summary-product__stepper" style="margin-top:4px;margin-bottom:4px;" role="group" aria-label="Quantity for ${escapeHtml(item.productName)}">
+              <button type="button" class="shopify-summary-product__step-btn" data-cart-step-variant="${item.variantId}" data-cart-step-dir="down" aria-label="Decrease quantity" ${item.quantity <= 1 ? 'title="Remove item"' : ''}>−</button>
+              <span class="shopify-summary-product__step-qty">${item.quantity}</span>
+              <button type="button" class="shopify-summary-product__step-btn" data-cart-step-variant="${item.variantId}" data-cart-step-dir="up" aria-label="Increase quantity">+</button>
+            </div>
+            <p class="cart-item__price" style="margin:2px 0 0;">
+              <strong>${formatPrice(comboBreakdown.chargedLineTotal)}</strong>
+              <span style="text-decoration:line-through;color:var(--text-muted);font-size:0.85em;margin-left:6px;">${formatPrice(comboBreakdown.regularLineTotal)}</span>
+            </p>
+          </div>
+          <button class="cart-item__remove" data-cart-remove-variant="${item.variantId}" aria-label="Remove" style="align-self:flex-start;border:none;background:none;cursor:pointer;padding:2px 4px;">✕</button>
+        </div>
+        `;
+      }
       return `
       <div class="cart-item">
         <div class="cart-item__image">
@@ -2981,8 +3110,8 @@ function getWishlistProductPrice(item) {
     els.cartItems.innerHTML = bundleCartHtml + individualItemsHtml;
 
     const totals = getCheckoutTotals();
-    const bundleDiscount = totals.bundleDiscount;
-    els.cartSubtotal.textContent = formatPrice(totals.rawSubtotal);
+    const bundleDiscount = totals.displayBundleDiscount;
+    els.cartSubtotal.textContent = formatPrice(totals.displaySubtotal);
     const bundleDiscountRow = document.getElementById('cartBundleDiscountRow');
     const couponDiscountRow = document.getElementById('cartCouponDiscountRow');
     const cartPayable = document.getElementById('cartPayable');
@@ -5935,7 +6064,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       const displayVariant = product.displayVariant || getDefaultPurchasableVariant(product);
       const isSoldOut = !displayVariant || Number(displayVariant.stock || 0) <= 0;
       const presentation = getProductCardPresentation(product);
-      const offerInfo = getVariantOfferDetails(displayVariant, product);
+      const offerInfo = getVariantOfferDetails(displayVariant, product) || getComboProductOfferBreakdown(product, displayVariant);
       const isHoodie = isHoodieProduct(product);
       const normalizedCategory = String(product.category || '').toLowerCase();
       const normalizedName = String(product.name || '').toLowerCase();
@@ -6363,7 +6492,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
   function renderProductInfo(product) {
     const variant = state.selectedVariant;
     const isHoodie = isHoodieProduct(product);
-    const offerInfo = getVariantOfferDetails(variant, product);
+    const offerInfo = getVariantOfferDetails(variant, product) || getComboProductOfferBreakdown(product, variant);
     const isCombo = Boolean(product.isCombo && Array.isArray(product.comboItems) && product.comboItems.length);
     const getComboItemDisplayInfo = (item) => {
       const matchedProduct = state.products.find((p) => Number(p.id) === Number(item.productId));
@@ -7635,6 +7764,45 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       const navAttrs = resolvedProductId
         ? `href="#product=${escapeHtml(String(resolvedProductId))}&variant=${escapeHtml(String(item.variantId))}" data-product-nav="${escapeHtml(String(resolvedProductId))}" data-variant-nav="${escapeHtml(String(item.variantId))}"`
         : '';
+      const comboBreakdown = getComboItemOfferBreakdown(item);
+      if (comboBreakdown) {
+        const firstImg = comboBreakdown.constituents[0]?.image || item.image || FALLBACK_PRODUCT_IMAGE;
+        const secondImg = comboBreakdown.constituents[1]?.image || item.image || FALLBACK_PRODUCT_IMAGE;
+        const includesText = comboBreakdown.constituents.map((c) => c.name).filter(Boolean).join(' + ') || 'Bottle + Mist';
+        return `
+        <div class="shopify-summary-product shopify-summary-product--bundle">
+          <div class="shopify-summary-bundle__images" aria-label="Bundle products">
+            <div class="shopify-summary-bundle__img">
+              <img src="${escapeHtml(firstImg)}" alt="${escapeHtml(comboBreakdown.constituents[0]?.name || item.productName)}" />
+            </div>
+            <span class="shopify-summary-bundle__plus" aria-hidden="true">+</span>
+            <div class="shopify-summary-bundle__img">
+              <img src="${escapeHtml(secondImg)}" alt="${escapeHtml(comboBreakdown.constituents[1]?.name || item.productName)}" />
+            </div>
+            <span class="shopify-summary-bundle__count">${escapeHtml(String(item.quantity))}</span>
+          </div>
+          <div class="shopify-summary-product__copy">
+            <span class="shopify-summary-bundle__badge">BUNDLE OFFER</span>
+            <strong class="shopify-summary-bundle__title">${resolvedProductId ? `<a ${navAttrs} class="checkout-product-nav-link">${escapeHtml(item.productName)}</a>` : escapeHtml(item.productName)}</strong>
+            <small class="shopify-summary-bundle__includes">Includes: ${escapeHtml(includesText)}</small>
+            <small class="shopify-summary-product__qty-label">${escapeHtml(`${item.quantity} Set${item.quantity === 1 ? '' : 's'}`)}</small>
+            <div class="shopify-summary-product__controls">
+              <div class="shopify-summary-product__stepper" role="group" aria-label="Quantity for ${escapeHtml(item.productName)}">
+                <button type="button" class="shopify-summary-product__step-btn" data-checkout-step-variant="${item.variantId}" data-checkout-step-dir="down" aria-label="Decrease quantity" ${item.quantity <= 1 ? 'title="Remove item"' : ''}>−</button>
+                <span class="shopify-summary-product__step-qty">${item.quantity}</span>
+                <button type="button" class="shopify-summary-product__step-btn" data-checkout-step-variant="${item.variantId}" data-checkout-step-dir="up" aria-label="Increase quantity">+</button>
+              </div>
+              ${variantSelectorHtml}
+            </div>
+          </div>
+          <div class="shopify-summary-product__right">
+            <strong class="shopify-summary-product__price">${formatCheckoutMoney(comboBreakdown.chargedLineTotal)}</strong>
+            <del class="shopify-summary-product__orig-price">${formatCheckoutMoney(comboBreakdown.regularLineTotal)}</del>
+            <button type="button" class="shopify-summary-product__remove" data-checkout-remove-variant="${item.variantId}" title="Remove item" aria-label="Remove ${escapeHtml(item.productName)}">✕</button>
+          </div>
+        </div>
+        `;
+      }
 
       return `
       <div class="shopify-summary-product">
@@ -7721,15 +7889,15 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
               ${escapeHtml(state.merchCouponError)}
             </div>
           ` : ''}
-          ${totals.bundleDiscount > 0 ? `
+          ${totals.displayBundleDiscount > 0 ? `
             <div class="shopify-bundle-badge" style="background:#fef7f2;border:1px dashed #ae5431;border-radius:10px;padding:12px 14px;margin-top:10px;display:flex;align-items:flex-start;gap:10px;">
               <span style="font-size:1.2rem;line-height:1;" aria-hidden="true">✨</span>
               <div>
-                <strong style="display:block;font-size:0.88rem;color:#ae5431;line-height:1.3;">Bundle &amp; Save Applied (${formatCheckoutMoney(totals.bundleDiscount)} OFF)</strong>
+                <strong style="display:block;font-size:0.88rem;color:#ae5431;line-height:1.3;">Bundle &amp; Save Applied (${formatCheckoutMoney(totals.displayBundleDiscount)} OFF)</strong>
                 <small style="display:block;font-size:0.78rem;color:#78350f;margin-top:2px;">
                   ${totals.couponDiscount > 0
-                    ? `${formatCheckoutMoney(totals.bundleDiscount)} saved on Bottle + Mist bundle`
-                    : `${formatCheckoutMoney(totals.bundleDiscount)} bundle savings are active for your Bottle + Mist bundle.`
+                    ? `${formatCheckoutMoney(totals.displayBundleDiscount)} saved on Bottle + Mist bundle`
+                    : `${formatCheckoutMoney(totals.displayBundleDiscount)} bundle savings are active for your Bottle + Mist bundle.`
                   }
                 </small>
               </div>
@@ -7760,11 +7928,11 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
               <strong style="color:#1A1A1A;">Bottle Color Disclaimer:</strong> Bottle color availability may vary slightly depending on stock. All products are authentic and backed by H2 House of Health warranty.
             </div>
           ` : ''}
-          <div class="shopify-price-row"><span>Subtotal</span><strong>${formatCheckoutMoney(totals.rawSubtotal)}</strong></div>
-          ${totals.bundleDiscount > 0 ? `
+          <div class="shopify-price-row"><span>Subtotal</span><strong>${formatCheckoutMoney(totals.displaySubtotal)}</strong></div>
+          ${totals.displayBundleDiscount > 0 ? `
             <div class="shopify-price-row shopify-price-row--discount">
               <span>Bundle &amp; Save</span>
-              <strong>- ${formatCheckoutMoney(totals.bundleDiscount)}</strong>
+              <strong>- ${formatCheckoutMoney(totals.displayBundleDiscount)}</strong>
             </div>
           ` : ''}
           ${totals.couponDiscount > 0 ? `
@@ -7785,16 +7953,16 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         </div>
 
         ${(() => {
-          if (totals.totalSavings <= 0) return '';
+          if (totals.displayTotalSavings <= 0) return '';
           let bundleLine = '';
-          if (totals.bundleDiscount > 0) {
+          if (totals.displayBundleDiscount > 0) {
             bundleLine = `
               <div class="shopify-savings-breakdown__row">
                 <div>
                   <strong>Bundle &amp; Save</strong>
                   <small>Bundle Discount</small>
                 </div>
-                <strong class="shopify-savings-breakdown__amt">${formatCheckoutMoney(totals.bundleDiscount)}</strong>
+                <strong class="shopify-savings-breakdown__amt">${formatCheckoutMoney(totals.displayBundleDiscount)}</strong>
               </div>
             `;
           }
@@ -7829,7 +7997,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
               ${couponLine}
               <div class="shopify-savings-breakdown__total">
                 <span>Total Savings</span>
-                <strong>${formatCheckoutMoney(totals.totalSavings)}</strong>
+                <strong>${formatCheckoutMoney(totals.displayTotalSavings)}</strong>
               </div>
             </div>
           `;
