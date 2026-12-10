@@ -576,6 +576,10 @@
       constituents.push({
         productId: ci.productId || cp?.id || null,
         name: ci.productName || cp?.name || '',
+        category: ci.productCategory || cp?.category || '',
+        color: ci.color || cv?.color || '',
+        size: ci.size || cv?.size || '',
+        sku: ci.sku || cv?.sku || '',
         image: img,
       });
     }
@@ -591,6 +595,10 @@
           constituents.push({
             productId: bp.id,
             name: bp.name,
+            category: bp.category || '',
+            color: bv?.color || '',
+            size: bv?.size || '',
+            sku: bv?.sku || '',
             image: (bv ? getVariantImageUrl(bv, bp) : '') || bp.images?.[0] || bp.imageUrl || getProductFallbackImage(bp),
           });
         }
@@ -612,6 +620,124 @@
       lineSavings: unitSavings * qty,
       constituents,
     };
+  }
+
+  function renderComboConstituentLabelsHtml(constituents = []) {
+    if (!Array.isArray(constituents) || !constituents.length) return '';
+    const labels = constituents.map((c) => {
+      const lowerName = String(c.name || '').toLowerCase();
+      const lowerCat = String(c.category || '').toLowerCase();
+      const shortLabel = (lowerCat === 'bottles' || lowerName.includes('bottle'))
+        ? 'Bottle'
+        : ((lowerCat === 'sprays' || lowerName.includes('mist') || lowerName.includes('spray')) ? 'Mist' : c.name);
+      const val = [c.color, c.size].filter(Boolean)[0] || c.size || 'Default';
+      return `<span class="cart-item__combo-variant">${escapeHtml(shortLabel)}: <strong>${escapeHtml(val)}</strong></span>`;
+    });
+    return `<div class="cart-item__combo-variants" aria-label="Included combo variants">${labels.join('')}</div>`;
+  }
+
+  function renderStandaloneVariantSelectHtml(product, item, dataAttrName, extraClass = '') {
+    if (!item || isComboCartItem(item) || item.isBundle) return '';
+    const activeVariants = (product?.variants || []).filter((v) => Number(v.isActive ?? v.is_active ?? 1) === 1 && !v.deletedAt);
+    if (activeVariants.length <= 1) return '';
+    return `
+      <select class="shopify-summary-product__variant-select ${extraClass}" ${dataAttrName}="${item.variantId}" aria-label="Select colour or variant for ${escapeHtml(item.productName)}">
+        ${activeVariants.map((v) => {
+          const baseLabel = formatVariantDropdownLabel(v);
+          const inStock = Number(v.stock ?? 0) > 0;
+          const label = inStock ? baseLabel : `${baseLabel} (Out of stock)`;
+          const isSelected = Number(v.id) === Number(item.variantId);
+          return `<option value="${v.id}" ${isSelected ? 'selected' : ''} ${!inStock && !isSelected ? 'disabled' : ''}>${escapeHtml(label)}</option>`;
+        }).join('')}
+      </select>
+    `;
+  }
+
+  async function changeCartItemVariant(currentVariantId, newVariantId, { items = state.cart, persistFn = saveCart, onAfterChange = null } = {}) {
+    const curId = Number(currentVariantId);
+    const nextId = Number(newVariantId);
+    if (!nextId || curId === nextId) {
+      if (onAfterChange) onAfterChange();
+      return false;
+    }
+
+    const activeItems = Array.isArray(items) ? items : [];
+    const item = activeItems.find((it) => Number(it.variantId) === curId && !it.isBundle);
+    if (!item) return false;
+
+    if (isComboCartItem(item)) {
+      showCheckoutNotice('Combo variants fixed', 'Combo product variants cannot be changed.', { variant: 'warning' });
+      if (onAfterChange) onAfterChange();
+      return false;
+    }
+
+    const product = (state.products || []).find((p) => Number(p.id) === Number(item.productId))
+      || (state.products || []).find((p) => (p.variants || []).some((v) => Number(v.id) === curId));
+    const newVariant = (product?.variants || []).find((v) => Number(v.id) === nextId && Number(v.isActive ?? v.is_active ?? 1) === 1 && !v.deletedAt);
+    if (!product || !newVariant) {
+      showCheckoutNotice('Variant unavailable', 'The selected variant is no longer available.', { variant: 'error' });
+      if (onAfterChange) onAfterChange();
+      return false;
+    }
+
+    const maxStock = Number(newVariant.stock ?? 0);
+    const newVariantLabel = formatVariantDropdownLabel(newVariant);
+    if (maxStock <= 0) {
+      showCheckoutNotice('Out of stock', `${newVariantLabel} is currently out of stock.`, { variant: 'error' });
+      if (onAfterChange) onAfterChange();
+      return false;
+    }
+
+    let targetQty = Math.max(1, Number(item.quantity || 1));
+    if (targetQty > maxStock) {
+      showCheckoutNotice('Stock limit reached', `Only ${maxStock} unit${maxStock === 1 ? '' : 's'} available for ${newVariantLabel}. Quantity adjusted to ${maxStock}.`, { variant: 'warning' });
+      targetQty = maxStock;
+    }
+
+    const existingItem = activeItems.find((it) => it !== item && Number(it.variantId) === nextId && !it.isBundle);
+    if (existingItem) {
+      const combinedQty = Number(existingItem.quantity || 1) + targetQty;
+      if (combinedQty > maxStock) {
+        showCheckoutNotice('Stock limit reached', `Total quantity for ${newVariantLabel} capped at available stock (${maxStock}).`, { variant: 'warning' });
+        existingItem.quantity = maxStock;
+      } else {
+        existingItem.quantity = combinedQty;
+      }
+      if (activeItems === state.buyNowItems) {
+        state.buyNowItems = state.buyNowItems.filter((it) => it !== item);
+      } else {
+        state.cart = state.cart.filter((it) => it !== item);
+      }
+    } else {
+      const offerInfo = getVariantOfferDetails(newVariant, product);
+      const effectivePrice = offerInfo ? offerInfo.offerPrice : newVariant.price;
+      item.variantId = Number(newVariant.id);
+      item.id = Number(newVariant.id);
+      item.variantLabel = [newVariant.size, newVariant.color].filter(Boolean).join(' / ') || getVariantLabel(newVariant);
+      item.sku = newVariant.sku;
+      item.image = getVariantImageUrl(newVariant, product);
+      item.price = effectivePrice;
+      item.originalPrice = offerInfo ? offerInfo.originalPrice : null;
+      item.discountLabel = offerInfo ? offerInfo.discountLabel : null;
+      item.offerName = offerInfo ? offerInfo.name : null;
+      item.quantity = targetQty;
+    }
+
+    persistFn();
+
+    const hadCoupon = Boolean(state.merchCouponCode || state.campaignAttribution?.couponCode);
+    if (state.campaignAttribution?.couponCode && !state.merchCouponCode) {
+      state.merchCouponCode = state.campaignAttribution.couponCode;
+    }
+    if (state.merchCouponCode) {
+      await applyMerchCouponFromCart({ silent: true });
+    }
+    if (hadCoupon && !state.merchCouponCode && state.merchCouponError) {
+      showCheckoutNotice('Coupon removed', state.merchCouponError, { variant: 'warning' });
+    }
+
+    if (onAfterChange) await onAfterChange();
+    return true;
   }
 
   function getComboItemOfferBreakdown(item) {
@@ -3049,7 +3175,7 @@ function getWishlistProductPrice(item) {
       if (comboBreakdown) {
         const firstImg = comboBreakdown.constituents[0]?.image || item.image || FALLBACK_PRODUCT_IMAGE;
         const secondImg = comboBreakdown.constituents[1]?.image || item.image || FALLBACK_PRODUCT_IMAGE;
-        const includesText = comboBreakdown.constituents.map((c) => c.name).filter(Boolean).join(' + ') || 'Bottle + Mist';
+        const comboLabelsHtml = renderComboConstituentLabelsHtml(comboBreakdown.constituents);
         return `
         <div class="cart-item cart-item--bundle" style="background:#fdfaf7;border:1px solid #eadcd2;border-radius:10px;padding:12px;margin-bottom:12px;display:flex;align-items:flex-start;gap:12px;">
           <div class="shopify-summary-bundle__images" style="width:72px;height:56px;padding:2px;gap:2px;flex-shrink:0;">
@@ -3064,7 +3190,7 @@ function getWishlistProductPrice(item) {
           <div class="cart-item__details" style="min-width:0;flex:1;">
             <span class="shopify-summary-bundle__badge" style="font-size:9px;padding:2px 5px;margin-bottom:3px;">BUNDLE OFFER</span>
             <p class="cart-item__name" style="font-size:0.95em;font-weight:700;margin:0 0 2px;line-height:1.35;word-break:break-word;">${resolvedProductId ? `<a ${navAttrs} class="cart-product-nav-link">${escapeHtml(item.productName)}</a>` : escapeHtml(item.productName)}</p>
-            <p class="cart-item__variant" style="font-size:0.8em;color:#78350f;margin:0 0 4px;">Includes: ${escapeHtml(includesText)}</p>
+            ${comboLabelsHtml || `<p class="cart-item__variant" style="font-size:0.8em;color:#78350f;margin:0 0 4px;">Includes: Bottle + Mist</p>`}
             <div class="shopify-summary-product__stepper" style="margin-top:4px;margin-bottom:4px;" role="group" aria-label="Quantity for ${escapeHtml(item.productName)}">
               <button type="button" class="shopify-summary-product__step-btn" data-cart-step-variant="${item.variantId}" data-cart-step-dir="down" aria-label="Decrease quantity" ${item.quantity <= 1 ? 'title="Remove item"' : ''}>−</button>
               <span class="shopify-summary-product__step-qty">${item.quantity}</span>
@@ -3079,6 +3205,7 @@ function getWishlistProductPrice(item) {
         </div>
         `;
       }
+      const cartVariantSelectHtml = renderStandaloneVariantSelectHtml(cartProduct, item, 'data-cart-change-variant', 'cart-item__variant-select');
       return `
       <div class="cart-item">
         <div class="cart-item__image">
@@ -3087,6 +3214,7 @@ function getWishlistProductPrice(item) {
         <div class="cart-item__details">
           <p class="cart-item__name">${resolvedProductId ? `<a ${navAttrs} class="cart-product-nav-link">${escapeHtml(item.productName)}</a>` : escapeHtml(item.productName)}</p>
           <p class="cart-item__variant">${escapeHtml(item.variantLabel)} × ${item.quantity}</p>
+          ${cartVariantSelectHtml}
           <div class="shopify-summary-product__stepper" style="margin-top:6px;margin-bottom:6px;" role="group" aria-label="Quantity for ${escapeHtml(item.productName)}">
             <button type="button" class="shopify-summary-product__step-btn" data-cart-step-variant="${item.variantId}" data-cart-step-dir="down" aria-label="Decrease quantity" ${item.quantity <= 1 ? 'title="Remove item"' : ''}>−</button>
             <span class="shopify-summary-product__step-qty">${item.quantity}</span>
@@ -3231,6 +3359,21 @@ function getWishlistProductPrice(item) {
             removeFromCart(variantId, { isBundle: false, preserveCoupon: hadCoupon });
           }
         }
+      });
+    });
+
+    // Bind drawer variant/colour selector for standalone products
+    els.cartItems.querySelectorAll('[data-cart-change-variant]').forEach((select) => {
+      select.addEventListener('change', async () => {
+        await changeCartItemVariant(select.dataset.cartChangeVariant, select.value, {
+          items: state.cart,
+          persistFn: saveCart,
+          onAfterChange: async () => {
+            await loadMerchCoupons();
+            renderCart();
+            if (state.currentView === 'checkout') renderCheckoutPage();
+          },
+        });
       });
     });
   }
@@ -7744,21 +7887,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     const individualItemsHtml = nonBundleItems.map((item) => {
       const product = (state.products || []).find((p) => Number(p.id) === Number(item.productId))
         || (state.products || []).find((p) => (p.variants || []).some((v) => Number(v.id) === Number(item.variantId)));
-      const variants = (product?.variants || []).filter((v) => Number(v.isActive ?? v.is_active ?? 1) === 1 && !v.deletedAt);
-      const hasMultipleVariants = variants.length > 1;
-
-      let variantSelectorHtml = '';
-      if (hasMultipleVariants) {
-        variantSelectorHtml = `
-          <select class="shopify-summary-product__variant-select" data-checkout-change-variant="${item.variantId}" aria-label="Select variant for ${escapeHtml(item.productName)}">
-            ${variants.map((v) => {
-              const label = formatVariantDropdownLabel(v);
-              const isSelected = Number(v.id) === Number(item.variantId);
-              return `<option value="${v.id}" ${isSelected ? 'selected' : ''}>${escapeHtml(label)}</option>`;
-            }).join('')}
-          </select>
-        `;
-      }
+      const variantSelectorHtml = renderStandaloneVariantSelectHtml(product, item, 'data-checkout-change-variant');
 
       const resolvedProductId = product?.id || item.productId || '';
       const navAttrs = resolvedProductId
@@ -7768,7 +7897,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       if (comboBreakdown) {
         const firstImg = comboBreakdown.constituents[0]?.image || item.image || FALLBACK_PRODUCT_IMAGE;
         const secondImg = comboBreakdown.constituents[1]?.image || item.image || FALLBACK_PRODUCT_IMAGE;
-        const includesText = comboBreakdown.constituents.map((c) => c.name).filter(Boolean).join(' + ') || 'Bottle + Mist';
+        const comboLabelsHtml = renderComboConstituentLabelsHtml(comboBreakdown.constituents);
         return `
         <div class="shopify-summary-product shopify-summary-product--bundle">
           <div class="shopify-summary-bundle__images" aria-label="Bundle products">
@@ -7784,7 +7913,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
           <div class="shopify-summary-product__copy">
             <span class="shopify-summary-bundle__badge">BUNDLE OFFER</span>
             <strong class="shopify-summary-bundle__title">${resolvedProductId ? `<a ${navAttrs} class="checkout-product-nav-link">${escapeHtml(item.productName)}</a>` : escapeHtml(item.productName)}</strong>
-            <small class="shopify-summary-bundle__includes">Includes: ${escapeHtml(includesText)}</small>
+            ${comboLabelsHtml || `<small class="shopify-summary-bundle__includes">Includes: Bottle + Mist</small>`}
             <small class="shopify-summary-product__qty-label">${escapeHtml(`${item.quantity} Set${item.quantity === 1 ? '' : 's'}`)}</small>
             <div class="shopify-summary-product__controls">
               <div class="shopify-summary-product__stepper" role="group" aria-label="Quantity for ${escapeHtml(item.productName)}">
@@ -7792,7 +7921,6 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
                 <span class="shopify-summary-product__step-qty">${item.quantity}</span>
                 <button type="button" class="shopify-summary-product__step-btn" data-checkout-step-variant="${item.variantId}" data-checkout-step-dir="up" aria-label="Increase quantity">+</button>
               </div>
-              ${variantSelectorHtml}
             </div>
           </div>
           <div class="shopify-summary-product__right">
@@ -8356,83 +8484,11 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       select.addEventListener('change', async () => {
         const form = els.checkoutPage?.querySelector('#shopifyCheckoutForm');
         if (form) state.checkoutDraft = getCheckoutDraftFromForm(form);
-        const currentVariantId = Number(select.dataset.checkoutChangeVariant);
-        const newVariantId = Number(select.value);
-        if (!newVariantId || currentVariantId === newVariantId) return;
-
-        const activeItems = getActiveCheckoutItems();
-        const item = activeItems.find((it) => Number(it.variantId) === currentVariantId && !it.isBundle);
-        if (!item) return;
-
-        const product = (state.products || []).find((p) => Number(p.id) === Number(item.productId))
-          || (state.products || []).find((p) => (p.variants || []).some((v) => Number(v.id) === currentVariantId));
-        const newVariant = (product?.variants || []).find((v) => Number(v.id) === newVariantId);
-        if (!product || !newVariant) {
-          showCheckoutNotice('Variant unavailable', 'The selected variant is no longer available.', { variant: 'error' });
-          renderCheckoutPage();
-          return;
-        }
-
-        const maxStock = Number(newVariant.stock ?? 99);
-        const newVariantLabel = formatVariantDropdownLabel(newVariant);
-
-        if (maxStock <= 0) {
-          showCheckoutNotice('Out of stock', `${newVariantLabel} is currently out of stock.`, { variant: 'error' });
-          renderCheckoutPage();
-          return;
-        }
-
-        let targetQty = Number(item.quantity || 1);
-        if (targetQty > maxStock) {
-          showCheckoutNotice('Stock limit reached', `Only ${maxStock} unit${maxStock === 1 ? '' : 's'} available for ${newVariantLabel}. Quantity adjusted to ${maxStock}.`, { variant: 'warning' });
-          targetQty = maxStock;
-        }
-
-        const existingItem = activeItems.find((it) => it !== item && Number(it.variantId) === newVariantId && !it.isBundle);
-        if (existingItem) {
-          const combinedQty = Number(existingItem.quantity || 1) + targetQty;
-          if (combinedQty > maxStock) {
-            showCheckoutNotice('Stock limit reached', `Total quantity for ${newVariantLabel} capped at available stock (${maxStock}).`, { variant: 'warning' });
-            existingItem.quantity = maxStock;
-          } else {
-            existingItem.quantity = combinedQty;
-          }
-          if (isBuyNowCheckout()) {
-            state.buyNowItems = state.buyNowItems.filter((it) => it !== item);
-          } else {
-            state.cart = state.cart.filter((it) => it !== item);
-          }
-        } else {
-          const offerInfo = getVariantOfferDetails(newVariant, product);
-          const effectivePrice = offerInfo ? offerInfo.offerPrice : newVariant.price;
-
-          item.variantId = Number(newVariant.id);
-          item.id = Number(newVariant.id);
-          item.variantLabel = [newVariant.size, newVariant.color].filter(Boolean).join(' / ') || getVariantLabel(newVariant);
-          item.sku = newVariant.sku;
-          item.image = getVariantImageUrl(newVariant, product);
-          item.price = effectivePrice;
-          item.originalPrice = offerInfo ? offerInfo.originalPrice : null;
-          item.discountLabel = offerInfo ? offerInfo.discountLabel : null;
-          item.offerName = offerInfo ? offerInfo.name : null;
-          item.quantity = targetQty;
-        }
-
-        persistActiveCheckoutItems();
-
-        const hadCoupon = Boolean(state.merchCouponCode || state.campaignAttribution?.couponCode);
-        if (state.campaignAttribution?.couponCode && !state.merchCouponCode) {
-          state.merchCouponCode = state.campaignAttribution.couponCode;
-        }
-        if (state.merchCouponCode) {
-          await applyMerchCouponFromCart({ silent: true });
-        }
-
-        if (hadCoupon && !state.merchCouponCode && state.merchCouponError) {
-          showCheckoutNotice('Coupon removed', state.merchCouponError, { variant: 'warning' });
-        }
-
-        renderCheckoutPage();
+        await changeCartItemVariant(select.dataset.checkoutChangeVariant, select.value, {
+          items: getActiveCheckoutItems(),
+          persistFn: persistActiveCheckoutItems,
+          onAfterChange: () => renderCheckoutPage(),
+        });
       });
     });
     els.checkoutPage?.querySelectorAll('[data-checkout-add-bundle]').forEach((button) => {
