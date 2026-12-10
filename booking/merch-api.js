@@ -20,7 +20,7 @@ const router = express.Router();
 
 const FIXED_ADMIN_EMAIL = 'h2houseofhealth@gmail.com';
 const ADMIN_DISCOUNT_GATE_PASSWORD = String(process.env.ADMIN_DISCOUNT_GATE_PASSWORD || '').trim();
-const RYAN_BUNDLE_DISCOUNT_PCT = 15;
+const RYAN_BUNDLE_EXTRA_DISCOUNT_PAISE = 170900;
 const RYAN_INDIVIDUAL_DISCOUNT_PCT = 5;
 const RYAN_BOTTLE_COMMISSION_PAISE = 230000;
 const RYAN_MIST_COMMISSION_PAISE = 100000;
@@ -2003,8 +2003,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       {
         key: 'bundle',
         label: 'Bottle + Mist Bundle',
-        discountType: 'percentage',
-        discountValue: RYAN_BUNDLE_DISCOUNT_PCT,
+        discountType: 'flat',
+        discountValue: RYAN_BUNDLE_EXTRA_DISCOUNT_PAISE,
         commissionType: 'flat',
         commissionRate: 0,
         commissionPerOrderPaise: RYAN_BOTTLE_COMMISSION_PAISE + RYAN_MIST_COMMISSION_PAISE,
@@ -8360,14 +8360,40 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     return { isBottle, isMist };
   }
 
+  function isBottleMistComboItem(item) {
+    if (!item) return false;
+    const isCombo = Boolean(item.isCombo || Number(item.is_combo || 0) === 1);
+    if (!isCombo) return false;
+    const name = String(item.productName || item.name || '');
+    if (/bottle/i.test(name) && /(mist|spray)/i.test(name)) return true;
+    const pid = Number(item.productId || item.product_id || 0);
+    if (pid > 0) {
+      const comps = db.prepare(`
+        SELECT p.name AS productName, p.category
+        FROM merch_combo_items ci
+        JOIN merch_products p ON p.id = ci.component_product_id
+        WHERE ci.combo_product_id = ?
+      `).all(pid);
+      const hasBottle = comps.some((c) => /bottle/i.test(String(c.productName || '')) || String(c.category || '').toLowerCase() === 'bottles');
+      const hasMist = comps.some((c) => /(mist|spray)/i.test(String(c.productName || '')) || String(c.category || '').toLowerCase() === 'sprays');
+      if (hasBottle && hasMist) return true;
+    }
+    return false;
+  }
+
   function getRyanPricing(items = []) {
     let bottleQty = 0;
     let mistQty = 0;
     let bottleTotal = 0;
     let mistTotal = 0;
+    let comboBundleCount = 0;
     for (const item of (items || [])) {
       const qty = Math.max(0, Number(item.quantity || 0));
       if (qty <= 0) continue;
+      if (isBottleMistComboItem(item)) {
+        comboBundleCount += qty;
+        continue;
+      }
       const { isBottle, isMist } = classifyRyanItem(item);
       if (!isBottle && !isMist) continue;
       const rawUnit = Number(item.unitPrice || item.price || 0);
@@ -8377,21 +8403,31 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       if (isBottle) { bottleQty += qty; bottleTotal += linePaise; }
       else { mistQty += qty; mistTotal += linePaise; }
     }
-    const bundleCount = Math.min(bottleQty, mistQty);
+    const standaloneBundleCount = Math.min(bottleQty, mistQty);
+    const bundleCount = standaloneBundleCount + comboBundleCount;
     const bottleAvg = bottleQty ? bottleTotal / bottleQty : 0;
     const mistAvg = mistQty ? mistTotal / mistQty : 0;
-    const extraBottles = bottleQty - bundleCount;
-    const extraMists = mistQty - bundleCount;
+    const extraBottles = bottleQty - standaloneBundleCount;
+    const extraMists = mistQty - standaloneBundleCount;
+    const standalonePairSubtotalPaise = Math.round(standaloneBundleCount * (bottleAvg + mistAvg));
+    const comboSellingPricePaise = getActiveBottleMistComboPricePaise();
+    const standaloneBaseBundleDiscountPaise = (standaloneBundleCount > 0 && comboSellingPricePaise > 0 && standalonePairSubtotalPaise > standaloneBundleCount * comboSellingPricePaise)
+      ? (standalonePairSubtotalPaise - standaloneBundleCount * comboSellingPricePaise)
+      : 0;
+    const ryanExtraBundleDiscountPaise = bundleCount * RYAN_BUNDLE_EXTRA_DISCOUNT_PAISE;
     return {
       bottleQty,
       mistQty,
+      comboBundleCount,
+      standaloneBundleCount,
       bundleCount,
       extraBottles,
       extraMists,
-      bundleSubtotalPaise: Math.round(bundleCount * (bottleAvg + mistAvg)),
-      bundleDiscountPaise: Math.round(bundleCount * (bottleAvg + mistAvg) * RYAN_BUNDLE_DISCOUNT_PCT / 100),
+      bundleSubtotalPaise: standalonePairSubtotalPaise,
+      bundleDiscountPaise: standaloneBaseBundleDiscountPaise + ryanExtraBundleDiscountPaise,
+      ryanExtraBundleDiscountPaise,
       individualDiscountPaise: Math.round((extraBottles * bottleAvg + extraMists * mistAvg) * RYAN_INDIVIDUAL_DISCOUNT_PCT / 100),
-      commissionPaise: bottleQty * RYAN_BOTTLE_COMMISSION_PAISE + mistQty * RYAN_MIST_COMMISSION_PAISE,
+      commissionPaise: (bottleQty + comboBundleCount) * RYAN_BOTTLE_COMMISSION_PAISE + (mistQty + comboBundleCount) * RYAN_MIST_COMMISSION_PAISE,
     };
   }
 
@@ -8961,13 +8997,13 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
 
     if (isRyan) {
       const pricing = getRyanPricing(items);
-      if (pricing.bottleQty + pricing.mistQty === 0) {
+      if (pricing.bottleQty + pricing.mistQty + pricing.comboBundleCount === 0) {
         return { error: 'This coupon is only valid for the Hydrogen Water Bottle or Hydrogen Mist.' };
       }
       const subtotalPaise = Math.max(0, Math.round(Number(args.subtotalAmountPaise || 0)));
 
-      result.discountAmountPaise = pricing.individualDiscountPaise;
-      result.finalAmountPaise = Math.max(0, subtotalPaise - pricing.individualDiscountPaise);
+      result.discountAmountPaise = pricing.individualDiscountPaise + pricing.ryanExtraBundleDiscountPaise;
+      result.finalAmountPaise = Math.max(0, subtotalPaise - pricing.bundleDiscountPaise - pricing.individualDiscountPaise);
       result.bundleDiscountPaise = pricing.bundleDiscountPaise;
       result.ryanCommissionPaise = pricing.commissionPaise;
       result.totalBottles = pricing.bottleQty;
@@ -9064,8 +9100,13 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       const lineCommissions = new Map();
       for (const item of (items || [])) {
         const qty = Math.max(0, Number(item.quantity || 0));
-        const { isBottle, isMist } = classifyRyanItem(item);
-        const perUnit = isBottle ? RYAN_BOTTLE_COMMISSION_PAISE : (isMist ? RYAN_MIST_COMMISSION_PAISE : 0);
+        let perUnit = 0;
+        if (isBottleMistComboItem(item)) {
+          perUnit = RYAN_BOTTLE_COMMISSION_PAISE + RYAN_MIST_COMMISSION_PAISE;
+        } else {
+          const { isBottle, isMist } = classifyRyanItem(item);
+          perUnit = isBottle ? RYAN_BOTTLE_COMMISSION_PAISE : (isMist ? RYAN_MIST_COMMISSION_PAISE : 0);
+        }
         const key = Number(item.variantId || item.id);
         lineCommissions.set(key, (lineCommissions.get(key) || 0) + qty * perUnit);
       }
