@@ -2868,7 +2868,7 @@ function getWishlistProductPrice(item) {
         }, 0);
         const bottleAvg = bottleQty > 0 ? bottleTotal / bottleQty : 0;
         const mistAvg = mistQty > 0 ? mistTotal / mistQty : 0;
-        const indDiscount = Math.round(((indBottles * bottleAvg + indMists * mistAvg) * RYAN_INDIVIDUAL_DISCOUNT_PCT) / 100 * 100) / 100;
+        const indDiscount = Math.floor(((indBottles * bottleAvg + indMists * mistAvg) * RYAN_INDIVIDUAL_DISCOUNT_PCT) / 100);
         couponDiscount = ((standaloneBundleCount + comboBundleCount) * RYAN_BUNDLE_EXTRA_DISCOUNT_INR) + indDiscount;
       } else if (bundleDiscount === 0) {
         couponDiscount = Math.max(0, Number(state.merchCouponPreview.discountAmountInr || 0));

@@ -8426,7 +8426,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       bundleSubtotalPaise: standalonePairSubtotalPaise,
       bundleDiscountPaise: standaloneBaseBundleDiscountPaise + ryanExtraBundleDiscountPaise,
       ryanExtraBundleDiscountPaise,
-      individualDiscountPaise: Math.round((extraBottles * bottleAvg + extraMists * mistAvg) * RYAN_INDIVIDUAL_DISCOUNT_PCT / 100),
+      individualDiscountPaise: Math.floor(((extraBottles * bottleAvg + extraMists * mistAvg) * RYAN_INDIVIDUAL_DISCOUNT_PCT) / 10000) * 100,
       commissionPaise: (bottleQty + comboBundleCount) * RYAN_BOTTLE_COMMISSION_PAISE + (mistQty + comboBundleCount) * RYAN_MIST_COMMISSION_PAISE,
     };
   }
