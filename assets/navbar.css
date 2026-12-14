@@ -202,6 +202,10 @@
   flex-shrink: 0 !important;
 }
 
+.h2-navbar__action-btn[hidden] {
+  display: none !important;
+}
+
 .h2-navbar__action-btn:hover {
   background: var(--h2-nav-rust-light) !important;
   color: var(--h2-nav-rust) !important;
