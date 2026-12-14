@@ -6789,6 +6789,33 @@ th {
   min-height: 2.55rem;
 }
 
+.dialog-actions--profile {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.dialog-actions__right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  margin-left: auto;
+}
+
+.profile-logout-btn {
+  border-color: rgba(174, 84, 49, 0.35);
+  color: #ae5431;
+}
+
+.profile-logout-btn:hover {
+  background: rgba(174, 84, 49, 0.08);
+  border-color: #ae5431;
+}
+
 .empty-state {
   margin: 1rem 0 0;
   font-size: 0.95rem;
