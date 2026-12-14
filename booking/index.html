@@ -797,7 +797,11 @@
             <div class="membership-calendar-card" aria-label="Monthly calendar">
               <div class="membership-calendar-head">
                 <h4>Session Calendar</h4>
-                <span id="membershipCalendarMonth" class="membership-calendar-month"></span>
+                <div class="session-calendar-nav">
+                  <button id="membershipCalendarPrevBtn" class="session-calendar-nav-btn" type="button" aria-label="Previous month">&#8249;</button>
+                  <span id="membershipCalendarMonth" class="membership-calendar-month"></span>
+                  <button id="membershipCalendarNextBtn" class="session-calendar-nav-btn" type="button" aria-label="Next month">&#8250;</button>
+                </div>
               </div>
               <div class="membership-calendar-weekdays">
                 <span>Sun</span>
@@ -1054,7 +1058,11 @@
         <div id="myBookingsRemaining" class="my-bookings-calendar">
           <div class="panel-head">
             <h3>Session Calendar</h3>
-            <span id="myBookingsCalendarMonth" class="my-bookings-calendar-month"></span>
+            <div class="session-calendar-nav">
+              <button id="myBookingsCalendarPrevBtn" class="session-calendar-nav-btn" type="button" aria-label="Previous month">&#8249;</button>
+              <span id="myBookingsCalendarMonth" class="my-bookings-calendar-month"></span>
+              <button id="myBookingsCalendarNextBtn" class="session-calendar-nav-btn" type="button" aria-label="Next month">&#8250;</button>
+            </div>
           </div>
           <div class="my-bookings-calendar-weekdays">
             <span>Sun</span>

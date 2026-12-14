@@ -1445,6 +1445,39 @@ h1, h2, h3 {
   letter-spacing: 0.01em;
 }
 
+.session-calendar-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.session-calendar-nav-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid rgba(174, 84, 49, 0.28);
+  background: #fff;
+  color: #ae5431;
+  font-size: 1.05rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.session-calendar-nav-btn:hover {
+  background: rgba(174, 84, 49, 0.1);
+  border-color: #ae5431;
+}
+
+.session-calendar-nav-btn:focus-visible {
+  outline: 2px solid #ae5431;
+  outline-offset: 2px;
+}
+
 .membership-calendar-weekdays {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
