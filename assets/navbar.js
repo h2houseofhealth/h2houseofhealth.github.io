@@ -18,6 +18,31 @@
     return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
   }
 
+  function getPageContext() {
+    const path = window.location.pathname.toLowerCase();
+    return {
+      path,
+      isMerchPage: path.startsWith('/merch'),
+      isBookingPage: path.startsWith('/booking'),
+    };
+  }
+
+  function applyPageActionVisibility() {
+    const { isMerchPage, isBookingPage } = getPageContext();
+    const showWishlist = isMerchPage;
+    const showCart = isMerchPage || isBookingPage;
+
+    document.querySelectorAll('#wishlistToggleBtn').forEach((btn) => {
+      btn.hidden = !showWishlist;
+      btn.style.display = showWishlist ? '' : 'none';
+    });
+
+    document.querySelectorAll('#cartToggleBtn').forEach((btn) => {
+      btn.hidden = !showCart;
+      btn.style.display = showCart ? '' : 'none';
+    });
+  }
+
   // --- 1. Active Link Detection ---
   function highlightActiveLink() {
     const path = window.location.pathname.toLowerCase();
@@ -486,6 +511,7 @@
   // --- Initialization ---
   function init() {
     highlightActiveLink();
+    applyPageActionVisibility();
     updateBadges();
     bindDrawer();
     bindActions();

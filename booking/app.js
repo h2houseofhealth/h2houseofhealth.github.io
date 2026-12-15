@@ -471,6 +471,8 @@ const elements = {
   myBookingsUpcomingList: document.getElementById('myBookingsUpcomingList'),
   myBookingsUpcomingEmpty: document.getElementById('myBookingsUpcomingEmpty'),
   myBookingsCalendarMonth: document.getElementById('myBookingsCalendarMonth'),
+  myBookingsCalendarPrevBtn: document.getElementById('myBookingsCalendarPrevBtn'),
+  myBookingsCalendarNextBtn: document.getElementById('myBookingsCalendarNextBtn'),
   myBookingsCalendarGrid: document.getElementById('myBookingsCalendarGrid'),
   myBookingsCalendarDetails: document.getElementById('myBookingsCalendarDetails'),
   myBookingsScheduleLaterFooter: document.getElementById('myBookingsScheduleLaterFooter'),
@@ -527,6 +529,8 @@ const elements = {
   membershipUsageBar: document.getElementById('membershipUsageBar'),
   membershipUsageNote: document.getElementById('membershipUsageNote'),
   membershipCalendarMonth: document.getElementById('membershipCalendarMonth'),
+  membershipCalendarPrevBtn: document.getElementById('membershipCalendarPrevBtn'),
+  membershipCalendarNextBtn: document.getElementById('membershipCalendarNextBtn'),
   membershipCalendarGrid: document.getElementById('membershipCalendarGrid'),
   membershipCalendarDetails: document.getElementById('membershipCalendarDetails'),
   membershipScheduleLaterFooter: document.getElementById('membershipScheduleLaterFooter'),
@@ -1723,6 +1727,26 @@ function attachEvents() {
       elements.myBookingsFilterScheduleLater?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       elements.myBookingsFilterScheduleLater?.focus?.();
     });
+  });
+  elements.membershipCalendarPrevBtn?.addEventListener('click', () => {
+    state.membershipCalendarMonthOffset = Number(state.membershipCalendarMonthOffset || 0) - 1;
+    state.membershipCalendarSelectedDate = '';
+    renderMembershipCalendar(state.bookings || []);
+  });
+  elements.membershipCalendarNextBtn?.addEventListener('click', () => {
+    state.membershipCalendarMonthOffset = Number(state.membershipCalendarMonthOffset || 0) + 1;
+    state.membershipCalendarSelectedDate = '';
+    renderMembershipCalendar(state.bookings || []);
+  });
+  elements.myBookingsCalendarPrevBtn?.addEventListener('click', () => {
+    state.myBookingsCalendarMonthOffset = Number(state.myBookingsCalendarMonthOffset || 0) - 1;
+    state.myBookingsCalendarSelectedDate = '';
+    renderMyBookingsSessionTracking();
+  });
+  elements.myBookingsCalendarNextBtn?.addEventListener('click', () => {
+    state.myBookingsCalendarMonthOffset = Number(state.myBookingsCalendarMonthOffset || 0) + 1;
+    state.myBookingsCalendarSelectedDate = '';
+    renderMyBookingsSessionTracking();
   });
   elements.membershipScheduleLaterFooter?.addEventListener('click', () => {
     state.activeUserTab = 'bookings';
@@ -11976,6 +12000,11 @@ function getMaxBookingIsoDate() {
   return `${year}-${month}-${day}`;
 }
 
+function getCalendarViewMonth(offsetMonths = 0) {
+  const today = new Date();
+  return new Date(today.getFullYear(), today.getMonth() + Number(offsetMonths || 0), 1);
+}
+
 function getCalendarMonthLabel(date) {
   return new Intl.DateTimeFormat(undefined, {
     month: 'long',
@@ -12047,21 +12076,21 @@ function renderMembershipCalendarDetails(dateKey, bookings) {
 function renderMembershipCalendar(bookings) {
   if (!elements.membershipCalendarGrid || !elements.membershipCalendarMonth) return;
   const today = new Date();
-  const year = today.getFullYear();
-  const monthIndex = today.getMonth();
-  elements.membershipCalendarMonth.textContent = getCalendarMonthLabel(today);
+  const viewDate = getCalendarViewMonth(state.membershipCalendarMonthOffset);
+  const year = viewDate.getFullYear();
+  const monthIndex = viewDate.getMonth();
+  elements.membershipCalendarMonth.textContent = getCalendarMonthLabel(viewDate);
 
   const firstOfMonth = new Date(year, monthIndex, 1);
   const startDay = firstOfMonth.getDay();
   const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
   const bookedByDate = buildBookingsByDate(bookings, year, monthIndex);
   const bookedDates = Array.from(bookedByDate.keys()).sort();
-  const todayKey = getCalendarDateKey(year, monthIndex, today.getDate());
-  if (!state.membershipCalendarSelectedDate || !state.membershipCalendarSelectedDate.startsWith(`${year}-`)) {
-    state.membershipCalendarSelectedDate = bookedDates[0] || todayKey;
-  }
-  if (!state.membershipCalendarSelectedDate.startsWith(`${year}-${String(monthIndex + 1).padStart(2, '0')}-`)) {
-    state.membershipCalendarSelectedDate = bookedDates[0] || todayKey;
+  const todayKey = getCalendarDateKey(today.getFullYear(), today.getMonth(), today.getDate());
+  const isCurrentMonth = year === today.getFullYear() && monthIndex === today.getMonth();
+  const defaultDateKey = isCurrentMonth ? todayKey : getCalendarDateKey(year, monthIndex, 1);
+  if (!state.membershipCalendarSelectedDate || !state.membershipCalendarSelectedDate.startsWith(`${year}-${String(monthIndex + 1).padStart(2, '0')}-`)) {
+    state.membershipCalendarSelectedDate = bookedDates[0] || defaultDateKey;
   }
 
   elements.membershipCalendarGrid.innerHTML = '';
@@ -17711,19 +17740,22 @@ function renderMyBookingsSessionTracking() {
   // Calendar
   if (elements.myBookingsCalendarGrid && elements.myBookingsCalendarMonth) {
     const today = new Date();
-    const year = today.getFullYear();
-    const monthIndex = today.getMonth();
-    elements.myBookingsCalendarMonth.textContent = getCalendarMonthLabel(today);
+    const viewDate = getCalendarViewMonth(state.myBookingsCalendarMonthOffset);
+    const year = viewDate.getFullYear();
+    const monthIndex = viewDate.getMonth();
+    elements.myBookingsCalendarMonth.textContent = getCalendarMonthLabel(viewDate);
 
     const firstOfMonth = new Date(year, monthIndex, 1);
     const startDay = firstOfMonth.getDay();
     const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
     const bookedByDate = buildBookingsByDate(hydrogenBookings, year, monthIndex);
-    const todayKey2 = getCalendarDateKey(year, monthIndex, today.getDate());
+    const todayKey2 = getCalendarDateKey(today.getFullYear(), today.getMonth(), today.getDate());
+    const isCurrentMonth2 = year === today.getFullYear() && monthIndex === today.getMonth();
+    const defaultDateKey2 = isCurrentMonth2 ? todayKey2 : getCalendarDateKey(year, monthIndex, 1);
 
     if (!state.myBookingsCalendarSelectedDate || !state.myBookingsCalendarSelectedDate.startsWith(`${year}-${String(monthIndex + 1).padStart(2, '0')}-`)) {
       const bookedDates = Array.from(bookedByDate.keys()).sort();
-      state.myBookingsCalendarSelectedDate = bookedDates[0] || todayKey2;
+      state.myBookingsCalendarSelectedDate = bookedDates[0] || defaultDateKey2;
     }
 
     elements.myBookingsCalendarGrid.innerHTML = '';

@@ -6,6 +6,36 @@
     display: none !important;
   }
 
+  .slideshow--custom-effect .swiper-wrapper {
+    transform: none !important;
+    align-items: stretch !important;
+  }
+
+  .slideshow--custom-effect .swiper-slide {
+    opacity: 0 !important;
+    visibility: hidden !important;
+    transition: opacity 0.6s ease, visibility 0.6s ease !important;
+    pointer-events: none !important;
+  }
+
+  .slideshow--custom-effect .swiper-slide.swiper-slide-active {
+    opacity: 1 !important;
+    visibility: visible !important;
+    pointer-events: auto !important;
+  }
+
+  .slideshow--custom-effect .swiper-slide .slideshow-slide,
+  .slideshow--custom-effect .swiper-slide-active .slideshow-slide {
+    transform: none !important;
+    animation: none !important;
+    flex-basis: 100% !important;
+    width: 100% !important;
+  }
+
+  .slideshow--custom-effect .slideshow-slide__overlay {
+    display: none !important;
+  }
+
   .slideshow-swiper__slide,
   .slideshow-slide {
     height: auto !important;
