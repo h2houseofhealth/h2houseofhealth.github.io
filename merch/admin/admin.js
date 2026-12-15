@@ -676,9 +676,19 @@
   }
 
   function parseAppTimestamp(value) {
-    const raw = String(value || '').trim();
+    if (value == null || value === '') return new Date('invalid');
+    if (value instanceof Date) return new Date(value.getTime());
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return new Date(Math.abs(value) < 1e12 ? value * 1000 : value);
+    }
+    const raw = String(value).trim();
     if (!raw) return new Date('invalid');
-    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return new Date(`${raw}T12:00:00`);
+    if (/^\d+(?:\.\d+)?$/.test(raw)) {
+      const num = Number(raw);
+      if (!Number.isFinite(num)) return new Date('invalid');
+      return new Date(Math.abs(num) < 1e12 ? num * 1000 : num);
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return new Date(`${raw}T12:00:00+05:30`);
     const normalized = raw.replace(' ', 'T');
     return new Date(/(?:Z|[+\-]\d{2}:?\d{2})$/i.test(normalized) ? normalized : `${normalized}Z`);
   }
@@ -3199,7 +3209,15 @@
   function getActiveNotifications() {
     return (Array.isArray(state.notifications) ? state.notifications : [])
       .filter((item) => !item.dismissedAt)
-      .sort((a, b) => parseAppTimestamp(b.time).getTime() - parseAppTimestamp(a.time).getTime());
+      .sort((a, b) => {
+        const bMs = parseAppTimestamp(b.time).getTime();
+        const aMs = parseAppTimestamp(a.time).getTime();
+        const bValid = Number.isFinite(bMs);
+        const aValid = Number.isFinite(aMs);
+        if (bValid && aValid && bMs !== aMs) return bMs - aMs;
+        if (bValid !== aValid) return bValid ? 1 : -1;
+        return Number(b.orderId || 0) - Number(a.orderId || 0);
+      });
   }
 
   function resolveNotificationItemData(item) {
@@ -3312,7 +3330,28 @@
 
   function relativeTime(value) {
     const parsed = parseAppTimestamp(value);
-    const seconds = Math.max(0, Math.floor((Date.now() - parsed.getTime()) / 1000));
+    const parsedMs = parsed.getTime();
+    if (!Number.isFinite(parsedMs)) return 'Date unavailable';
+
+    const nowMs = Date.now();
+    const itemKey = getAppDateKey(parsed);
+    const todayKey = getAppDateKey(new Date(nowMs));
+    if (itemKey && todayKey) {
+      const itemMidnight = Date.parse(`${itemKey}T00:00:00Z`);
+      const todayMidnight = Date.parse(`${todayKey}T00:00:00Z`);
+      const diffDays = Math.round((todayMidnight - itemMidnight) / 86400000);
+      if (diffDays <= 0) {
+        const seconds = Math.max(0, Math.floor((nowMs - parsedMs) / 1000));
+        if (seconds < 60) return 'Just now';
+        if (seconds < 3600) return `${Math.max(1, Math.floor(seconds / 60))} min ago`;
+        const hours = Math.floor(seconds / 3600);
+        return `${hours} hour${hours === 1 ? '' : 's'} ago`;
+      }
+      if (diffDays === 1) return 'Yesterday';
+      return `${diffDays} days ago`;
+    }
+
+    const seconds = Math.max(0, Math.floor((nowMs - parsedMs) / 1000));
     if (seconds < 60) return 'Just now';
     if (seconds < 3600) return `${Math.max(1, Math.floor(seconds / 60))} min ago`;
     if (seconds < 86400) return `${Math.floor(seconds / 3600)} hour${Math.floor(seconds / 3600) === 1 ? '' : 's'} ago`;
@@ -3419,7 +3458,7 @@
             <span class="admin-activity-card__type">${escapeHtml(typeLabel)}</span>
           </div>
           <div class="admin-activity-card__meta">
-            <time class="admin-activity-card__time" datetime="${escapeHtml(item.time)}">${escapeHtml(relativeTime(item.time))}</time>
+            <time class="admin-activity-card__time" datetime="${escapeHtml(item.time || '')}" title="${escapeHtml(item.time ? `${dateLabel(item.time)} ${timeLabel(item.time)} IST` : 'Date unavailable')}">${escapeHtml(relativeTime(item.time))}</time>
             <button class="admin-activity-card__dismiss" type="button" data-action="dismiss-notification" data-notification-id="${escapeHtml(item.id)}" aria-label="Dismiss notification">
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2 2l8 8M10 2L2 10"/></svg>
             </button>
