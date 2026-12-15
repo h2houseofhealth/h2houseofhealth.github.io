@@ -18,6 +18,31 @@
     return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
   }
 
+  function getPageContext() {
+    const path = window.location.pathname.toLowerCase();
+    return {
+      path,
+      isMerchPage: path.startsWith('/merch'),
+      isBookingPage: path.startsWith('/booking'),
+    };
+  }
+
+  function applyPageActionVisibility() {
+    const { isMerchPage, isBookingPage } = getPageContext();
+    const showWishlist = isMerchPage;
+    const showCart = isMerchPage || isBookingPage;
+
+    document.querySelectorAll('#wishlistToggleBtn').forEach((btn) => {
+      btn.hidden = !showWishlist;
+      btn.style.display = showWishlist ? '' : 'none';
+    });
+
+    document.querySelectorAll('#cartToggleBtn').forEach((btn) => {
+      btn.hidden = !showCart;
+      btn.style.display = showCart ? '' : 'none';
+    });
+  }
+
   // --- 1. Active Link Detection ---
   function highlightActiveLink() {
     const path = window.location.pathname.toLowerCase();
@@ -237,11 +262,16 @@
       btn.addEventListener('click', function (e) {
         if (isBookingPage) {
           e.preventDefault();
-          if (typeof window.enterGuestBookingMode === 'function') {
+          if (typeof window.openBookNowServices === 'function') {
+            window.openBookNowServices({ scrollToServices: true });
+          } else if (typeof window.enterGuestBookingMode === 'function') {
             window.enterGuestBookingMode({ scrollToServices: true });
           } else {
             window.location.href = '/booking/?entry=guest';
           }
+        } else if (document.body.classList.contains('is-logged-in')) {
+          e.preventDefault();
+          window.location.href = '/booking/#services';
         }
       });
     });
@@ -415,8 +445,20 @@
 
   async function checkAuth() {
     try {
-      const res = await fetch('/api/auth/me', { credentials: 'include' });
+      const headers = {};
+      try {
+        const storedToken = localStorage.getItem('booking_portal_auth_token');
+        if (storedToken) {
+          headers.Authorization = `Bearer ${storedToken}`;
+        }
+      } catch {}
+      const res = await fetch('/api/auth/me', { credentials: 'include', headers });
       if (!res.ok) {
+        if (res.status === 401) {
+          try {
+            localStorage.removeItem('booking_portal_auth_token');
+          } catch {}
+        }
         resetAuthButtons();
         return;
       }
@@ -469,6 +511,7 @@
   // --- Initialization ---
   function init() {
     highlightActiveLink();
+    applyPageActionVisibility();
     updateBadges();
     bindDrawer();
     bindActions();
