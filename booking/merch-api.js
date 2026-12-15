@@ -6052,10 +6052,35 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       .sort((left, right) => String(right.registrationDate || right.lastOrder?.createdAt || '').localeCompare(String(left.registrationDate || left.lastOrder?.createdAt || '')))
       .slice(0, 5);
 
+    const parseMerchTimestampMs = (value) => {
+      if (value == null || value === '') return NaN;
+      if (value instanceof Date) return value.getTime();
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        return Math.abs(value) < 1e12 ? value * 1000 : value;
+      }
+      const raw = String(value).trim();
+      if (!raw) return NaN;
+      if (/^\d+(?:\.\d+)?$/.test(raw)) {
+        const num = Number(raw);
+        if (!Number.isFinite(num)) return NaN;
+        return Math.abs(num) < 1e12 ? num * 1000 : num;
+      }
+      if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+        return new Date(`${raw}T12:00:00+05:30`).getTime();
+      }
+      const normalized = raw.replace(' ', 'T');
+      return new Date(/(?:Z|[+\-]\d{2}:?\d{2})$/i.test(normalized) ? normalized : `${normalized}Z`).getTime();
+    };
+    const toCanonicalMerchIso = (value) => {
+      const ms = parseMerchTimestampMs(value);
+      return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+    };
+
     const notifications = [];
     const pushNotification = ({ id, type, title, message, time, read = false, ...extra }) => {
-      if (!time) return;
-      notifications.push({ id: String(id), type, title, message, time, read, ...extra });
+      const canonicalTime = toCanonicalMerchIso(time);
+      if (!canonicalTime) return;
+      notifications.push({ id: String(id), type, title, message, time: canonicalTime, read, ...extra });
     };
 
     const activeInventoryAlerts = syncInventoryAlerts();
@@ -6069,7 +6094,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         message: isZero
           ? `${alert.product_name} (${variantLabel || 'Default'}, SKU: ${alert.sku}) is sold out.`
           : `${alert.product_name} (${variantLabel || 'Default'}, SKU: ${alert.sku}) has only ${Number(alert.current_stock || 0)} units remaining.`,
-        time: alert.updated_at || alert.created_at || new Date().toISOString(),
+        time: alert.updated_at || alert.created_at || null,
         productId: alert.product_id,
         variantId: alert.variant_id,
         productName: alert.product_name,
@@ -6201,7 +6226,19 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       }
     }
 
-    notifications.sort((left, right) => new Date(right.time).getTime() - new Date(left.time).getTime());
+    notifications.sort((left, right) => {
+      const rightMs = parseMerchTimestampMs(right.time);
+      const leftMs = parseMerchTimestampMs(left.time);
+      const rightValid = Number.isFinite(rightMs);
+      const leftValid = Number.isFinite(leftMs);
+      if (rightValid && leftValid && rightMs !== leftMs) {
+        return rightMs - leftMs;
+      }
+      if (rightValid !== leftValid) {
+        return rightValid ? 1 : -1;
+      }
+      return Number(right.orderId || 0) - Number(left.orderId || 0);
+    });
 
     const orderItemStats = new Map();
     for (const order of allOrders) {
