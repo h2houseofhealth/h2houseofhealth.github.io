@@ -110,33 +110,7 @@
     <div class="grain" aria-hidden="true"></div>
 
     <main class="portal">
-      <header class="portal-header">
-        <h1 class="sr-only">H2 House of Health - House Bookings</h1>
-        <div class="top-actions" id="appArea" hidden>
-          <button id="profileBtn" class="profile-btn" type="button">
-            <span id="profileAvatar" class="profile-avatar"></span>
-            <span class="profile-meta">
-              <strong id="userName"></strong>
-              <span class="profile-badges">
-                <span class="role-chip" id="userRole"></span>
-                <span class="membership-badge" id="userMembershipBadge" hidden>&#9733; Member</span>
-              </span>
-            </span>
-          </button>
-          <button id="cartBtn" class="btn btn-secondary cart-btn user-only" type="button" aria-label="Cart">
-            <span class="cart-btn-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" focusable="false">
-                <path d="M4 5h2.2l1.6 8.4a1.4 1.4 0 0 0 1.38 1.16h7.6a1.4 1.4 0 0 0 1.35-1.03L19.6 8H7.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-                <circle cx="9.4" cy="19" r="1.05" fill="currentColor"/>
-                <circle cx="17" cy="19" r="1.05" fill="currentColor"/>
-              </svg>
-            </span>
-            <span class="cart-btn-text">Cart</span>
-            <span id="cartCount" class="cart-count" hidden>0</span>
-          </button>
-          <button id="logoutBtn" class="btn btn-secondary" type="button">Logout</button>
-        </div>
-      </header>
+      <h1 class="sr-only">H2 House of Health - House Bookings</h1>
 
       <div id="authShell" class="auth-shell" hidden>
         <div class="auth-hero" aria-hidden="true">
@@ -797,7 +771,11 @@
             <div class="membership-calendar-card" aria-label="Monthly calendar">
               <div class="membership-calendar-head">
                 <h4>Session Calendar</h4>
-                <span id="membershipCalendarMonth" class="membership-calendar-month"></span>
+                <div class="session-calendar-nav">
+                  <button id="membershipCalendarPrevBtn" class="session-calendar-nav-btn" type="button" aria-label="Previous month">&#8249;</button>
+                  <span id="membershipCalendarMonth" class="membership-calendar-month"></span>
+                  <button id="membershipCalendarNextBtn" class="session-calendar-nav-btn" type="button" aria-label="Next month">&#8250;</button>
+                </div>
               </div>
               <div class="membership-calendar-weekdays">
                 <span>Sun</span>
@@ -1054,7 +1032,11 @@
         <div id="myBookingsRemaining" class="my-bookings-calendar">
           <div class="panel-head">
             <h3>Session Calendar</h3>
-            <span id="myBookingsCalendarMonth" class="my-bookings-calendar-month"></span>
+            <div class="session-calendar-nav">
+              <button id="myBookingsCalendarPrevBtn" class="session-calendar-nav-btn" type="button" aria-label="Previous month">&#8249;</button>
+              <span id="myBookingsCalendarMonth" class="my-bookings-calendar-month"></span>
+              <button id="myBookingsCalendarNextBtn" class="session-calendar-nav-btn" type="button" aria-label="Next month">&#8250;</button>
+            </div>
           </div>
           <div class="my-bookings-calendar-weekdays">
             <span>Sun</span>
@@ -1564,9 +1546,12 @@
           </div>
         </div>
 
-        <div class="dialog-actions">
-          <button class="btn btn-secondary" type="button" id="cancelProfileBtn">Cancel</button>
-          <button class="btn btn-primary" type="submit">Save Profile</button>
+        <div class="dialog-actions dialog-actions--profile">
+          <button class="btn btn-secondary profile-logout-btn" type="button" id="logoutBtn">Logout</button>
+          <div class="dialog-actions__right">
+            <button class="btn btn-secondary" type="button" id="cancelProfileBtn">Cancel</button>
+            <button class="btn btn-primary" type="submit">Save Profile</button>
+          </div>
         </div>
         <p id="profileFormMessage" class="form-message" aria-live="polite"></p>
       </form>
