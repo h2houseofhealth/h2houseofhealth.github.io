@@ -471,6 +471,8 @@ const elements = {
   myBookingsUpcomingList: document.getElementById('myBookingsUpcomingList'),
   myBookingsUpcomingEmpty: document.getElementById('myBookingsUpcomingEmpty'),
   myBookingsCalendarMonth: document.getElementById('myBookingsCalendarMonth'),
+  myBookingsCalendarPrevBtn: document.getElementById('myBookingsCalendarPrevBtn'),
+  myBookingsCalendarNextBtn: document.getElementById('myBookingsCalendarNextBtn'),
   myBookingsCalendarGrid: document.getElementById('myBookingsCalendarGrid'),
   myBookingsCalendarDetails: document.getElementById('myBookingsCalendarDetails'),
   myBookingsScheduleLaterFooter: document.getElementById('myBookingsScheduleLaterFooter'),
@@ -527,6 +529,8 @@ const elements = {
   membershipUsageBar: document.getElementById('membershipUsageBar'),
   membershipUsageNote: document.getElementById('membershipUsageNote'),
   membershipCalendarMonth: document.getElementById('membershipCalendarMonth'),
+  membershipCalendarPrevBtn: document.getElementById('membershipCalendarPrevBtn'),
+  membershipCalendarNextBtn: document.getElementById('membershipCalendarNextBtn'),
   membershipCalendarGrid: document.getElementById('membershipCalendarGrid'),
   membershipCalendarDetails: document.getElementById('membershipCalendarDetails'),
   membershipScheduleLaterFooter: document.getElementById('membershipScheduleLaterFooter'),
@@ -1141,6 +1145,9 @@ async function bootstrap() {
         state.postLoginChoice = isCurrentUserMembershipActive() ? 'continue-member' : 'continue-non-member';
         state.activeUserTab = 'services';
         window.location.hash = '#services';
+        try {
+          window.history.replaceState({}, '', '/booking/#services');
+        } catch {}
       }
       if (state.user.role === 'user' && !initialTab) {
         state.membershipBrowseVisible = false;
@@ -1700,7 +1707,7 @@ function attachEvents() {
   document.querySelectorAll('#h2BookNowBtn').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
       e.preventDefault();
-      await enterGuestBookingMode({ scrollToServices: true });
+      await openBookNowServices({ scrollToServices: true });
     });
   });
   [elements.myBookingsFilterAll, elements.myBookingsFilterUpcoming, elements.myBookingsFilterCompleted, elements.myBookingsFilterScheduleLater]
@@ -1720,6 +1727,26 @@ function attachEvents() {
       elements.myBookingsFilterScheduleLater?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       elements.myBookingsFilterScheduleLater?.focus?.();
     });
+  });
+  elements.membershipCalendarPrevBtn?.addEventListener('click', () => {
+    state.membershipCalendarMonthOffset = Number(state.membershipCalendarMonthOffset || 0) - 1;
+    state.membershipCalendarSelectedDate = '';
+    renderMembershipCalendar(state.bookings || []);
+  });
+  elements.membershipCalendarNextBtn?.addEventListener('click', () => {
+    state.membershipCalendarMonthOffset = Number(state.membershipCalendarMonthOffset || 0) + 1;
+    state.membershipCalendarSelectedDate = '';
+    renderMembershipCalendar(state.bookings || []);
+  });
+  elements.myBookingsCalendarPrevBtn?.addEventListener('click', () => {
+    state.myBookingsCalendarMonthOffset = Number(state.myBookingsCalendarMonthOffset || 0) - 1;
+    state.myBookingsCalendarSelectedDate = '';
+    renderMyBookingsSessionTracking();
+  });
+  elements.myBookingsCalendarNextBtn?.addEventListener('click', () => {
+    state.myBookingsCalendarMonthOffset = Number(state.myBookingsCalendarMonthOffset || 0) + 1;
+    state.myBookingsCalendarSelectedDate = '';
+    renderMyBookingsSessionTracking();
   });
   elements.membershipScheduleLaterFooter?.addEventListener('click', () => {
     state.activeUserTab = 'bookings';
@@ -2952,12 +2979,19 @@ async function loadCurrentUser() {
   try {
     const result = await api('/api/auth/me');
     state.user = result.user;
+    state.isGuestUser = false;
     syncPostLoginChoiceWithMembership();
+    syncNavbarAuth(state.user);
   } catch (error) {
     state.user = null;
     syncNavbarAuth(null);
     if (Number(error?.status || 0) === 401) {
+      const hadToken = Boolean(getStoredAuthToken());
       storeAuthToken('');
+      if (hadToken) {
+        state.isGuestUser = false;
+        state.showAuthCard = true;
+      }
     }
   }
 }
@@ -3522,7 +3556,32 @@ function resetGuestCheckoutState() {
   };
 }
 
+async function openBookNowServices({ scrollToServices = true } = {}) {
+  if (state.user) {
+    state.isGuestUser = false;
+    state.showAuthCard = false;
+    if (state.user.role === 'user') {
+      state.postLoginChoice = isCurrentUserMembershipActive() ? 'continue-member' : 'continue-non-member';
+      state.activeUserTab = 'services';
+      window.location.hash = '#services';
+    }
+    render();
+    if (scrollToServices) {
+      requestAnimationFrame(() => {
+        elements.servicesSection?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+    return;
+  }
+  await enterGuestBookingMode({ scrollToServices });
+}
+window.openBookNowServices = openBookNowServices;
+
 async function enterGuestBookingMode({ scrollToServices = true } = {}) {
+  if (state.user) {
+    await openBookNowServices({ scrollToServices });
+    return;
+  }
   state.isGuestUser = true;
   state.user = null;
   state.authToken = null;
@@ -5762,9 +5821,11 @@ function handleProfileAvatarSelection() {
 
   profilePreviewObjectUrl = URL.createObjectURL(file);
   setProfilePreview(profilePreviewObjectUrl);
-  elements.profileAvatar.textContent = '';
-  elements.profileAvatar.style.backgroundImage = `url("${profilePreviewObjectUrl}")`;
-  elements.profileAvatar.classList.add('has-image');
+  if (elements.profileAvatar) {
+    elements.profileAvatar.textContent = '';
+    elements.profileAvatar.style.backgroundImage = `url("${profilePreviewObjectUrl}")`;
+    elements.profileAvatar.classList.add('has-image');
+  }
 }
 
 function clearProfilePreviewObjectUrl() {
@@ -8494,7 +8555,7 @@ function render() {
   document.body.classList.toggle('auth-mode', showAuthCard);
   if (elements.authShell) elements.authShell.hidden = !showAuthCard;
   elements.authCard.hidden = !showAuthCard;
-  elements.appArea.hidden = !isAppUser;
+  if (elements.appArea) elements.appArea.hidden = !isAppUser;
   renderMemberChoiceGateCta();
   syncNavbarAuth(state.user);
 
@@ -8546,8 +8607,12 @@ function render() {
     });
   }
 
-  elements.userName.textContent = isGuest ? 'Guest' : formatDisplayName(state.user?.name);
-  elements.userRole.textContent = isGuest ? 'Guest' : state.user?.role;
+  if (elements.userName) {
+    elements.userName.textContent = isGuest ? 'Guest' : formatDisplayName(state.user?.name);
+  }
+  if (elements.userRole) {
+    elements.userRole.textContent = isGuest ? 'Guest' : state.user?.role;
+  }
   renderProfileAvatar();
   renderProfileMembershipBadge();
   renderServicePanelContext();
@@ -11935,6 +12000,11 @@ function getMaxBookingIsoDate() {
   return `${year}-${month}-${day}`;
 }
 
+function getCalendarViewMonth(offsetMonths = 0) {
+  const today = new Date();
+  return new Date(today.getFullYear(), today.getMonth() + Number(offsetMonths || 0), 1);
+}
+
 function getCalendarMonthLabel(date) {
   return new Intl.DateTimeFormat(undefined, {
     month: 'long',
@@ -12006,21 +12076,21 @@ function renderMembershipCalendarDetails(dateKey, bookings) {
 function renderMembershipCalendar(bookings) {
   if (!elements.membershipCalendarGrid || !elements.membershipCalendarMonth) return;
   const today = new Date();
-  const year = today.getFullYear();
-  const monthIndex = today.getMonth();
-  elements.membershipCalendarMonth.textContent = getCalendarMonthLabel(today);
+  const viewDate = getCalendarViewMonth(state.membershipCalendarMonthOffset);
+  const year = viewDate.getFullYear();
+  const monthIndex = viewDate.getMonth();
+  elements.membershipCalendarMonth.textContent = getCalendarMonthLabel(viewDate);
 
   const firstOfMonth = new Date(year, monthIndex, 1);
   const startDay = firstOfMonth.getDay();
   const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
   const bookedByDate = buildBookingsByDate(bookings, year, monthIndex);
   const bookedDates = Array.from(bookedByDate.keys()).sort();
-  const todayKey = getCalendarDateKey(year, monthIndex, today.getDate());
-  if (!state.membershipCalendarSelectedDate || !state.membershipCalendarSelectedDate.startsWith(`${year}-`)) {
-    state.membershipCalendarSelectedDate = bookedDates[0] || todayKey;
-  }
-  if (!state.membershipCalendarSelectedDate.startsWith(`${year}-${String(monthIndex + 1).padStart(2, '0')}-`)) {
-    state.membershipCalendarSelectedDate = bookedDates[0] || todayKey;
+  const todayKey = getCalendarDateKey(today.getFullYear(), today.getMonth(), today.getDate());
+  const isCurrentMonth = year === today.getFullYear() && monthIndex === today.getMonth();
+  const defaultDateKey = isCurrentMonth ? todayKey : getCalendarDateKey(year, monthIndex, 1);
+  if (!state.membershipCalendarSelectedDate || !state.membershipCalendarSelectedDate.startsWith(`${year}-${String(monthIndex + 1).padStart(2, '0')}-`)) {
+    state.membershipCalendarSelectedDate = bookedDates[0] || defaultDateKey;
   }
 
   elements.membershipCalendarGrid.innerHTML = '';
@@ -13319,6 +13389,7 @@ async function activateMembershipWithPayment(plan, additionalPeople = 0, memberD
 }
 
 function renderProfileAvatar() {
+  if (!elements.profileAvatar) return;
   const initials = getInitials(state.user?.name || 'User');
   const avatarUrl = normalizeAvatarUrl(state.user?.avatarUrl || '');
   elements.profileAvatar.textContent = initials;
@@ -14862,36 +14933,43 @@ async function resendPaymentLinkForBooking(booking) {
 }
 
 function renderCartButtonState() {
-  if (!elements.cartBtn || !elements.cartCount) return;
   const isGuest = Boolean(state.isGuestUser && !state.user);
   const isUser = state.user?.role === 'user';
   const needsPostLoginChoice = isUser && !state.postLoginChoice && !isCurrentUserMembershipActive();
+  const navbarCartBadge = document.getElementById('cartBadge');
   if ((!isUser && !isGuest) || needsPostLoginChoice) {
-    elements.cartBtn.hidden = true;
-    elements.cartCount.hidden = true;
-    elements.cartBtn.classList.remove('has-items');
-    elements.cartBtn.classList.remove('is-active');
+    if (elements.cartBtn) {
+      elements.cartBtn.hidden = true;
+      elements.cartBtn.classList.remove('has-items');
+      elements.cartBtn.classList.remove('is-active');
+    }
+    if (elements.cartCount) elements.cartCount.hidden = true;
+    if (navbarCartBadge) {
+      navbarCartBadge.textContent = '0';
+      navbarCartBadge.setAttribute('hidden', '');
+    }
     return;
   }
 
   const count = getUserCartUnitCount(isGuest ? getGuestCartBookings() : state.bookings || []);
-  elements.cartBtn.hidden = false;
-  elements.cartBtn.classList.toggle('has-items', count > 0);
-  elements.cartBtn.classList.toggle('is-active', (state.activeUserTab || 'services') === 'cart');
-  if (count > 0) {
-    elements.cartCount.hidden = false;
-    elements.cartCount.textContent = count > 99 ? '99+' : String(count);
-  } else {
-    elements.cartCount.hidden = true;
-    elements.cartCount.textContent = '0';
+  if (elements.cartBtn && elements.cartCount) {
+    elements.cartBtn.hidden = false;
+    elements.cartBtn.classList.toggle('has-items', count > 0);
+    elements.cartBtn.classList.toggle('is-active', (state.activeUserTab || 'services') === 'cart');
+    if (count > 0) {
+      elements.cartCount.hidden = false;
+      elements.cartCount.textContent = count > 99 ? '99+' : String(count);
+    } else {
+      elements.cartCount.hidden = true;
+      elements.cartCount.textContent = '0';
+    }
+    elements.cartBtn.setAttribute('aria-label', count > 0 ? `Cart, ${count} item${count === 1 ? '' : 's'}` : 'Cart');
   }
-  elements.cartBtn.setAttribute('aria-label', count > 0 ? `Cart, ${count} item${count === 1 ? '' : 's'}` : 'Cart');
   if (elements.userTabCart) {
     elements.userTabCart.textContent = count > 0 ? `Cart (${count})` : 'Cart';
   }
 
   // Sync navbar cart badge when on booking page
-  const navbarCartBadge = document.getElementById('cartBadge');
   if (navbarCartBadge) {
     navbarCartBadge.textContent = count > 99 ? '99+' : String(count);
     if (count > 0) {
@@ -17662,19 +17740,22 @@ function renderMyBookingsSessionTracking() {
   // Calendar
   if (elements.myBookingsCalendarGrid && elements.myBookingsCalendarMonth) {
     const today = new Date();
-    const year = today.getFullYear();
-    const monthIndex = today.getMonth();
-    elements.myBookingsCalendarMonth.textContent = getCalendarMonthLabel(today);
+    const viewDate = getCalendarViewMonth(state.myBookingsCalendarMonthOffset);
+    const year = viewDate.getFullYear();
+    const monthIndex = viewDate.getMonth();
+    elements.myBookingsCalendarMonth.textContent = getCalendarMonthLabel(viewDate);
 
     const firstOfMonth = new Date(year, monthIndex, 1);
     const startDay = firstOfMonth.getDay();
     const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
     const bookedByDate = buildBookingsByDate(hydrogenBookings, year, monthIndex);
-    const todayKey2 = getCalendarDateKey(year, monthIndex, today.getDate());
+    const todayKey2 = getCalendarDateKey(today.getFullYear(), today.getMonth(), today.getDate());
+    const isCurrentMonth2 = year === today.getFullYear() && monthIndex === today.getMonth();
+    const defaultDateKey2 = isCurrentMonth2 ? todayKey2 : getCalendarDateKey(year, monthIndex, 1);
 
     if (!state.myBookingsCalendarSelectedDate || !state.myBookingsCalendarSelectedDate.startsWith(`${year}-${String(monthIndex + 1).padStart(2, '0')}-`)) {
       const bookedDates = Array.from(bookedByDate.keys()).sort();
-      state.myBookingsCalendarSelectedDate = bookedDates[0] || todayKey2;
+      state.myBookingsCalendarSelectedDate = bookedDates[0] || defaultDateKey2;
     }
 
     elements.myBookingsCalendarGrid.innerHTML = '';
