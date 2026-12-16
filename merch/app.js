@@ -2291,11 +2291,7 @@ function getWishlistProductPrice(item) {
     }
 
     if (state.currentView === 'checkout') {
-      const exploreContainer = els.checkoutPage?.querySelector('#checkoutExploreProducts');
-      if (exploreContainer) {
-        exploreContainer.innerHTML = renderCheckoutExploreProducts();
-        bindCheckoutExploreEvents();
-      }
+      renderCheckoutPage();
     }
   }
 
@@ -2708,12 +2704,12 @@ function getWishlistProductPrice(item) {
   }
 
   const CURRENCY_META = {
-    INR: { symbol: '₹', locale: 'en-IN', label: '₹ INR' },
-    USD: { symbol: '$', locale: 'en-US', label: '$ USD' },
-    AED: { symbol: 'د.إ ', locale: 'en-AE', label: 'AED' },
-    GBP: { symbol: '£', locale: 'en-GB', label: '£ GBP' },
-    SGD: { symbol: 'S$', locale: 'en-SG', label: 'S$ SGD' },
-    AUD: { symbol: 'A$', locale: 'en-AU', label: 'A$ AUD' },
+    INR: { symbol: '₹', locale: 'en-IN', label: '₹ INR', fullName: 'Indian Rupee' },
+    USD: { symbol: '$', locale: 'en-US', label: '$ USD', fullName: 'US Dollar' },
+    AED: { symbol: 'د.إ ', locale: 'en-AE', label: 'د.إ AED', fullName: 'UAE Dirham' },
+    GBP: { symbol: '£', locale: 'en-GB', label: '£ GBP', fullName: 'British Pound' },
+    SGD: { symbol: 'S$', locale: 'en-SG', label: 'S$ SGD', fullName: 'Singapore Dollar' },
+    AUD: { symbol: 'A$', locale: 'en-AU', label: 'A$ AUD', fullName: 'Australian Dollar' },
   };
 
   function convertInrToSelectedCurrency(amountInr) {
@@ -7420,9 +7416,13 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     const bundleDef = getMerchBundleDefinition();
     const hasBundle = bundleDef && bundleDef.products && bundleDef.products.length === 2 && bundleDef.available;
 
+    const isHoodieProduct = (p) => String(p?.category || '').trim().toLowerCase() === 'hoodies'
+      || /hoodie/i.test(String(p?.slug || p?.name || ''));
+
     const bundleProductIds = hasBundle ? new Set(bundleDef.products.map((p) => Number(p.id))) : new Set();
     const cartProductIds = new Set(state.cart.map((item) => Number(item.productId)));
     const promoProducts = (state.products || []).filter((product) => {
+      if (isHoodieProduct(product)) return false;
       if (cartProductIds.has(Number(product.id))) return false;
       if (bundleProductIds.has(Number(product.id))) return false;
       const activeVariants = (product.variants || []).filter((v) => Number(v.stock || 0) > 0);
@@ -7435,12 +7435,22 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       return Boolean(originalPrice && originalPrice > effectivePrice);
     });
 
-    if (!hasBundle && !promoProducts.length) return '';
-
     const comboProduct = getBottleMistComboProduct();
     const comboVariant = comboProduct ? getDefaultPurchasableVariant(comboProduct) : null;
     const isBundleInOrder = Boolean(getActiveBundleInfo())
       || Boolean(comboProduct && state.cart.some((item) => Number(item.productId) === Number(comboProduct.id)));
+
+    const activeCatalogProducts = (state.products || []).filter((product) => {
+      if (isHoodieProduct(product)) return false;
+      if (hasBundle && comboProduct && Number(product.id) === Number(comboProduct.id)) return false;
+      const activeVariants = (product.variants || []).filter((v) => Number(v.isActive ?? v.is_active ?? 1) === 1 && !v.deletedAt);
+      return activeVariants.length > 0;
+    });
+    const promoProductIds = new Set(promoProducts.map((p) => Number(p.id)));
+    const remainingExploreProducts = activeCatalogProducts.filter((p) => !promoProductIds.has(Number(p.id)));
+    const consolidatedProducts = [...promoProducts, ...remainingExploreProducts];
+
+    if (!hasBundle && !consolidatedProducts.length) return '';
 
     let bundleCardHtml = '';
     if (hasBundle) {
@@ -7502,38 +7512,55 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       `;
     }
 
-    const promoCardsHtml = promoProducts.map((product) => {
-      const variant = product.variants.find((v) => Number(v.stock || 0) > 0) || product.variants[0];
-      const offerInfo = variant ? getVariantOfferDetails(variant, product) : null;
-      const effectivePrice = offerInfo ? offerInfo.offerPrice : Number(variant?.price || product.price || 0);
-      const originalPrice = offerInfo ? offerInfo.originalPrice : (product.basePrice && product.basePrice > effectivePrice ? product.basePrice : null);
-      const discountLabel = offerInfo?.discountLabel || `${Math.round(((originalPrice - effectivePrice) / originalPrice) * 100)}% OFF`;
-      const imageUrl = variant?.imageUrl || product.imageUrl || product.image || (Array.isArray(product.images) && product.images[0]) || FALLBACK_PRODUCT_IMAGE;
+    let variantCardCount = 0;
+    const productCardsHtml = consolidatedProducts.flatMap((product) => {
+      const activeVariants = (product.variants || []).filter((v) => Number(v.isActive ?? v.is_active ?? 1) === 1 && !v.deletedAt);
+      if (!activeVariants.length) return [];
+      return activeVariants.map((variant) => {
+        variantCardCount += 1;
+        const offerInfo = getVariantOfferDetails(variant, product);
+        const effectivePrice = offerInfo ? offerInfo.offerPrice : Number(variant.price || product.basePrice || 0);
+        const originalPrice = offerInfo
+          ? offerInfo.originalPrice
+          : (product.basePrice && Number(product.basePrice) > effectivePrice ? Number(product.basePrice) : null);
+        const discountLabel = offerInfo?.discountLabel
+          || (originalPrice && originalPrice > effectivePrice
+            ? `${Math.round(((originalPrice - effectivePrice) / originalPrice) * 100)}% OFF`
+            : '');
+        const imageUrl = getVariantImageUrl(variant, product) || product.images?.[0] || FALLBACK_PRODUCT_IMAGE;
+        const inStock = Number(variant.stock || 0) > 0;
+        const variantLabel = formatVariantDropdownLabel(variant);
+        const catText = variantLabel ? `${product.category || 'Wellness'} · ${variantLabel}` : (product.category || 'Wellness');
 
-      return `
-        <div class="checkout-rec-card">
-          <div class="checkout-rec-card__image-box">
-            <span class="checkout-rec-card__badge">${escapeHtml(discountLabel)}</span>
-            <img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(product.name)}" loading="lazy" />
-          </div>
-          <div class="checkout-rec-card__body">
-            <strong class="checkout-rec-card__name" title="${escapeHtml(product.name)}">${escapeHtml(product.name)}</strong>
-            <div class="checkout-rec-card__pricing">
-              <span class="checkout-rec-card__price">${formatCheckoutMoney(effectivePrice)}</span>
-              <span class="checkout-rec-card__original">${formatCheckoutMoney(originalPrice)}</span>
+        return `
+          <article class="checkout-explore-card checkout-explore-card--compact" data-explore-product-id="${product.id}" data-explore-variant-id="${variant.id}" tabindex="0" role="button" aria-label="View ${escapeHtml(product.name)}${variantLabel ? ` - ${escapeHtml(variantLabel)}` : ''}">
+            <div class="checkout-explore-card__img-wrap">
+              ${discountLabel ? `<span class="checkout-explore-card__badge">${escapeHtml(discountLabel)}</span>` : ''}
+              <img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(product.name)}${variantLabel ? ` (${escapeHtml(variantLabel)})` : ''}" loading="lazy" />
             </div>
-            <button type="button" class="checkout-rec-card__add-btn" data-checkout-add-variant="${variant.id}" data-checkout-add-product="${product.id}" aria-label="Add ${escapeHtml(product.name)} to cart">
-              + ADD
-            </button>
-          </div>
-        </div>
-      `;
+            <div class="checkout-explore-card__body">
+              <span class="checkout-explore-card__cat">${escapeHtml(catText)}</span>
+              <h3 class="checkout-explore-card__title" title="${escapeHtml(product.name)}">${escapeHtml(product.name)}</h3>
+              <div class="checkout-explore-card__pricing">
+                <span class="checkout-explore-card__price">${formatCheckoutMoney(effectivePrice)}</span>
+                ${originalPrice && originalPrice > effectivePrice ? `<del class="checkout-explore-card__orig">${formatCheckoutMoney(originalPrice)}</del>` : ''}
+              </div>
+              <div class="checkout-explore-card__actions">
+                <button type="button" class="checkout-explore-card__view-btn" data-explore-view-product="${product.id}" data-explore-view-variant="${variant.id}">View</button>
+                <button type="button" class="checkout-explore-card__add-btn" data-checkout-explore-add-variant="${variant.id}" data-checkout-explore-add-product="${product.id}" ${inStock ? '' : 'disabled'}>
+                  ${inStock ? '+ Add' : 'Out of stock'}
+                </button>
+              </div>
+            </div>
+          </article>
+        `;
+      });
     }).join('');
 
-    const totalOfferCount = (hasBundle ? 1 : 0) + promoProducts.length;
+    const totalOfferCount = (hasBundle ? 1 : 0) + variantCardCount;
 
     return `
-      <div class="checkout-recommendations" aria-label="Best offers">
+      <div class="checkout-recommendations" id="checkoutBestOffersSection" aria-label="Best offers">
         <div class="checkout-recommendations__header">
           <div class="checkout-recommendations__title-wrap">
             <span class="checkout-recommendations__title">BEST OFFERS</span>
@@ -7546,87 +7573,10 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         <div class="checkout-recommendations__scroll-wrap">
           <div class="checkout-recommendations__track" id="checkoutRecTrack">
             ${bundleCardHtml}
-            ${promoCardsHtml}
+            ${productCardsHtml}
           </div>
         </div>
       </div>
-    `;
-  }
-
-  function renderCheckoutExploreProducts() {
-    const exploreProducts = (state.products || []).filter((product) => {
-      const activeVariants = (product.variants || []).filter((v) => Number(v.isActive ?? v.is_active ?? 1) === 1 && !v.deletedAt);
-      return activeVariants.length > 0;
-    });
-
-    if (!exploreProducts.length) return '';
-
-    const cardsHtml = exploreProducts.map((product) => {
-      const activeVariants = (product.variants || []).filter((v) => Number(v.isActive ?? v.is_active ?? 1) === 1 && !v.deletedAt);
-      const variant = getDefaultPurchasableVariant(product) || activeVariants[0];
-      if (!variant) return '';
-      const offerInfo = getVariantOfferDetails(variant, product);
-      const effectivePrice = offerInfo ? offerInfo.offerPrice : Number(variant.price || product.basePrice || 0);
-      const originalPrice = offerInfo
-        ? offerInfo.originalPrice
-        : (product.basePrice && Number(product.basePrice) > effectivePrice ? Number(product.basePrice) : null);
-      const discountLabel = offerInfo?.discountLabel
-        || (originalPrice && originalPrice > effectivePrice
-          ? `${Math.round(((originalPrice - effectivePrice) / originalPrice) * 100)}% OFF`
-          : '');
-      const imageUrl = getVariantImageUrl(variant, product) || product.images?.[0] || FALLBACK_PRODUCT_IMAGE;
-      const inStock = Number(variant.stock || 0) > 0;
-      const variantLabel = formatVariantDropdownLabel(variant);
-
-      return `
-        <article class="checkout-explore-card" data-explore-product-id="${product.id}" data-explore-variant-id="${variant.id}" tabindex="0" role="button" aria-label="View ${escapeHtml(product.name)}">
-          <div class="checkout-explore-card__img-wrap">
-            ${discountLabel ? `<span class="checkout-explore-card__badge">${escapeHtml(discountLabel)}</span>` : ''}
-            <img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(product.name)}" loading="lazy" />
-          </div>
-          <div class="checkout-explore-card__body">
-            <span class="checkout-explore-card__cat">${escapeHtml(product.category || variantLabel || 'Wellness')}</span>
-            <h3 class="checkout-explore-card__title" title="${escapeHtml(product.name)}">${escapeHtml(product.name)}</h3>
-            <div class="checkout-explore-card__pricing">
-              <span class="checkout-explore-card__price">${formatCheckoutMoney(effectivePrice)}</span>
-              ${originalPrice && originalPrice > effectivePrice ? `<del class="checkout-explore-card__orig">${formatCheckoutMoney(originalPrice)}</del>` : ''}
-            </div>
-            <div class="checkout-explore-card__actions">
-              <button type="button" class="checkout-explore-card__view-btn" data-explore-view-product="${product.id}" data-explore-view-variant="${variant.id}">View</button>
-              <button type="button" class="checkout-explore-card__add-btn" data-checkout-explore-add-variant="${variant.id}" data-checkout-explore-add-product="${product.id}" ${inStock ? '' : 'disabled'}>
-                ${inStock ? '+ Add' : 'Out of stock'}
-              </button>
-            </div>
-          </div>
-        </article>
-      `;
-    }).join('');
-
-    // Repeat cards inside each group so a single group always exceeds the widest desktop viewport (1440px+)
-    const repeatCount = Math.max(1, Math.ceil(8 / exploreProducts.length));
-    const groupCardsHtml = cardsHtml.repeat(repeatCount);
-    const totalCardsPerGroup = exploreProducts.length * repeatCount;
-    const durationSec = Math.max(24, totalCardsPerGroup * 4.5);
-
-    return `
-      <section class="checkout-explore" aria-label="Explore products">
-        <div class="checkout-explore__header">
-          <div>
-            <h2 class="checkout-explore__title">Explore Products</h2>
-            <p class="checkout-explore__subtitle">Browse our wellness collection or add items to your order</p>
-          </div>
-        </div>
-        <div class="checkout-explore__marquee-wrap">
-          <div class="checkout-explore__track" style="--checkout-explore-duration: ${durationSec}s;">
-            <div class="checkout-explore__group">
-              ${groupCardsHtml}
-            </div>
-            <div class="checkout-explore__group" aria-hidden="true">
-              ${groupCardsHtml}
-            </div>
-          </div>
-        </div>
-      </section>
     `;
   }
 
@@ -8012,9 +7962,36 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     `;
     }).join('');
 
+    const currentCurrency = CURRENCY_META[state.currency] ? state.currency : 'INR';
+    const currentCurrencyMeta = CURRENCY_META[currentCurrency];
+    const supportedCurrencies = (state.currencyConfig?.supportedCurrencies || ['INR', 'USD', 'AED', 'GBP', 'SGD', 'AUD'])
+      .filter((code) => Boolean(CURRENCY_META[code]));
+
     return `
       <aside class="shopify-summary" aria-label="Order summary">
-        <h2>Order Summary</h2>
+        <div class="shopify-summary__header">
+          <h2>Order Summary</h2>
+          <div class="checkout-currency-dropdown" id="checkoutCurrencyDropdown">
+            <button type="button" class="checkout-currency-trigger" id="checkoutCurrencyTrigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Select display currency">
+              <span class="checkout-currency-trigger__code">${escapeHtml(currentCurrencyMeta.label)}</span>
+              <svg class="checkout-currency-trigger__chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+            <div class="checkout-currency-menu" id="checkoutCurrencyMenu" role="listbox" aria-label="Currency options" hidden>
+              ${supportedCurrencies.map((code) => {
+                const meta = CURRENCY_META[code];
+                const isActive = currentCurrency === code;
+                return `
+                  <button type="button" role="option" aria-selected="${isActive ? 'true' : 'false'}" class="checkout-currency-option ${isActive ? 'is-active' : ''}" data-currency="${escapeHtml(code)}">
+                    <span class="checkout-currency-option__text"><strong>${escapeHtml(meta.label)}</strong> – ${escapeHtml(meta.fullName)}</span>
+                    ${isActive ? '<span class="checkout-currency-option__check" aria-hidden="true">✓</span>' : ''}
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        </div>
         <div class="shopify-summary-products">
           ${bundleHtml}
           ${individualItemsHtml}
@@ -8184,20 +8161,10 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
           `;
         })()}
 
-        <div class="checkout-currency-selector" aria-label="Select display currency">
-          <span class="checkout-currency-label">Currency</span>
-          <div class="currency-toggle-group">
-            ${(state.currencyConfig?.supportedCurrencies || ['INR', 'USD', 'AED', 'GBP', 'SGD', 'AUD']).map((code) => {
-              const meta = CURRENCY_META[code] || { label: code };
-              return `<button type="button" class="currency-toggle-btn ${state.currency === code ? 'is-active' : ''}" data-currency="${escapeHtml(code)}">${escapeHtml(meta.label)}</button>`;
-            }).join('')}
-          </div>
-        </div>
-
         <div class="shopify-total">
           <span>Total</span>
           <strong><small>${state.currency || 'INR'}</small> ${formatCheckoutMoney(totals.total)}</strong>
-          ${state.currency && state.currency !== 'INR' ? `<p class="shopify-total__fx">${state.currency === 'USD' ? `Approx. ${formatCheckoutMoney(totals.total)} USD · Base ₹${Number(totals.total).toLocaleString('en-IN')}` : `Approx. ${formatCheckoutMoney(totals.total)} ${escapeHtml(state.currency)} · Charged in INR (₹${Number(totals.total).toLocaleString('en-IN')})`}</p>` : ''}
+          ${state.currency && state.currency !== 'INR' ? `<p class="shopify-total__fx">${state.currency === 'USD' ? `Approx. ${formatCheckoutMoney(totals.total)} USD · Base ₹${Number(totals.total).toLocaleString('en-IN')}` : `Approx. ${formatCheckoutMoney(totals.total)} ${escapeHtml(state.currency)} · Final payment will be charged in INR (₹${Number(totals.total).toLocaleString('en-IN')})`}</p>` : ''}
         </div>
 
         <div class="shopify-trust">
@@ -8286,7 +8253,6 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
           </div>
         </form>
       </div>
-      <div id="checkoutExploreProducts">${renderCheckoutExploreProducts()}</div>
     `;
     bindCheckoutPageEvents();
   }
@@ -8347,10 +8313,30 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       state.checkoutDraft = getCheckoutDraftFromForm(form);
       renderCheckoutPage();
     });
-    els.checkoutPage?.querySelectorAll('.currency-toggle-btn').forEach((btn) => {
+    const currencyDropdown = els.checkoutPage?.querySelector('#checkoutCurrencyDropdown');
+    const currencyTrigger = els.checkoutPage?.querySelector('#checkoutCurrencyTrigger');
+    const currencyMenu = els.checkoutPage?.querySelector('#checkoutCurrencyMenu');
+    const closeCurrencyMenu = () => {
+      if (!currencyMenu || !currencyTrigger || !currencyDropdown) return;
+      currencyMenu.hidden = true;
+      currencyTrigger.setAttribute('aria-expanded', 'false');
+      currencyDropdown.classList.remove('is-open');
+    };
+    currencyTrigger?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!currencyMenu) return;
+      const willOpen = currencyMenu.hidden;
+      currencyMenu.hidden = !willOpen;
+      currencyTrigger.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      currencyDropdown?.classList.toggle('is-open', willOpen);
+    });
+    els.checkoutPage?.querySelectorAll('.checkout-currency-option').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
+        e.stopPropagation();
         const curr = String(btn.dataset.currency || '').toUpperCase();
+        closeCurrencyMenu();
         if (curr && CURRENCY_META[curr]) {
           state.currency = curr;
           try { localStorage.setItem('h2_currency', curr); } catch {}
@@ -8358,6 +8344,31 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         }
       });
     });
+    if (!window.__h2CurrencyDropdownOutsideBound) {
+      window.__h2CurrencyDropdownOutsideBound = true;
+      document.addEventListener('click', (e) => {
+        const activeDropdown = document.getElementById('checkoutCurrencyDropdown');
+        const activeMenu = document.getElementById('checkoutCurrencyMenu');
+        const activeTrigger = document.getElementById('checkoutCurrencyTrigger');
+        if (!activeDropdown || !activeMenu || activeMenu.hidden) return;
+        if (!activeDropdown.contains(e.target)) {
+          activeMenu.hidden = true;
+          activeTrigger?.setAttribute('aria-expanded', 'false');
+          activeDropdown.classList.remove('is-open');
+        }
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        const activeDropdown = document.getElementById('checkoutCurrencyDropdown');
+        const activeMenu = document.getElementById('checkoutCurrencyMenu');
+        const activeTrigger = document.getElementById('checkoutCurrencyTrigger');
+        if (activeMenu && !activeMenu.hidden) {
+          activeMenu.hidden = true;
+          activeTrigger?.setAttribute('aria-expanded', 'false');
+          activeDropdown?.classList.remove('is-open');
+        }
+      });
+    }
     form.addEventListener('submit', handleCheckoutPageSubmit);
     els.checkoutPage?.querySelector('#checkoutAddMoreProductsBtn')?.addEventListener('click', (e) => {
       e.preventDefault();
@@ -8632,18 +8643,47 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       updateNav();
 
       prevBtn?.addEventListener('click', () => {
-        track.scrollBy({ left: -180, behavior: 'smooth' });
+        track.scrollBy({ left: -200, behavior: 'smooth' });
       });
       nextBtn?.addEventListener('click', () => {
-        track.scrollBy({ left: 180, behavior: 'smooth' });
+        track.scrollBy({ left: 200, behavior: 'smooth' });
       });
+
+      if (window.__h2BestOffersAutoScrollTimer) {
+        clearInterval(window.__h2BestOffersAutoScrollTimer);
+        window.__h2BestOffersAutoScrollTimer = null;
+      }
+      let autoScrollPaused = false;
+      const pauseAutoScroll = () => { autoScrollPaused = true; };
+      const resumeAutoScroll = () => { autoScrollPaused = false; };
+      track.addEventListener('mouseenter', pauseAutoScroll);
+      track.addEventListener('mouseleave', resumeAutoScroll);
+      track.addEventListener('focusin', pauseAutoScroll);
+      track.addEventListener('focusout', resumeAutoScroll);
+      track.addEventListener('touchstart', pauseAutoScroll, { passive: true });
+      track.addEventListener('touchend', resumeAutoScroll, { passive: true });
+
+      window.__h2BestOffersAutoScrollTimer = setInterval(() => {
+        if (!document.body.contains(track)) {
+          clearInterval(window.__h2BestOffersAutoScrollTimer);
+          window.__h2BestOffersAutoScrollTimer = null;
+          return;
+        }
+        if (autoScrollPaused || track.scrollWidth <= track.clientWidth + 5) return;
+        const atEnd = track.scrollLeft + track.clientWidth >= track.scrollWidth - 5;
+        if (atEnd) {
+          track.scrollTo({ left: 0, behavior: 'smooth' });
+        } else {
+          track.scrollBy({ left: 200, behavior: 'smooth' });
+        }
+      }, 2800);
     }
 
     bindCheckoutExploreEvents();
   }
 
   function bindCheckoutExploreEvents() {
-    const exploreContainer = els.checkoutPage?.querySelector('#checkoutExploreProducts');
+    const exploreContainer = els.checkoutPage?.querySelector('#checkoutBestOffersSection');
     if (!exploreContainer) return;
 
     exploreContainer.querySelectorAll('.checkout-explore-card').forEach((card) => {
