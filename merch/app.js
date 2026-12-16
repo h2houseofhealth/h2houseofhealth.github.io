@@ -7416,9 +7416,13 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     const bundleDef = getMerchBundleDefinition();
     const hasBundle = bundleDef && bundleDef.products && bundleDef.products.length === 2 && bundleDef.available;
 
+    const isHoodieProduct = (p) => String(p?.category || '').trim().toLowerCase() === 'hoodies'
+      || /hoodie/i.test(String(p?.slug || p?.name || ''));
+
     const bundleProductIds = hasBundle ? new Set(bundleDef.products.map((p) => Number(p.id))) : new Set();
     const cartProductIds = new Set(state.cart.map((item) => Number(item.productId)));
     const promoProducts = (state.products || []).filter((product) => {
+      if (isHoodieProduct(product)) return false;
       if (cartProductIds.has(Number(product.id))) return false;
       if (bundleProductIds.has(Number(product.id))) return false;
       const activeVariants = (product.variants || []).filter((v) => Number(v.stock || 0) > 0);
@@ -7437,6 +7441,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       || Boolean(comboProduct && state.cart.some((item) => Number(item.productId) === Number(comboProduct.id)));
 
     const activeCatalogProducts = (state.products || []).filter((product) => {
+      if (isHoodieProduct(product)) return false;
       if (hasBundle && comboProduct && Number(product.id) === Number(comboProduct.id)) return false;
       const activeVariants = (product.variants || []).filter((v) => Number(v.isActive ?? v.is_active ?? 1) === 1 && !v.deletedAt);
       return activeVariants.length > 0;
@@ -8638,11 +8643,40 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       updateNav();
 
       prevBtn?.addEventListener('click', () => {
-        track.scrollBy({ left: -180, behavior: 'smooth' });
+        track.scrollBy({ left: -200, behavior: 'smooth' });
       });
       nextBtn?.addEventListener('click', () => {
-        track.scrollBy({ left: 180, behavior: 'smooth' });
+        track.scrollBy({ left: 200, behavior: 'smooth' });
       });
+
+      if (window.__h2BestOffersAutoScrollTimer) {
+        clearInterval(window.__h2BestOffersAutoScrollTimer);
+        window.__h2BestOffersAutoScrollTimer = null;
+      }
+      let autoScrollPaused = false;
+      const pauseAutoScroll = () => { autoScrollPaused = true; };
+      const resumeAutoScroll = () => { autoScrollPaused = false; };
+      track.addEventListener('mouseenter', pauseAutoScroll);
+      track.addEventListener('mouseleave', resumeAutoScroll);
+      track.addEventListener('focusin', pauseAutoScroll);
+      track.addEventListener('focusout', resumeAutoScroll);
+      track.addEventListener('touchstart', pauseAutoScroll, { passive: true });
+      track.addEventListener('touchend', resumeAutoScroll, { passive: true });
+
+      window.__h2BestOffersAutoScrollTimer = setInterval(() => {
+        if (!document.body.contains(track)) {
+          clearInterval(window.__h2BestOffersAutoScrollTimer);
+          window.__h2BestOffersAutoScrollTimer = null;
+          return;
+        }
+        if (autoScrollPaused || track.scrollWidth <= track.clientWidth + 5) return;
+        const atEnd = track.scrollLeft + track.clientWidth >= track.scrollWidth - 5;
+        if (atEnd) {
+          track.scrollTo({ left: 0, behavior: 'smooth' });
+        } else {
+          track.scrollBy({ left: 200, behavior: 'smooth' });
+        }
+      }, 2800);
     }
 
     bindCheckoutExploreEvents();
