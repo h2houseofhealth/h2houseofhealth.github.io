@@ -9170,58 +9170,118 @@ body.merch-page:not(.merch-admin-page) .merch-offer-card--hoodie .merch-offer-ca
 }
 
 
-/* Currency Selector Component */
-.checkout-currency-selector {
+/* Compact Checkout Currency Dropdown */
+.shopify-summary__header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.65rem 0.9rem;
-  background: rgba(255, 255, 255, 0.9);
-  border: 1px solid rgba(200, 101, 45, 0.22);
-  border-radius: 10px;
   margin-bottom: 1rem;
 }
 
-.checkout-currency-label {
-  font-size: 0.8rem;
-  font-weight: 700;
-  color: var(--primary-dark, #3b281f);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+.shopify-summary__header h2 {
+  margin: 0;
 }
 
-.currency-toggle-group {
+.checkout-currency-dropdown {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.checkout-currency-trigger {
   display: inline-flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  background: rgba(200, 101, 45, 0.08);
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.38rem 0.72rem;
+  background: rgba(174, 84, 49, 0.07);
+  border: 1px solid rgba(174, 84, 49, 0.22);
   border-radius: 8px;
-  padding: 3px;
-  gap: 3px;
-}
-
-.currency-toggle-btn {
-  border: none;
-  background: transparent;
-  padding: 0.35rem 0.75rem;
   font-size: 0.82rem;
   font-weight: 600;
-  color: #7b6256;
-  border-radius: 6px;
+  color: #3b281f;
   cursor: pointer;
-  transition: all 0.15s ease-in-out;
   line-height: 1.2;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.currency-toggle-btn:hover {
-  color: #2b2523;
+.checkout-currency-trigger:hover,
+.checkout-currency-dropdown.is-open .checkout-currency-trigger {
+  background: rgba(174, 84, 49, 0.12);
+  border-color: #AE5431;
 }
 
-.currency-toggle-btn.is-active {
-  background: #c8652d;
-  color: #ffffff;
-  box-shadow: 0 1px 3px rgba(200, 101, 45, 0.25);
+.checkout-currency-trigger:focus-visible {
+  outline: 2px solid #AE5431;
+  outline-offset: 2px;
+}
+
+.checkout-currency-trigger__chevron {
+  width: 14px;
+  height: 14px;
+  color: #AE5431;
+  transition: transform 0.15s ease;
+}
+
+.checkout-currency-dropdown.is-open .checkout-currency-trigger__chevron {
+  transform: rotate(180deg);
+}
+
+.checkout-currency-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 230px;
+  background: #ffffff;
+  border: 1px solid rgba(59, 40, 31, 0.12);
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(34, 24, 18, 0.14);
+  padding: 0.35rem;
+  z-index: 40;
+}
+
+.checkout-currency-menu[hidden] {
+  display: none;
+}
+
+.checkout-currency-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.5rem 0.65rem;
+  border: none;
+  background: transparent;
+  border-radius: 7px;
+  text-align: left;
+  font-size: 0.82rem;
+  color: #3b281f;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.checkout-currency-option__text {
+  white-space: nowrap;
+}
+
+.checkout-currency-option__text strong {
+  font-weight: 700;
+}
+
+.checkout-currency-option:hover {
+  background: rgba(174, 84, 49, 0.08);
+}
+
+.checkout-currency-option.is-active {
+  background: rgba(174, 84, 49, 0.12);
+  color: #AE5431;
+  font-weight: 600;
+}
+
+.checkout-currency-option__check {
+  color: #AE5431;
+  font-weight: 700;
+  font-size: 0.85rem;
 }
 
 /* ───────────────────────────────────────────────────────────

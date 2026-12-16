@@ -2704,12 +2704,12 @@ function getWishlistProductPrice(item) {
   }
 
   const CURRENCY_META = {
-    INR: { symbol: '₹', locale: 'en-IN', label: '₹ INR' },
-    USD: { symbol: '$', locale: 'en-US', label: '$ USD' },
-    AED: { symbol: 'د.إ ', locale: 'en-AE', label: 'AED' },
-    GBP: { symbol: '£', locale: 'en-GB', label: '£ GBP' },
-    SGD: { symbol: 'S$', locale: 'en-SG', label: 'S$ SGD' },
-    AUD: { symbol: 'A$', locale: 'en-AU', label: 'A$ AUD' },
+    INR: { symbol: '₹', locale: 'en-IN', label: '₹ INR', fullName: 'Indian Rupee' },
+    USD: { symbol: '$', locale: 'en-US', label: '$ USD', fullName: 'US Dollar' },
+    AED: { symbol: 'د.إ ', locale: 'en-AE', label: 'د.إ AED', fullName: 'UAE Dirham' },
+    GBP: { symbol: '£', locale: 'en-GB', label: '£ GBP', fullName: 'British Pound' },
+    SGD: { symbol: 'S$', locale: 'en-SG', label: 'S$ SGD', fullName: 'Singapore Dollar' },
+    AUD: { symbol: 'A$', locale: 'en-AU', label: 'A$ AUD', fullName: 'Australian Dollar' },
   };
 
   function convertInrToSelectedCurrency(amountInr) {
@@ -7953,9 +7953,36 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     `;
     }).join('');
 
+    const currentCurrency = CURRENCY_META[state.currency] ? state.currency : 'INR';
+    const currentCurrencyMeta = CURRENCY_META[currentCurrency];
+    const supportedCurrencies = (state.currencyConfig?.supportedCurrencies || ['INR', 'USD', 'AED', 'GBP', 'SGD', 'AUD'])
+      .filter((code) => Boolean(CURRENCY_META[code]));
+
     return `
       <aside class="shopify-summary" aria-label="Order summary">
-        <h2>Order Summary</h2>
+        <div class="shopify-summary__header">
+          <h2>Order Summary</h2>
+          <div class="checkout-currency-dropdown" id="checkoutCurrencyDropdown">
+            <button type="button" class="checkout-currency-trigger" id="checkoutCurrencyTrigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Select display currency">
+              <span class="checkout-currency-trigger__code">${escapeHtml(currentCurrencyMeta.label)}</span>
+              <svg class="checkout-currency-trigger__chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+            <div class="checkout-currency-menu" id="checkoutCurrencyMenu" role="listbox" aria-label="Currency options" hidden>
+              ${supportedCurrencies.map((code) => {
+                const meta = CURRENCY_META[code];
+                const isActive = currentCurrency === code;
+                return `
+                  <button type="button" role="option" aria-selected="${isActive ? 'true' : 'false'}" class="checkout-currency-option ${isActive ? 'is-active' : ''}" data-currency="${escapeHtml(code)}">
+                    <span class="checkout-currency-option__text"><strong>${escapeHtml(meta.label)}</strong> – ${escapeHtml(meta.fullName)}</span>
+                    ${isActive ? '<span class="checkout-currency-option__check" aria-hidden="true">✓</span>' : ''}
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        </div>
         <div class="shopify-summary-products">
           ${bundleHtml}
           ${individualItemsHtml}
@@ -8125,20 +8152,10 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
           `;
         })()}
 
-        <div class="checkout-currency-selector" aria-label="Select display currency">
-          <span class="checkout-currency-label">Currency</span>
-          <div class="currency-toggle-group">
-            ${(state.currencyConfig?.supportedCurrencies || ['INR', 'USD', 'AED', 'GBP', 'SGD', 'AUD']).map((code) => {
-              const meta = CURRENCY_META[code] || { label: code };
-              return `<button type="button" class="currency-toggle-btn ${state.currency === code ? 'is-active' : ''}" data-currency="${escapeHtml(code)}">${escapeHtml(meta.label)}</button>`;
-            }).join('')}
-          </div>
-        </div>
-
         <div class="shopify-total">
           <span>Total</span>
           <strong><small>${state.currency || 'INR'}</small> ${formatCheckoutMoney(totals.total)}</strong>
-          ${state.currency && state.currency !== 'INR' ? `<p class="shopify-total__fx">${state.currency === 'USD' ? `Approx. ${formatCheckoutMoney(totals.total)} USD · Base ₹${Number(totals.total).toLocaleString('en-IN')}` : `Approx. ${formatCheckoutMoney(totals.total)} ${escapeHtml(state.currency)} · Charged in INR (₹${Number(totals.total).toLocaleString('en-IN')})`}</p>` : ''}
+          ${state.currency && state.currency !== 'INR' ? `<p class="shopify-total__fx">${state.currency === 'USD' ? `Approx. ${formatCheckoutMoney(totals.total)} USD · Base ₹${Number(totals.total).toLocaleString('en-IN')}` : `Approx. ${formatCheckoutMoney(totals.total)} ${escapeHtml(state.currency)} · Final payment will be charged in INR (₹${Number(totals.total).toLocaleString('en-IN')})`}</p>` : ''}
         </div>
 
         <div class="shopify-trust">
@@ -8287,10 +8304,30 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       state.checkoutDraft = getCheckoutDraftFromForm(form);
       renderCheckoutPage();
     });
-    els.checkoutPage?.querySelectorAll('.currency-toggle-btn').forEach((btn) => {
+    const currencyDropdown = els.checkoutPage?.querySelector('#checkoutCurrencyDropdown');
+    const currencyTrigger = els.checkoutPage?.querySelector('#checkoutCurrencyTrigger');
+    const currencyMenu = els.checkoutPage?.querySelector('#checkoutCurrencyMenu');
+    const closeCurrencyMenu = () => {
+      if (!currencyMenu || !currencyTrigger || !currencyDropdown) return;
+      currencyMenu.hidden = true;
+      currencyTrigger.setAttribute('aria-expanded', 'false');
+      currencyDropdown.classList.remove('is-open');
+    };
+    currencyTrigger?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!currencyMenu) return;
+      const willOpen = currencyMenu.hidden;
+      currencyMenu.hidden = !willOpen;
+      currencyTrigger.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      currencyDropdown?.classList.toggle('is-open', willOpen);
+    });
+    els.checkoutPage?.querySelectorAll('.checkout-currency-option').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
+        e.stopPropagation();
         const curr = String(btn.dataset.currency || '').toUpperCase();
+        closeCurrencyMenu();
         if (curr && CURRENCY_META[curr]) {
           state.currency = curr;
           try { localStorage.setItem('h2_currency', curr); } catch {}
@@ -8298,6 +8335,31 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         }
       });
     });
+    if (!window.__h2CurrencyDropdownOutsideBound) {
+      window.__h2CurrencyDropdownOutsideBound = true;
+      document.addEventListener('click', (e) => {
+        const activeDropdown = document.getElementById('checkoutCurrencyDropdown');
+        const activeMenu = document.getElementById('checkoutCurrencyMenu');
+        const activeTrigger = document.getElementById('checkoutCurrencyTrigger');
+        if (!activeDropdown || !activeMenu || activeMenu.hidden) return;
+        if (!activeDropdown.contains(e.target)) {
+          activeMenu.hidden = true;
+          activeTrigger?.setAttribute('aria-expanded', 'false');
+          activeDropdown.classList.remove('is-open');
+        }
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        const activeDropdown = document.getElementById('checkoutCurrencyDropdown');
+        const activeMenu = document.getElementById('checkoutCurrencyMenu');
+        const activeTrigger = document.getElementById('checkoutCurrencyTrigger');
+        if (activeMenu && !activeMenu.hidden) {
+          activeMenu.hidden = true;
+          activeTrigger?.setAttribute('aria-expanded', 'false');
+          activeDropdown?.classList.remove('is-open');
+        }
+      });
+    }
     form.addEventListener('submit', handleCheckoutPageSubmit);
     els.checkoutPage?.querySelector('#checkoutAddMoreProductsBtn')?.addEventListener('click', (e) => {
       e.preventDefault();
