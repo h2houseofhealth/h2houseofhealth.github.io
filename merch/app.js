@@ -2291,11 +2291,7 @@ function getWishlistProductPrice(item) {
     }
 
     if (state.currentView === 'checkout') {
-      const exploreContainer = els.checkoutPage?.querySelector('#checkoutExploreProducts');
-      if (exploreContainer) {
-        exploreContainer.innerHTML = renderCheckoutExploreProducts();
-        bindCheckoutExploreEvents();
-      }
+      renderCheckoutPage();
     }
   }
 
@@ -7435,12 +7431,21 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       return Boolean(originalPrice && originalPrice > effectivePrice);
     });
 
-    if (!hasBundle && !promoProducts.length) return '';
-
     const comboProduct = getBottleMistComboProduct();
     const comboVariant = comboProduct ? getDefaultPurchasableVariant(comboProduct) : null;
     const isBundleInOrder = Boolean(getActiveBundleInfo())
       || Boolean(comboProduct && state.cart.some((item) => Number(item.productId) === Number(comboProduct.id)));
+
+    const activeCatalogProducts = (state.products || []).filter((product) => {
+      if (hasBundle && comboProduct && Number(product.id) === Number(comboProduct.id)) return false;
+      const activeVariants = (product.variants || []).filter((v) => Number(v.isActive ?? v.is_active ?? 1) === 1 && !v.deletedAt);
+      return activeVariants.length > 0;
+    });
+    const promoProductIds = new Set(promoProducts.map((p) => Number(p.id)));
+    const remainingExploreProducts = activeCatalogProducts.filter((p) => !promoProductIds.has(Number(p.id)));
+    const consolidatedProducts = [...promoProducts, ...remainingExploreProducts];
+
+    if (!hasBundle && !consolidatedProducts.length) return '';
 
     let bundleCardHtml = '';
     if (hasBundle) {
@@ -7502,66 +7507,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       `;
     }
 
-    const promoCardsHtml = promoProducts.map((product) => {
-      const variant = product.variants.find((v) => Number(v.stock || 0) > 0) || product.variants[0];
-      const offerInfo = variant ? getVariantOfferDetails(variant, product) : null;
-      const effectivePrice = offerInfo ? offerInfo.offerPrice : Number(variant?.price || product.price || 0);
-      const originalPrice = offerInfo ? offerInfo.originalPrice : (product.basePrice && product.basePrice > effectivePrice ? product.basePrice : null);
-      const discountLabel = offerInfo?.discountLabel || `${Math.round(((originalPrice - effectivePrice) / originalPrice) * 100)}% OFF`;
-      const imageUrl = variant?.imageUrl || product.imageUrl || product.image || (Array.isArray(product.images) && product.images[0]) || FALLBACK_PRODUCT_IMAGE;
-
-      return `
-        <div class="checkout-rec-card">
-          <div class="checkout-rec-card__image-box">
-            <span class="checkout-rec-card__badge">${escapeHtml(discountLabel)}</span>
-            <img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(product.name)}" loading="lazy" />
-          </div>
-          <div class="checkout-rec-card__body">
-            <strong class="checkout-rec-card__name" title="${escapeHtml(product.name)}">${escapeHtml(product.name)}</strong>
-            <div class="checkout-rec-card__pricing">
-              <span class="checkout-rec-card__price">${formatCheckoutMoney(effectivePrice)}</span>
-              <span class="checkout-rec-card__original">${formatCheckoutMoney(originalPrice)}</span>
-            </div>
-            <button type="button" class="checkout-rec-card__add-btn" data-checkout-add-variant="${variant.id}" data-checkout-add-product="${product.id}" aria-label="Add ${escapeHtml(product.name)} to cart">
-              + ADD
-            </button>
-          </div>
-        </div>
-      `;
-    }).join('');
-
-    const totalOfferCount = (hasBundle ? 1 : 0) + promoProducts.length;
-
-    return `
-      <div class="checkout-recommendations" aria-label="Best offers">
-        <div class="checkout-recommendations__header">
-          <div class="checkout-recommendations__title-wrap">
-            <span class="checkout-recommendations__title">BEST OFFERS</span>
-          </div>
-          <div class="checkout-recommendations__nav">
-            <button type="button" class="checkout-rec-nav checkout-rec-nav--prev" aria-label="Previous items" data-action="rec-scroll-prev" hidden>‹</button>
-            <button type="button" class="checkout-rec-nav checkout-rec-nav--next" aria-label="Next items" data-action="rec-scroll-next" ${totalOfferCount > 2 ? '' : 'hidden'}>›</button>
-          </div>
-        </div>
-        <div class="checkout-recommendations__scroll-wrap">
-          <div class="checkout-recommendations__track" id="checkoutRecTrack">
-            ${bundleCardHtml}
-            ${promoCardsHtml}
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  function renderCheckoutExploreProducts() {
-    const exploreProducts = (state.products || []).filter((product) => {
-      const activeVariants = (product.variants || []).filter((v) => Number(v.isActive ?? v.is_active ?? 1) === 1 && !v.deletedAt);
-      return activeVariants.length > 0;
-    });
-
-    if (!exploreProducts.length) return '';
-
-    const cardsHtml = exploreProducts.map((product) => {
+    const productCardsHtml = consolidatedProducts.map((product) => {
       const activeVariants = (product.variants || []).filter((v) => Number(v.isActive ?? v.is_active ?? 1) === 1 && !v.deletedAt);
       const variant = getDefaultPurchasableVariant(product) || activeVariants[0];
       if (!variant) return '';
@@ -7579,7 +7525,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       const variantLabel = formatVariantDropdownLabel(variant);
 
       return `
-        <article class="checkout-explore-card" data-explore-product-id="${product.id}" data-explore-variant-id="${variant.id}" tabindex="0" role="button" aria-label="View ${escapeHtml(product.name)}">
+        <article class="checkout-explore-card checkout-explore-card--compact" data-explore-product-id="${product.id}" data-explore-variant-id="${variant.id}" tabindex="0" role="button" aria-label="View ${escapeHtml(product.name)}">
           <div class="checkout-explore-card__img-wrap">
             ${discountLabel ? `<span class="checkout-explore-card__badge">${escapeHtml(discountLabel)}</span>` : ''}
             <img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(product.name)}" loading="lazy" />
@@ -7602,31 +7548,26 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       `;
     }).join('');
 
-    // Repeat cards inside each group so a single group always exceeds the widest desktop viewport (1440px+)
-    const repeatCount = Math.max(1, Math.ceil(8 / exploreProducts.length));
-    const groupCardsHtml = cardsHtml.repeat(repeatCount);
-    const totalCardsPerGroup = exploreProducts.length * repeatCount;
-    const durationSec = Math.max(24, totalCardsPerGroup * 4.5);
+    const totalOfferCount = (hasBundle ? 1 : 0) + consolidatedProducts.length;
 
     return `
-      <section class="checkout-explore" aria-label="Explore products">
-        <div class="checkout-explore__header">
-          <div>
-            <h2 class="checkout-explore__title">Explore Products</h2>
-            <p class="checkout-explore__subtitle">Browse our wellness collection or add items to your order</p>
+      <div class="checkout-recommendations" id="checkoutBestOffersSection" aria-label="Best offers">
+        <div class="checkout-recommendations__header">
+          <div class="checkout-recommendations__title-wrap">
+            <span class="checkout-recommendations__title">BEST OFFERS</span>
+          </div>
+          <div class="checkout-recommendations__nav">
+            <button type="button" class="checkout-rec-nav checkout-rec-nav--prev" aria-label="Previous items" data-action="rec-scroll-prev" hidden>‹</button>
+            <button type="button" class="checkout-rec-nav checkout-rec-nav--next" aria-label="Next items" data-action="rec-scroll-next" ${totalOfferCount > 2 ? '' : 'hidden'}>›</button>
           </div>
         </div>
-        <div class="checkout-explore__marquee-wrap">
-          <div class="checkout-explore__track" style="--checkout-explore-duration: ${durationSec}s;">
-            <div class="checkout-explore__group">
-              ${groupCardsHtml}
-            </div>
-            <div class="checkout-explore__group" aria-hidden="true">
-              ${groupCardsHtml}
-            </div>
+        <div class="checkout-recommendations__scroll-wrap">
+          <div class="checkout-recommendations__track" id="checkoutRecTrack">
+            ${bundleCardHtml}
+            ${productCardsHtml}
           </div>
         </div>
-      </section>
+      </div>
     `;
   }
 
@@ -8286,7 +8227,6 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
           </div>
         </form>
       </div>
-      <div id="checkoutExploreProducts">${renderCheckoutExploreProducts()}</div>
     `;
     bindCheckoutPageEvents();
   }
@@ -8643,7 +8583,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
   }
 
   function bindCheckoutExploreEvents() {
-    const exploreContainer = els.checkoutPage?.querySelector('#checkoutExploreProducts');
+    const exploreContainer = els.checkoutPage?.querySelector('#checkoutBestOffersSection');
     if (!exploreContainer) return;
 
     exploreContainer.querySelectorAll('.checkout-explore-card').forEach((card) => {

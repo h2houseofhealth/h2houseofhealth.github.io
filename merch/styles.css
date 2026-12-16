@@ -2547,9 +2547,13 @@ body.is-auth-loading .merch-auth-cta {
   width: min(1440px, 100%);
   margin: 0 auto;
   display: grid;
-  grid-template-columns: minmax(360px, 42fr) minmax(0, 58fr);
-  gap: 48px;
+  grid-template-columns: minmax(380px, 48fr) minmax(0, 52fr);
+  gap: 36px;
   align-items: start;
+}
+
+.shopify-summary {
+  min-width: 0;
 }
 
 .shopify-checkout-form {
@@ -4099,9 +4103,9 @@ body.is-auth-loading .merch-auth-cta {
 
 /* Bundle Offer Card in Best Offers */
 .checkout-rec-card--bundle {
-  flex: 0 0 100%;
-  width: 100%;
-  max-width: 100%;
+  flex: 0 0 260px;
+  width: 260px;
+  max-width: 260px;
   border: 1.5px solid rgba(191, 86, 48, 0.22);
   border-radius: 12px;
   background: linear-gradient(135deg, #ffffff 0%, #fffaf7 100%);
@@ -8561,7 +8565,7 @@ body.merch-page:not(.merch-admin-page) .category-card__image {
 
 @media (max-width: 1100px) {
   .shopify-checkout__inner {
-    grid-template-columns: minmax(320px, 0.82fr) minmax(0, 1fr);
+    grid-template-columns: minmax(320px, 0.92fr) minmax(0, 1fr);
     gap: 28px;
   }
 
@@ -9774,6 +9778,42 @@ textarea,
   cursor: not-allowed;
 }
 
+.checkout-explore-card--compact {
+  flex: 0 0 185px;
+  width: 185px;
+  scroll-snap-align: start;
+  border-radius: 12px;
+}
+
+.checkout-explore-card--compact .checkout-explore-card__img-wrap {
+  height: 118px;
+  padding: 10px;
+}
+
+.checkout-explore-card--compact .checkout-explore-card__body {
+  padding: 10px 11px 11px;
+  gap: 4px;
+}
+
+.checkout-explore-card--compact .checkout-explore-card__title {
+  font-size: 12.5px;
+}
+
+.checkout-explore-card--compact .checkout-explore-card__price {
+  font-size: 13.5px;
+}
+
+.checkout-explore-card--compact .checkout-explore-card__actions {
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.checkout-explore-card--compact .checkout-explore-card__view-btn,
+.checkout-explore-card--compact .checkout-explore-card__add-btn {
+  padding: 6px 8px;
+  font-size: 11.5px;
+}
+
 @media (max-width: 640px) {
   .checkout-explore {
     margin-top: 32px;
@@ -9785,8 +9825,17 @@ textarea,
     width: 190px;
   }
 
+  .checkout-explore-card--compact {
+    flex: 0 0 168px;
+    width: 168px;
+  }
+
   .checkout-explore-card__img-wrap {
     height: 140px;
+  }
+
+  .checkout-explore-card--compact .checkout-explore-card__img-wrap {
+    height: 106px;
   }
 }
 
