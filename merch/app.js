@@ -8197,7 +8197,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         <div class="shopify-total">
           <span>Total</span>
           <strong><small>${state.currency || 'INR'}</small> ${formatCheckoutMoney(totals.total)}</strong>
-          ${state.currency && state.currency !== 'INR' ? `<p class="shopify-total__fx">Approx. ${formatCheckoutMoney(totals.total)} ${escapeHtml(state.currency)} · Charged in INR (₹${Number(totals.total).toLocaleString('en-IN')})</p>` : ''}
+          ${state.currency && state.currency !== 'INR' ? `<p class="shopify-total__fx">${state.currency === 'USD' ? `Approx. ${formatCheckoutMoney(totals.total)} USD · Base ₹${Number(totals.total).toLocaleString('en-IN')}` : `Approx. ${formatCheckoutMoney(totals.total)} ${escapeHtml(state.currency)} · Charged in INR (₹${Number(totals.total).toLocaleString('en-IN')})`}</p>` : ''}
         </div>
 
         <div class="shopify-trust">

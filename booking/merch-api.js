@@ -11,6 +11,7 @@ const express = require('express');
 const FormData = require('form-data');
 const ShiprocketService = require('./shiprocket');
 const bcrypt = require('bcryptjs');
+const { convertInrPaiseToCurrency, normalizeCurrency } = require('./currency');
 const {
   H2_BRAND_INFO,
   getH2BrandAssets,
@@ -10081,24 +10082,28 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const guestEmail = isGuestCheckout ? resolvedCustomer.email : null;
     const guestPhone = isGuestCheckout ? resolvedCustomer.phone : null;
 
+    const requestedCurrency = normalizeCurrency(req.body?.currency) === 'USD' ? 'USD' : 'INR';
+    const convertedPayment = convertInrPaiseToCurrency(totalAmount, requestedCurrency);
+
     // Create Razorpay order
     razorpay.orders.create({
-      amount: totalAmount,
-      currency: 'INR',
+      amount: convertedPayment.razorpayAmount,
+      currency: convertedPayment.currency,
       receipt: orderNumber,
-      notes: { customerEmail: resolvedCustomer.email || '', orderNumber, couponCode: hasActiveCoupon ? String(couponResult.couponCode || effectiveCouponCode || '') : '', bundleCode: bundleDiscountPaise > 0 ? (bundleCode || 'H2BUNDLE15') : '', currency: 'INR' },
+      notes: { customerEmail: resolvedCustomer.email || '', orderNumber, couponCode: hasActiveCoupon ? String(couponResult.couponCode || effectiveCouponCode || '') : '', bundleCode: bundleDiscountPaise > 0 ? (bundleCode || 'H2BUNDLE15') : '', currency: convertedPayment.currency },
     }).then(rpOrder => {
       // Save order to DB
       const razorpayMode = getCurrentRazorpayMode();
       const insertOrder = db.prepare(`
-        INSERT INTO merch_orders (order_number, customer_name, customer_email, customer_phone, guest_name, guest_email, guest_phone, is_guest, customer_user_id, customer_id, status, subtotal, gst_amount, shipping_charge, discount_amount, coupon_id, coupon_code, influencer_id, campaign_id, commission_amount_paise, commission_snapshot_at, total_amount, payment_method, payment_status, razorpay_order_id, razorpay_mode, shipping_address, billing_address)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, 'online', 'pending', ?, ?, ?, ?)
+        INSERT INTO merch_orders (order_number, customer_name, customer_email, customer_phone, guest_name, guest_email, guest_phone, is_guest, customer_user_id, customer_id, status, subtotal, gst_amount, shipping_charge, discount_amount, coupon_id, coupon_code, influencer_id, campaign_id, commission_amount_paise, commission_snapshot_at, total_amount, payment_method, payment_status, razorpay_order_id, razorpay_mode, shipping_address, billing_address, currency, exchange_rate, original_inr_amount, charged_amount)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, 'online', 'pending', ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const result = insertOrder.run(
         orderNumber, resolvedCustomer.name, dbCustomerEmail, resolvedCustomer.phone,
         guestName, isGuestCheckout ? (realEmailToUse || null) : null, guestPhone, isGuestCheckout ? 1 : 0, authUser?.id || null, merchProfile?.id || null,
         subtotal, gstAmount, shippingCharge, discountAmount, couponResult.coupon?.id || null, couponResult.couponCode || null, finalInfluencerId, campaignId, commissionSnapshot.total, totalAmount,
-        rpOrder.id, razorpayMode, JSON.stringify(shippingAddressPayload || {}), JSON.stringify(billingAddressPayload || shippingAddressPayload || {})
+        rpOrder.id, razorpayMode, JSON.stringify(shippingAddressPayload || {}), JSON.stringify(billingAddressPayload || shippingAddressPayload || {}),
+        convertedPayment.currency, convertedPayment.exchangeRate, convertedPayment.originalInrAmount, convertedPayment.chargedAmount
       );
       const orderId = result.lastInsertRowid;
 
@@ -10116,8 +10121,10 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         orderNumber,
         razorpayKeyId: RAZORPAY_KEY_ID,
         razorpayOrderId: rpOrder.id,
-        amount: totalAmount,
-        currency: 'INR',
+        amount: convertedPayment.razorpayAmount,
+        currency: convertedPayment.currency,
+        originalInrAmount: convertedPayment.originalInrAmount,
+        exchangeRate: convertedPayment.exchangeRate,
         subtotal,
         gstAmount,
         shippingCharge,
