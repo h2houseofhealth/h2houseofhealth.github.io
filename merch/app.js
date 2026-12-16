@@ -7507,48 +7507,52 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       `;
     }
 
-    const productCardsHtml = consolidatedProducts.map((product) => {
+    let variantCardCount = 0;
+    const productCardsHtml = consolidatedProducts.flatMap((product) => {
       const activeVariants = (product.variants || []).filter((v) => Number(v.isActive ?? v.is_active ?? 1) === 1 && !v.deletedAt);
-      const variant = getDefaultPurchasableVariant(product) || activeVariants[0];
-      if (!variant) return '';
-      const offerInfo = getVariantOfferDetails(variant, product);
-      const effectivePrice = offerInfo ? offerInfo.offerPrice : Number(variant.price || product.basePrice || 0);
-      const originalPrice = offerInfo
-        ? offerInfo.originalPrice
-        : (product.basePrice && Number(product.basePrice) > effectivePrice ? Number(product.basePrice) : null);
-      const discountLabel = offerInfo?.discountLabel
-        || (originalPrice && originalPrice > effectivePrice
-          ? `${Math.round(((originalPrice - effectivePrice) / originalPrice) * 100)}% OFF`
-          : '');
-      const imageUrl = getVariantImageUrl(variant, product) || product.images?.[0] || FALLBACK_PRODUCT_IMAGE;
-      const inStock = Number(variant.stock || 0) > 0;
-      const variantLabel = formatVariantDropdownLabel(variant);
+      if (!activeVariants.length) return [];
+      return activeVariants.map((variant) => {
+        variantCardCount += 1;
+        const offerInfo = getVariantOfferDetails(variant, product);
+        const effectivePrice = offerInfo ? offerInfo.offerPrice : Number(variant.price || product.basePrice || 0);
+        const originalPrice = offerInfo
+          ? offerInfo.originalPrice
+          : (product.basePrice && Number(product.basePrice) > effectivePrice ? Number(product.basePrice) : null);
+        const discountLabel = offerInfo?.discountLabel
+          || (originalPrice && originalPrice > effectivePrice
+            ? `${Math.round(((originalPrice - effectivePrice) / originalPrice) * 100)}% OFF`
+            : '');
+        const imageUrl = getVariantImageUrl(variant, product) || product.images?.[0] || FALLBACK_PRODUCT_IMAGE;
+        const inStock = Number(variant.stock || 0) > 0;
+        const variantLabel = formatVariantDropdownLabel(variant);
+        const catText = variantLabel ? `${product.category || 'Wellness'} · ${variantLabel}` : (product.category || 'Wellness');
 
-      return `
-        <article class="checkout-explore-card checkout-explore-card--compact" data-explore-product-id="${product.id}" data-explore-variant-id="${variant.id}" tabindex="0" role="button" aria-label="View ${escapeHtml(product.name)}">
-          <div class="checkout-explore-card__img-wrap">
-            ${discountLabel ? `<span class="checkout-explore-card__badge">${escapeHtml(discountLabel)}</span>` : ''}
-            <img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(product.name)}" loading="lazy" />
-          </div>
-          <div class="checkout-explore-card__body">
-            <span class="checkout-explore-card__cat">${escapeHtml(product.category || variantLabel || 'Wellness')}</span>
-            <h3 class="checkout-explore-card__title" title="${escapeHtml(product.name)}">${escapeHtml(product.name)}</h3>
-            <div class="checkout-explore-card__pricing">
-              <span class="checkout-explore-card__price">${formatCheckoutMoney(effectivePrice)}</span>
-              ${originalPrice && originalPrice > effectivePrice ? `<del class="checkout-explore-card__orig">${formatCheckoutMoney(originalPrice)}</del>` : ''}
+        return `
+          <article class="checkout-explore-card checkout-explore-card--compact" data-explore-product-id="${product.id}" data-explore-variant-id="${variant.id}" tabindex="0" role="button" aria-label="View ${escapeHtml(product.name)}${variantLabel ? ` - ${escapeHtml(variantLabel)}` : ''}">
+            <div class="checkout-explore-card__img-wrap">
+              ${discountLabel ? `<span class="checkout-explore-card__badge">${escapeHtml(discountLabel)}</span>` : ''}
+              <img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(product.name)}${variantLabel ? ` (${escapeHtml(variantLabel)})` : ''}" loading="lazy" />
             </div>
-            <div class="checkout-explore-card__actions">
-              <button type="button" class="checkout-explore-card__view-btn" data-explore-view-product="${product.id}" data-explore-view-variant="${variant.id}">View</button>
-              <button type="button" class="checkout-explore-card__add-btn" data-checkout-explore-add-variant="${variant.id}" data-checkout-explore-add-product="${product.id}" ${inStock ? '' : 'disabled'}>
-                ${inStock ? '+ Add' : 'Out of stock'}
-              </button>
+            <div class="checkout-explore-card__body">
+              <span class="checkout-explore-card__cat">${escapeHtml(catText)}</span>
+              <h3 class="checkout-explore-card__title" title="${escapeHtml(product.name)}">${escapeHtml(product.name)}</h3>
+              <div class="checkout-explore-card__pricing">
+                <span class="checkout-explore-card__price">${formatCheckoutMoney(effectivePrice)}</span>
+                ${originalPrice && originalPrice > effectivePrice ? `<del class="checkout-explore-card__orig">${formatCheckoutMoney(originalPrice)}</del>` : ''}
+              </div>
+              <div class="checkout-explore-card__actions">
+                <button type="button" class="checkout-explore-card__view-btn" data-explore-view-product="${product.id}" data-explore-view-variant="${variant.id}">View</button>
+                <button type="button" class="checkout-explore-card__add-btn" data-checkout-explore-add-variant="${variant.id}" data-checkout-explore-add-product="${product.id}" ${inStock ? '' : 'disabled'}>
+                  ${inStock ? '+ Add' : 'Out of stock'}
+                </button>
+              </div>
             </div>
-          </div>
-        </article>
-      `;
+          </article>
+        `;
+      });
     }).join('');
 
-    const totalOfferCount = (hasBundle ? 1 : 0) + consolidatedProducts.length;
+    const totalOfferCount = (hasBundle ? 1 : 0) + variantCardCount;
 
     return `
       <div class="checkout-recommendations" id="checkoutBestOffersSection" aria-label="Best offers">
