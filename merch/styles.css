@@ -9189,6 +9189,8 @@ body.merch-page:not(.merch-admin-page) .merch-offer-card--hoodie .merch-offer-ca
 
 .currency-toggle-group {
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   background: rgba(200, 101, 45, 0.08);
   border-radius: 8px;
   padding: 3px;
