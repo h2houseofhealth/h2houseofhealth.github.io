@@ -2545,11 +2545,11 @@ body.is-auth-loading .merch-auth-cta {
 }
 
 .shopify-checkout__inner {
-  width: min(1440px, 100%);
+  width: min(1400px, 100%);
   margin: 0 auto;
   display: grid;
-  grid-template-columns: minmax(0, 52fr) minmax(0, 48fr);
-  gap: clamp(24px, 2.5vw, 36px);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: clamp(24px, 2.4vw, 32px);
   align-items: start;
   box-sizing: border-box;
 }
@@ -2566,6 +2566,10 @@ body.is-auth-loading .merch-auth-cta {
   width: 100%;
   max-width: 100%;
   box-sizing: border-box;
+  padding: 28px;
+  border: 1px solid rgba(0, 0, 0, 0.07);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.78);
 }
 
 .shopify-section {
@@ -2636,9 +2640,9 @@ body.is-auth-loading .merch-auth-cta {
   padding-right: 34px;
 }
 
+.shopify-field-grid .shopify-field:nth-last-of-type(4),
 .shopify-field-grid .shopify-field:nth-last-of-type(3),
-.shopify-field-grid .shopify-field:nth-last-of-type(2),
-.shopify-field-grid .shopify-field:nth-last-of-type(1):not(.shopify-field--wide) {
+.shopify-field-grid .shopify-field:nth-last-of-type(2) {
   grid-column: span 2;
 }
 
@@ -2864,7 +2868,7 @@ body.is-auth-loading .merch-auth-cta {
   position: sticky;
   top: 100px;
   min-width: 0;
-  padding: 32px;
+  padding: 28px;
   border: 1px solid rgba(0, 0, 0, 0.07);
   border-radius: 16px;
   background: rgba(255, 255, 255, 0.82);
@@ -3881,7 +3885,7 @@ body.is-auth-loading .merch-auth-cta {
 
 /* Checkout Explore More / Recommended Products Section */
 .checkout-recommendations {
-  padding: 22px 0 24px;
+  padding: 18px 0 20px;
   border-bottom: 1px solid rgba(0, 0, 0, 0.09);
 }
 
@@ -8573,12 +8577,13 @@ body.merch-page:not(.merch-admin-page) .category-card__image {
 
 @media (max-width: 1100px) {
   .shopify-checkout__inner {
-    grid-template-columns: minmax(0, 50fr) minmax(0, 50fr);
-    gap: 24px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 20px;
   }
 
-  .shopify-summary {
-    padding: 24px;
+  .shopify-summary,
+  .shopify-checkout-form {
+    padding: 22px;
   }
 
   .shopify-trust {
@@ -8586,7 +8591,7 @@ body.merch-page:not(.merch-admin-page) .category-card__image {
   }
 }
 
-@media (max-width: 900px) {
+@media (max-width: 960px) {
   .shopify-checkout {
     padding: 24px 16px;
   }
@@ -8608,9 +8613,9 @@ body.merch-page:not(.merch-admin-page) .category-card__image {
   }
 
   .shopify-field,
+  .shopify-field-grid .shopify-field:nth-last-of-type(4),
   .shopify-field-grid .shopify-field:nth-last-of-type(3),
-  .shopify-field-grid .shopify-field:nth-last-of-type(2),
-  .shopify-field-grid .shopify-field:nth-last-of-type(1):not(.shopify-field--wide) {
+  .shopify-field-grid .shopify-field:nth-last-of-type(2) {
     grid-column: 1 / -1;
   }
 
