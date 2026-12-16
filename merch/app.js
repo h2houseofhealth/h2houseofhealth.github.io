@@ -157,6 +157,20 @@
     offersLoading: false,
     availableCoupons: [],
     activeOfferId: null,
+    currency: (function() {
+      try {
+        const saved = String(localStorage.getItem('h2_currency') || 'INR').toUpperCase();
+        return ['INR', 'USD', 'AED', 'GBP', 'SGD', 'AUD'].includes(saved) ? saved : 'INR';
+      } catch {
+        return 'INR';
+      }
+    })(),
+    currencyConfig: {
+      defaultCurrency: 'INR',
+      supportedCurrencies: ['INR', 'USD', 'AED', 'GBP', 'SGD', 'AUD'],
+      inrPerUsd: 85,
+      rates: { INR: 1, USD: 85, AED: 23.15, GBP: 108, SGD: 63, AUD: 55 },
+    },
   };
   window.__state = state;
 
@@ -2693,24 +2707,39 @@ function getWishlistProductPrice(item) {
     return Math.max(0, (subtotalPaise - Math.round(subtotalPaise / 1.18)) / 100);
   }
 
+  const CURRENCY_META = {
+    INR: { symbol: '₹', locale: 'en-IN', label: '₹ INR' },
+    USD: { symbol: '$', locale: 'en-US', label: '$ USD' },
+    AED: { symbol: 'د.إ ', locale: 'en-AE', label: 'AED' },
+    GBP: { symbol: '£', locale: 'en-GB', label: '£ GBP' },
+    SGD: { symbol: 'S$', locale: 'en-SG', label: 'S$ SGD' },
+    AUD: { symbol: 'A$', locale: 'en-AU', label: 'A$ AUD' },
+  };
+
+  function convertInrToSelectedCurrency(amountInr) {
+    const code = CURRENCY_META[state.currency] ? state.currency : 'INR';
+    const raw = Number(amountInr || 0);
+    if (code === 'INR') return raw;
+    const rates = state.currencyConfig?.rates || {};
+    const rate = Number(rates[code]) || (code === 'USD' ? Number(state.currencyConfig?.inrPerUsd || 85) : 1);
+    return Math.round((raw / rate) * 100) / 100;
+  }
+
   function formatCheckoutMoney(amountInr) {
-    return '₹' + Number(amountInr || 0).toLocaleString('en-IN', {
+    const code = CURRENCY_META[state.currency] ? state.currency : 'INR';
+    const meta = CURRENCY_META[code];
+    const converted = convertInrToSelectedCurrency(amountInr);
+    return meta.symbol + Number(converted || 0).toLocaleString(meta.locale, {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     });
   }
 
   function formatDiscountAmount(amountInr) {
-    if (state.currency === 'USD') {
-      const rate = state.currencyConfig?.inrPerUsd || 85;
-      const usd = Math.round((Number(amountInr || 0) / rate) * 100) / 100;
-      return '$' + usd.toLocaleString('en-US', {
-        minimumFractionDigits: Number.isInteger(usd) ? 0 : 2,
-        maximumFractionDigits: 2,
-      });
-    }
-    const num = Number(amountInr || 0);
-    return '₹' + num.toLocaleString('en-IN', {
+    const code = CURRENCY_META[state.currency] ? state.currency : 'INR';
+    const meta = CURRENCY_META[code];
+    const num = convertInrToSelectedCurrency(amountInr);
+    return meta.symbol + num.toLocaleString(meta.locale, {
       minimumFractionDigits: Number.isInteger(num) ? 0 : 2,
       maximumFractionDigits: 2,
     });
@@ -8155,10 +8184,20 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
           `;
         })()}
 
+        <div class="checkout-currency-selector" aria-label="Select display currency">
+          <span class="checkout-currency-label">Currency</span>
+          <div class="currency-toggle-group">
+            ${(state.currencyConfig?.supportedCurrencies || ['INR', 'USD', 'AED', 'GBP', 'SGD', 'AUD']).map((code) => {
+              const meta = CURRENCY_META[code] || { label: code };
+              return `<button type="button" class="currency-toggle-btn ${state.currency === code ? 'is-active' : ''}" data-currency="${escapeHtml(code)}">${escapeHtml(meta.label)}</button>`;
+            }).join('')}
+          </div>
+        </div>
+
         <div class="shopify-total">
           <span>Total</span>
           <strong><small>${state.currency || 'INR'}</small> ${formatCheckoutMoney(totals.total)}</strong>
-          ${state.currency === 'USD' ? `<p class="shopify-total__fx">Approx. ${formatCheckoutMoney(totals.total)} USD · Base ₹${Number(totals.total).toLocaleString('en-IN')}</p>` : ''}
+          ${state.currency && state.currency !== 'INR' ? `<p class="shopify-total__fx">Approx. ${formatCheckoutMoney(totals.total)} ${escapeHtml(state.currency)} · Charged in INR (₹${Number(totals.total).toLocaleString('en-IN')})</p>` : ''}
         </div>
 
         <div class="shopify-trust">
@@ -8307,6 +8346,17 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     form.addEventListener('change', () => {
       state.checkoutDraft = getCheckoutDraftFromForm(form);
       renderCheckoutPage();
+    });
+    els.checkoutPage?.querySelectorAll('.currency-toggle-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        const curr = String(btn.dataset.currency || '').toUpperCase();
+        if (curr && CURRENCY_META[curr]) {
+          state.currency = curr;
+          try { localStorage.setItem('h2_currency', curr); } catch {}
+          renderCheckoutPage();
+        }
+      });
     });
     form.addEventListener('submit', handleCheckoutPageSubmit);
     els.checkoutPage?.querySelector('#checkoutAddMoreProductsBtn')?.addEventListener('click', (e) => {
@@ -9499,6 +9549,22 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     }
   }
 
+  async function loadCurrencyConfig() {
+    try {
+      const res = await fetch(buildApiUrl('/api/currency/config'));
+      if (res.ok) {
+        const cfg = await res.json();
+        if (cfg && (cfg.rates || cfg.inrPerUsd)) {
+          state.currencyConfig = {
+            ...state.currencyConfig,
+            ...cfg,
+            rates: { ...(state.currencyConfig?.rates || {}), ...(cfg.rates || {}) },
+          };
+        }
+      }
+    } catch {}
+  }
+
   // ─── Initialize ───
   async function init() {
     cleanupLegacySharedCartStorage();
@@ -9521,7 +9587,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       }
       showProductDetail(productId, variantId);
     });
-    await loadMerchProducts();
+    await Promise.all([loadCurrencyConfig(), loadMerchProducts()]);
     await resolveCampaignAttribution();
     renderProductGrid();
     routeFromLocation();

@@ -7567,6 +7567,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   }
 
   function normalizeMerchWhatsAppPhone(phone) {
+    const normalized = normalizeWhatsAppMobile(phone);
+    if (normalized) return normalized.replace(/^\+/, '');
     let digits = String(phone || '').replace(/\D/g, '');
     if (!digits) return '';
     digits = digits.replace(/^0+/, '');

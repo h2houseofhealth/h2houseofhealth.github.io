@@ -7037,6 +7037,12 @@ app.put('/api/bookings/:id', requireAuth, (req, res) => {
   });
 });
 
+const { getCurrencyConfig } = require('./currency');
+
+app.get('/api/currency/config', (_req, res) => {
+  return res.json(getCurrencyConfig());
+});
+
 app.get('/api/payments/config', requireAuth, (_req, res) => {
   if (!razorpay) {
     return res.status(503).json({ message: RAZORPAY_UNAVAILABLE_MESSAGE });
@@ -16485,7 +16491,7 @@ function sendWhatsAppText(to, message) {
 
   const payload = JSON.stringify({
     messaging_product: 'whatsapp',
-    to: recipient,
+    to: recipient.replace(/^\+/, ''),
     type: 'text',
     text: {
       preview_url: false,
@@ -16664,7 +16670,7 @@ function sendWhatsAppText(to, message) {
   console.log('==============================');
   const payload = JSON.stringify({
     messaging_product: 'whatsapp',
-    to: recipient,
+    to: recipient.replace(/^\+/, ''),
     type: 'text',
     text: {
       preview_url: false,

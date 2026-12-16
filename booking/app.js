@@ -246,6 +246,38 @@ function normalizeTenDigitMobile(value = '') {
   return digitsOnly.slice(-10);
 }
 
+function formatBookingE164Phone(rawNumber = '', countryCode = '+91') {
+  const trimmed = String(rawNumber || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('+')) {
+    const digits = trimmed.slice(1).replace(/\D/g, '');
+    if (!digits) return '';
+    if (digits.startsWith('440')) return `+44${digits.slice(3)}`;
+    return `+${digits}`;
+  }
+  let digits = trimmed.replace(/\D/g, '');
+  if (!digits) return '';
+  const prefix = String(countryCode || '+91').startsWith('+') ? String(countryCode || '+91') : `+${countryCode}`;
+  if (prefix === '+44' && digits.startsWith('0')) {
+    digits = digits.slice(1);
+  } else if (prefix === '+91' && digits.length === 12 && digits.startsWith('91')) {
+    digits = digits.slice(2);
+  } else if (prefix === '+1' && digits.length === 11 && digits.startsWith('1')) {
+    digits = digits.slice(1);
+  }
+  return `${prefix}${digits}`;
+}
+
+function isValidBookingPhone(rawNumber = '', countryCode = '+91') {
+  const e164 = formatBookingE164Phone(rawNumber, countryCode);
+  if (!e164) return false;
+  const digits = e164.slice(1);
+  if (e164.startsWith('+91')) return /^91[6-9]\d{9}$/.test(digits);
+  if (e164.startsWith('+1')) return /^1\d{10}$/.test(digits);
+  if (e164.startsWith('+44')) return /^44\d{9,10}$/.test(digits);
+  return digits.length >= 7 && digits.length <= 15;
+}
+
 function enforceTenDigitMobileInput(input) {
   if (!input) return;
   try {
@@ -796,6 +828,7 @@ const elements = {
   guestCheckoutForm: document.getElementById('guestCheckoutForm'),
   guestCheckoutName: document.getElementById('guestCheckoutName'),
   guestCheckoutEmail: document.getElementById('guestCheckoutEmail'),
+  guestCheckoutPhoneCountry: document.getElementById('guestCheckoutPhoneCountry'),
   guestCheckoutPhone: document.getElementById('guestCheckoutPhone'),
   guestCheckoutError: document.getElementById('guestCheckoutError'),
   guestCheckoutSubmit: document.getElementById('guestCheckoutSubmit'),
@@ -1329,7 +1362,7 @@ function attachEvents() {
   });
 
   elements.sendWhatsappOtpBtn?.addEventListener('click', async () => {
-    const mobile = `${elements.mobileAuthCountry?.value || '+91'}${elements.mobileAuthNumber.value.replace(/\D/g, '')}`;
+    const mobile = formatBookingE164Phone(elements.mobileAuthNumber.value, elements.mobileAuthCountry?.value || '+91');
     elements.authError.textContent = '';
     elements.sendWhatsappOtpBtn.disabled = true;
     try {
@@ -1353,7 +1386,7 @@ function attachEvents() {
 
   elements.verifyWhatsappOtpBtn?.addEventListener('click', async () => {
     if (!whatsappOtpSent) return;
-    const mobile = `${elements.mobileAuthCountry?.value || '+91'}${elements.mobileAuthNumber.value.replace(/\D/g, '')}`;
+    const mobile = formatBookingE164Phone(elements.mobileAuthNumber.value, elements.mobileAuthCountry?.value || '+91');
     const otp = elements.mobileAuthOtp.value.trim();
     elements.authError.textContent = '';
     elements.verifyWhatsappOtpBtn.disabled = true;
@@ -1562,7 +1595,6 @@ function attachEvents() {
   });
 
   elements.profileBtn?.addEventListener('click', openProfileDialog);
-  enforceTenDigitMobileInput(elements.profileMobile);
   enforceTenDigitMobileInput(elements.adminDiscountPhone);
   enforceTenDigitMobileInput(elements.adminCustomerPhone);
   enforceTenDigitMobileInput(elements.membershipAddPersonContact);
@@ -4762,7 +4794,8 @@ async function handlePublicBookSession() {
 function validateGuestCheckout() {
   const name = String(elements.guestCheckoutName?.value || '').trim();
   const email = String(elements.guestCheckoutEmail?.value || '').trim();
-  const phone = String(elements.guestCheckoutPhone?.value || '').trim();
+  const rawPhone = String(elements.guestCheckoutPhone?.value || '').trim();
+  const phoneCountry = String(elements.guestCheckoutPhoneCountry?.value || '+91').trim();
   
   const errors = {};
   
@@ -4780,10 +4813,12 @@ function validateGuestCheckout() {
     errors.email = 'Enter a valid email address';
   }
   
-  if (!phone) {
+  if (!rawPhone) {
     errors.phone = 'Phone number is required';
-  } else if (!/^[6-9]\d{9}$/.test(phone)) {
-    errors.phone = 'Enter a valid 10-digit Indian phone number';
+  } else if (!isValidBookingPhone(rawPhone, phoneCountry)) {
+    errors.phone = phoneCountry === '+91' && !rawPhone.startsWith('+')
+      ? 'Enter a valid 10-digit Indian phone number'
+      : 'Enter a valid phone number with country code';
   }
   
   return { valid: Object.keys(errors).length === 0, errors };
@@ -4803,7 +4838,10 @@ function handleGuestCheckoutSubmit() {
   
   const guestName = String(elements.guestCheckoutName.value).trim();
   const guestEmail = String(elements.guestCheckoutEmail.value).trim();
-  const guestPhone = String(elements.guestCheckoutPhone.value).trim();
+  const guestPhone = formatBookingE164Phone(
+    elements.guestCheckoutPhone.value,
+    elements.guestCheckoutPhoneCountry?.value || '+91'
+  );
   
   state.guestCheckout = {
     isActive: true,
@@ -5766,12 +5804,16 @@ async function saveProfile() {
     };
   }
 
-  const normalizedMobile = normalizeTenDigitMobile(elements.profileMobile.value);
+  const rawProfileMobile = String(elements.profileMobile?.value || '').trim();
+  const normalizedMobile = rawProfileMobile.startsWith('+')
+    ? formatBookingE164Phone(rawProfileMobile)
+    : normalizeTenDigitMobile(rawProfileMobile);
   if (elements.profileMobile && elements.profileMobile.value.trim() !== normalizedMobile) {
     elements.profileMobile.value = normalizedMobile;
   }
-  if (normalizedMobile.length !== 10) {
-    throw new Error('Mobile number must be 10 digits.');
+  const mobileDigits = normalizedMobile.replace(/\D/g, '');
+  if (normalizedMobile.startsWith('+') ? (mobileDigits.length < 7 || mobileDigits.length > 15) : mobileDigits.length !== 10) {
+    throw new Error('Enter a valid 10-digit mobile number or international number with country code (e.g. +971...).');
   }
 
   const normalizedAge = normalizeProfileAgeInput(elements.profileAge.value);

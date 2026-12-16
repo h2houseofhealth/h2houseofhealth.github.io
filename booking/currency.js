@@ -5,12 +5,26 @@
 // fixed rate (INR_PER_USD, default 85) - this is not a live FX rate.
 
 const DEFAULT_CURRENCY = 'INR';
-const SUPPORTED_CURRENCIES = ['INR', 'USD'];
-const FALLBACK_INR_PER_USD = 85;
+const SUPPORTED_CURRENCIES = ['INR', 'USD', 'AED', 'GBP', 'SGD', 'AUD'];
+const FALLBACK_RATES = {
+  INR: 1,
+  USD: 85,
+  AED: 23.15,
+  GBP: 108,
+  SGD: 63,
+  AUD: 55,
+};
+
+function getRateForCurrency(code) {
+  const upper = String(code || '').trim().toUpperCase();
+  if (upper === 'INR') return 1;
+  const envRate = Number(process.env[`INR_PER_${upper}`]);
+  if (Number.isFinite(envRate) && envRate > 0) return envRate;
+  return FALLBACK_RATES[upper] || 1;
+}
 
 function getInrPerUsd() {
-  const rate = Number(process.env.INR_PER_USD);
-  return Number.isFinite(rate) && rate > 0 ? rate : FALLBACK_INR_PER_USD;
+  return getRateForCurrency('USD');
 }
 
 function normalizeCurrency(value) {
@@ -19,10 +33,15 @@ function normalizeCurrency(value) {
 }
 
 function getCurrencyConfig() {
+  const rates = {};
+  for (const code of SUPPORTED_CURRENCIES) {
+    rates[code] = getRateForCurrency(code);
+  }
   return {
     defaultCurrency: DEFAULT_CURRENCY,
     supportedCurrencies: [...SUPPORTED_CURRENCIES],
-    inrPerUsd: getInrPerUsd(),
+    inrPerUsd: rates.USD,
+    rates,
   };
 }
 
