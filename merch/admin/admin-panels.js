@@ -500,6 +500,9 @@
               <select class="admin-select" data-input="couponsType" aria-label="Coupon type">
                 <option value="all" ${state.couponsType === 'all' ? 'selected' : ''}>All types</option>
                 <option value="general" ${state.couponsType === 'general' ? 'selected' : ''}>General</option>
+                <option value="first_purchase" ${state.couponsType === 'first_purchase' ? 'selected' : ''}>First Purchase</option>
+                <option value="seasonal" ${state.couponsType === 'seasonal' ? 'selected' : ''}>Seasonal</option>
+                <option value="festival" ${state.couponsType === 'festival' ? 'selected' : ''}>Festival</option>
                 <option value="private" ${state.couponsType === 'private' ? 'selected' : ''}>Private</option>
                 <option value="friends_family" ${state.couponsType === 'friends_family' ? 'selected' : ''}>Friends & Family</option>
                 <option value="influencer" ${state.couponsType === 'influencer' ? 'selected' : ''}>Influencer</option>
@@ -668,7 +671,7 @@
                         ${escapeHtml(getCouponTypeValue(selectedCoupon) === 'private' ? (selectedCoupon.recipientEmail ? `${selectedCoupon.recipientEmail}${selectedCoupon.recipientName ? ` (${selectedCoupon.recipientName})` : ''}` : 'Private') : (getCouponTypeValue(selectedCoupon) === 'friends_family' ? 'Friends & Family Network' : (getCouponInfluencerLabel(selectedCoupon) || (getCouponTypeValue(selectedCoupon) === 'influencer' ? 'Influencer' : 'General'))))}
                       </p>
                     </div>
-                    ${getCouponTypeValue(selectedCoupon) === 'general' ? `
+                    ${['general', 'seasonal', 'festival', 'first_purchase'].includes(getCouponTypeValue(selectedCoupon)) ? `
                       <div class="admin-list__item">
                         <p class="admin-list__item-title">Checkout Visibility</p>
                         <p class="admin-list__item-sub">${selectedCoupon.showAtCheckout ? 'Shown publicly at checkout' : 'Hidden from checkout list (link / manual code only)'}</p>
@@ -3138,7 +3141,7 @@
             const cat = getCouponCategoryValue(entity);
             const couponType = getCouponTypeValue(entity);
             const isFF = cat === 'friends_family';
-            const supportsModalTracking = ['private', 'general', 'influencer'].includes(couponType);
+            const supportsModalTracking = ['private', 'general', 'seasonal', 'festival', 'first_purchase', 'influencer'].includes(couponType);
             const isTrackedShareable = supportsModalTracking && Boolean(entity?.trackingSlug);
             if (entity && supportsModalTracking && !entity.trackingSlug) {
               const modalHint = couponType === 'private'
@@ -3941,9 +3944,9 @@
     const influencerId = Number(fd.get('influencerId') || 0);
     const recipientEmail = String(fd.get('recipientEmail') || '').trim().toLowerCase();
     const trackingSlug = String(fd.get('trackingSlug') || '').trim();
-    const couponType = couponCategory === 'private'
-      ? 'private'
-      : (couponCategory === 'friends_family' ? 'friends_family' : (couponCategory === 'influencer' ? 'influencer' : 'public'));
+    const couponType = ['private', 'friends_family', 'influencer', 'seasonal', 'festival', 'first_purchase'].includes(couponCategory)
+      ? couponCategory
+      : 'public';
     const usageType = couponCategory === 'influencer'
       ? String(fd.get('usageType') || 'limited').trim().toLowerCase()
       : '';

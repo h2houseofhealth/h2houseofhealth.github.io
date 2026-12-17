@@ -178,9 +178,16 @@
     const explicitType = String(coupon?.couponType || coupon?.coupon_type || coupon?.couponCategory || coupon?.ownerType || '').trim().toLowerCase();
     if (explicitType === 'friends_family') return 'friends_family';
     if (Number(coupon?.influencerId || 0) > 0 || coupon?.influencerName || coupon?.influencer) return 'influencer';
-    if (explicitType === 'public' || explicitType === 'general') return 'general';
+    if (explicitType === 'first_purchase') return 'first_purchase';
+    if (explicitType === 'seasonal') return 'seasonal';
+    if (explicitType === 'festival') return 'festival';
     if (explicitType === 'private') return 'private';
     if (explicitType === 'influencer') return 'influencer';
+    const campaignName = String(coupon?.festivalName || '').trim().toLowerCase();
+    if (campaignName.includes('first')) return 'first_purchase';
+    if (campaignName.includes('festival')) return 'festival';
+    if (campaignName.includes('season')) return 'seasonal';
+    if (explicitType === 'public' || explicitType === 'general') return 'general';
     return 'general';
   }
 
@@ -189,6 +196,9 @@
     if (typeValue === 'friends_family') return 'Friends & Family Coupon';
     if (typeValue === 'influencer') return 'Influencer Coupon';
     if (typeValue === 'private') return 'Private Coupon';
+    if (typeValue === 'first_purchase') return 'First Purchase Coupon';
+    if (typeValue === 'seasonal') return 'Seasonal Coupon';
+    if (typeValue === 'festival') return 'Festival Coupon';
     return 'General Coupon';
   }
 

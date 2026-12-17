@@ -4205,8 +4205,12 @@ app.post('/api/admin/coupons', requireAuth, requireAdmin, async (req, res) => {
       if (!product) return res.status(400).json({ message: 'Product not found.' });
     }
   }
-  let couponType = String(req.body?.couponType || req.body?.couponCategory || '').trim().toLowerCase();
-  if (!['public', 'private', 'friends_family', 'influencer'].includes(couponType)) {
+  const VALID_COUPON_TYPES = ['public', 'seasonal', 'festival', 'first_purchase', 'private', 'friends_family', 'influencer'];
+  const rawCategoryOrType = ['seasonal', 'festival', 'first_purchase'].includes(couponCategory)
+    ? couponCategory
+    : (req.body?.couponType || req.body?.couponCategory || '');
+  let couponType = String(rawCategoryOrType).trim().toLowerCase();
+  if (!VALID_COUPON_TYPES.includes(couponType)) {
     couponType = recipientEmail ? 'private' : 'public';
   }
   const sendEmail = couponType === 'private' ? req.body?.sendEmail !== false : Boolean(req.body?.sendEmail);
@@ -4218,7 +4222,7 @@ app.post('/api/admin/coupons', requireAuth, requireAdmin, async (req, res) => {
     commissionByProductJson = '{}';
     influencerId = 0;
     trackingSlug = generateUniqueTrackingSlug(req.body?.trackingSlug || code);
-  } else if (portal === 'merch' && (['private', 'public', 'influencer'].includes(couponType) || influencerId > 0)) {
+  } else if (portal === 'merch' && (['private', 'public', 'seasonal', 'festival', 'first_purchase', 'influencer'].includes(couponType) || influencerId > 0)) {
     const requestedSlug = String(req.body?.trackingSlug || '').trim();
     if (requestedSlug) {
       trackingSlug = generateUniqueTrackingSlug(requestedSlug);
@@ -4238,7 +4242,7 @@ app.post('/api/admin/coupons', requireAuth, requireAdmin, async (req, res) => {
   const isInfluencerCreate = couponType === 'influencer' || influencerId > 0;
   if (
     !isInfluencerCreate &&
-    (couponType === 'private' || (portal === 'merch' && couponType === 'public' && Boolean(trackingSlug))) &&
+    (couponType === 'private' || (portal === 'merch' && ['public', 'seasonal', 'festival', 'first_purchase'].includes(couponType) && Boolean(trackingSlug))) &&
     Number.isFinite(maxRedemptions) &&
     maxRedemptions > 0
   ) {
@@ -4517,8 +4521,12 @@ app.put('/api/admin/coupons/:id', requireAuth, requireAdmin, (req, res) => {
       }
     }
   }
-  let couponType = String(req.body?.couponType || req.body?.couponCategory || existing.couponType || '').trim().toLowerCase();
-  if (!['public', 'private', 'friends_family', 'influencer'].includes(couponType)) {
+  const VALID_COUPON_TYPES = ['public', 'seasonal', 'festival', 'first_purchase', 'private', 'friends_family', 'influencer'];
+  const rawCategoryOrType = ['seasonal', 'festival', 'first_purchase'].includes(couponCategory)
+    ? couponCategory
+    : (req.body?.couponType || req.body?.couponCategory || existing.couponType || '');
+  let couponType = String(rawCategoryOrType).trim().toLowerCase();
+  if (!VALID_COUPON_TYPES.includes(couponType)) {
     couponType = recipientEmail ? 'private' : 'public';
   }
   let trackingSlug = existing.trackingSlug || null;
@@ -4532,7 +4540,7 @@ app.put('/api/admin/coupons/:id', requireAuth, requireAdmin, (req, res) => {
     if (incomingSlug || !trackingSlug) {
       trackingSlug = generateUniqueTrackingSlug(incomingSlug || code, existing.id);
     }
-  } else if (portal === 'merch' && (['private', 'public', 'influencer'].includes(couponType) || influencerId > 0)) {
+  } else if (portal === 'merch' && (['private', 'public', 'seasonal', 'festival', 'first_purchase', 'influencer'].includes(couponType) || influencerId > 0)) {
     const incomingSlug = req.body?.trackingSlug ? String(req.body.trackingSlug).trim() : '';
     if (incomingSlug && incomingSlug.toLowerCase() !== String(trackingSlug || '').toLowerCase()) {
       trackingSlug = generateUniqueTrackingSlug(incomingSlug, existing.id);
