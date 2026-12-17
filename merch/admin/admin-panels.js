@@ -2713,7 +2713,7 @@
 
   function getCouponCategoryOptions(entity = null) {
     const selectedAppliesTo = String(entity?.appliesTo || '').trim().toLowerCase();
-    const isAll = !selectedAppliesTo || selectedAppliesTo === 'merch' || selectedAppliesTo === 'all';
+    const isAll = entity ? (!selectedAppliesTo || selectedAppliesTo === 'merch' || selectedAppliesTo === 'all') : false;
     const catMatch = selectedAppliesTo.match(/^category:([a-z0-9_\-,]+)$/);
     const selectedCategorySlugs = new Set();
     if (catMatch) {
@@ -2818,7 +2818,8 @@
   function couponProductsSummary(form) {
     const allSelected = form.querySelector('[data-coupon-product-all]')?.checked;
     const selected = [...form.querySelectorAll('[data-coupon-category-slug]:checked')];
-    if (allSelected || !selected.length) return 'All Merch Products';
+    if (allSelected) return 'All Merch Products';
+    if (!selected.length) return 'Select products / categories';
     if (selected.length === 1) return selected[0].dataset.couponCategoryName || '1 Category Selected';
     return `${selected.length} Categories Selected`;
   }
@@ -2830,12 +2831,8 @@
     const categoryCheckboxes = [...form.querySelectorAll('[data-coupon-category-slug]')];
     if (checkbox === allCheckbox && allCheckbox.checked) {
       categoryCheckboxes.forEach((productCheckbox) => { productCheckbox.checked = false; });
-    } else if (checkbox === allCheckbox && !allCheckbox.checked && !categoryCheckboxes.some((productCheckbox) => productCheckbox.checked)) {
-      allCheckbox.checked = true;
     } else if (checkbox !== allCheckbox && categoryCheckboxes.some((productCheckbox) => productCheckbox.checked)) {
-      allCheckbox.checked = false;
-    } else if (checkbox !== allCheckbox && !categoryCheckboxes.some((productCheckbox) => productCheckbox.checked)) {
-      allCheckbox.checked = true;
+      if (allCheckbox) allCheckbox.checked = false;
     }
     const trigger = form.querySelector('[data-coupon-products-toggle]');
     if (trigger) trigger.textContent = couponProductsSummary(form);
@@ -3173,7 +3170,7 @@
             return `
               <div class="admin-field admin-field--wide admin-product-multiselect" data-coupon-products-dropdown>
                 <span>Applies To</span>
-                <button class="admin-product-multiselect__trigger" type="button" data-coupon-products-toggle aria-expanded="false">${escapeHtml(categoryOptions.allSelected ? 'All Merch Products' : categoryOptions.categories.filter((cat) => cat.selected).length === 1 ? categoryOptions.categories.find((cat) => cat.selected)?.label || '1 Category Selected' : `${categoryOptions.categories.filter((cat) => cat.selected).length} Categories Selected`)}</button>
+                <button class="admin-product-multiselect__trigger" type="button" data-coupon-products-toggle aria-expanded="false">${escapeHtml(categoryOptions.allSelected ? 'All Merch Products' : categoryOptions.categories.filter((cat) => cat.selected).length === 0 ? 'Select products / categories' : categoryOptions.categories.filter((cat) => cat.selected).length === 1 ? categoryOptions.categories.find((cat) => cat.selected)?.label || '1 Category Selected' : `${categoryOptions.categories.filter((cat) => cat.selected).length} Categories Selected`)}</button>
                 <div class="admin-product-multiselect__menu" data-coupon-products-menu hidden>
                   <input class="admin-input" type="search" data-input="couponProductSearch" placeholder="Search categories" aria-label="Search categories" />
                   <div class="admin-product-multiselect__options">
@@ -3698,7 +3695,6 @@
         discount: defaults.discount,
         usageCount: defaults.usageCount,
         expiry: addDaysIso(defaults.expiryDays),
-        appliesTo: 'merch',
       };
 
       Object.entries(defaultValues).forEach(([name, value]) => {
@@ -3964,7 +3960,7 @@
       ? 'merch'
       : (() => {
           const categorySlugs = [...new Set(fd.getAll('appliesToCategory').map((s) => String(s || '').trim().toLowerCase()).filter(Boolean))];
-          return categorySlugs.length ? `category:${categorySlugs.join(',')}` : (existing?.appliesTo || 'merch');
+          return categorySlugs.length ? `category:${categorySlugs.join(',')}` : '';
         })();
 
     let scopeRules = null;

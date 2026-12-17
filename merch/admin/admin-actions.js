@@ -3991,6 +3991,10 @@
         toast('Missing details', 'Coupon code is required.', 'warning');
         return;
       }
+      if (!entity.appliesTo) {
+        toast('Missing selection', 'Select at least one product category or choose All Merch Products.', 'warning');
+        return;
+      }
       if (!entity.discountValue && !hasScopeRules) {
         toast('Missing details', 'Coupon code and discount are required.', 'warning');
         return;
