@@ -2835,7 +2835,14 @@
       if (allCheckbox) allCheckbox.checked = false;
     }
     const trigger = form.querySelector('[data-coupon-products-toggle]');
-    if (trigger) trigger.textContent = couponProductsSummary(form);
+    if (trigger) {
+      trigger.textContent = couponProductsSummary(form);
+      if (allCheckbox?.checked || categoryCheckboxes.some((c) => c.checked)) {
+        trigger.style.borderColor = '';
+        const errEl = form.querySelector('[data-coupon-applies-error]');
+        if (errEl) errEl.hidden = true;
+      }
+    }
   }
 
   function filterCouponProductOptions(input) {
@@ -3186,6 +3193,7 @@
                     `).join('')}
                   </div>
                 </div>
+                <small data-coupon-applies-error style="display:block;color:#b91c1c;font-weight:600;margin-top:6px;" hidden>Please select at least one product/category for this coupon (or choose All Merch Products).</small>
               </div>
             `;
           })()}

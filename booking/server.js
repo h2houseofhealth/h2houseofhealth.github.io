@@ -4176,6 +4176,13 @@ app.post('/api/admin/coupons', requireAuth, requireAdmin, async (req, res) => {
       ? 0
       : Math.max(0, Math.round(Number(req.body?.commissionPerOrderPaise ?? req.body?.commissionPerOrder ?? req.body?.commissionValue ?? 0) * (req.body?.commissionPerOrderPaise != null ? 1 : 100)));
   let commissionByProductJson = normalizeCommissionByProduct(req.body?.commissionByProduct);
+  const portalRaw = String(req.body?.portal || 'booking')
+    .trim()
+    .toLowerCase();
+  const portal = ['booking', 'merch'].includes(portalRaw) ? portalRaw : 'booking';
+  if (portal === 'merch' && req.body?.appliesTo === '' && !Array.isArray(req.body?.scopeRules)) {
+    return res.status(400).json({ message: 'Please select at least one product or category for this coupon.' });
+  }
   const appliesToRaw = String(req.body?.appliesTo || 'all').trim().toLowerCase();
   const productAppliesTo = appliesToRaw.match(/^product:([\d,]+)$/);
   const categoryAppliesTo = appliesToRaw.match(/^category:([a-z0-9_\-,]+)$/);
@@ -4186,10 +4193,6 @@ app.post('/api/admin/coupons', requireAuth, requireAdmin, async (req, res) => {
   const appliesTo = ['all', 'services', 'membership', 'merch'].includes(appliesToRaw) || productAppliesTo || categoryAppliesTo || variantAppliesTo ? appliesToRaw : 'all';
   const recipientEmail = String(req.body?.recipientEmail || '').trim().toLowerCase();
   let influencerId = Number(req.body?.influencerId || req.body?.influencer_id || 0);
-  const portalRaw = String(req.body?.portal || 'booking')
-    .trim()
-    .toLowerCase();
-  const portal = ['booking', 'merch'].includes(portalRaw) ? portalRaw : 'booking';
   const rawScopeRules = req.body?.scopeRules ?? req.body?.scope_rules_json ?? req.body?.scopeRulesJson;
   const { rules: validatedScopeRules, error: scopeRulesError } = validateAndNormalizeScopeRules(rawScopeRules, portal);
   if (scopeRulesError) {

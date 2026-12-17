@@ -3991,8 +3991,15 @@
         toast('Missing details', 'Coupon code is required.', 'warning');
         return;
       }
-      if (!entity.appliesTo) {
-        toast('Missing selection', 'Select at least one product category or choose All Merch Products.', 'warning');
+      if (!entity.appliesTo && !hasScopeRules) {
+        const appliesError = form.querySelector('[data-coupon-applies-error]');
+        const appliesTrigger = form.querySelector('[data-coupon-products-toggle]');
+        if (appliesError) appliesError.hidden = false;
+        if (appliesTrigger) {
+          appliesTrigger.style.borderColor = '#b91c1c';
+          appliesTrigger.focus();
+        }
+        toast('Select products', 'Please select at least one product/category for this coupon (or choose All Merch Products).', 'warning');
         return;
       }
       if (!entity.discountValue && !hasScopeRules) {
