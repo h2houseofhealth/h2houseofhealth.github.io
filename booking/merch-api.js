@@ -21,8 +21,10 @@ const router = express.Router();
 
 const FIXED_ADMIN_EMAIL = 'h2houseofhealth@gmail.com';
 const ADMIN_DISCOUNT_GATE_PASSWORD = String(process.env.ADMIN_DISCOUNT_GATE_PASSWORD || '').trim();
-const RYAN_BUNDLE_EXTRA_DISCOUNT_PAISE = 170900;
+const RYAN_BUNDLE_EXTRA_DISCOUNT_PAISE = 174800;
 const RYAN_INDIVIDUAL_DISCOUNT_PCT = 5;
+const RYAN_BOTTLE_DISCOUNT_PAISE = 114900;
+const RYAN_MIST_DISCOUNT_PAISE = 59900;
 const RYAN_BOTTLE_COMMISSION_PAISE = 230000;
 const RYAN_MIST_COMMISSION_PAISE = 100000;
 
@@ -395,7 +397,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
             const comboName = 'H2 Bottle & Mist Combo';
             const comboSlug = 'h2-bottle-mist-combo';
             const comboDesc = 'Exclusive H2 wellness combo featuring the H2 Molecular Hydrogen Water Bottle and H2 Hydrogen Mist Spray.';
-            const comboPricePaise = 2499000;
+            const comboPricePaise = 3299000;
             const comboImage = '/cdn/shop/files/hero/h2-bottle-mist-combo-transparent.png';
             const comboStock = 20;
             const comboSku = 'COMBO-BTL-MST-460';
@@ -544,6 +546,23 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     db.prepare("UPDATE merch_products SET image_url = '/cdn/shop/files/hero/h2-bottle-mist-combo-transparent.png' WHERE is_combo = 1 AND (image_url IS NULL OR image_url LIKE '%WhatsApp_Image%' OR image_url LIKE '%h2-merch-hero%')").run();
   } catch (varImgErr) {
     console.warn('[Merch Variant Image Migration] Notice:', varImgErr.message);
+  }
+
+  // One-time migration to set the Bottle & Mist combo selling price to ₹32,990 (₹1,990 off ₹34,980).
+  const updateComboPrice32990Key = 'update-combo-price-32990-v1';
+  if (!db.prepare('SELECT migration_key FROM merch_catalog_migrations WHERE migration_key = ?').get(updateComboPrice32990Key)) {
+    try {
+      const existingCombos = db.prepare("SELECT id FROM merch_products WHERE is_combo = 1 AND (slug = 'h2-bottle-merch-combo' OR slug = 'h2-bottle-mist-combo') AND deleted_at IS NULL").all();
+      for (const combo of existingCombos) {
+        db.transaction(() => {
+          db.prepare("UPDATE merch_products SET base_price = 3299000, updated_at = datetime('now') WHERE id = ?").run(combo.id);
+          db.prepare('UPDATE merch_variants SET price = 3299000 WHERE product_id = ? AND deleted_at IS NULL').run(combo.id);
+        })();
+      }
+      db.prepare('INSERT OR IGNORE INTO merch_catalog_migrations (migration_key) VALUES (?)').run(updateComboPrice32990Key);
+    } catch (priceErr) {
+      console.warn('[Merch Combo Price Migration] Notice:', priceErr.message);
+    }
   }
 
   // Restore the bundled product records if they were removed by the previous
@@ -1264,7 +1283,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     if (!ryanH2Coupon && ryanId) {
       db.prepare(`
         INSERT INTO coupons (code, description, portal, discount_type, discount_value, applies_to, is_active, active, coupon_type, influencer_id, created_at)
-        VALUES ('RYANH2', 'Ryan influencer discount (5% off bottles/mists, 15% off bottle + mist bundles)', 'merch', 'flat', 1150, 'merch', 1, 1, 'public', ?, datetime('now'))
+        VALUES ('RYANH2', 'Ryan influencer discount (₹1,149 off bottles, ₹599 off mists, ₹1,748 off bottle + mist bundles)', 'merch', 'flat', 1149, 'merch', 1, 1, 'public', ?, datetime('now'))
       `).run(ryanId);
     } else if (ryanH2Coupon && ryanId) {
       db.prepare("UPDATE coupons SET influencer_id = ?, is_active = 1, active = 1, applies_to = 'merch' WHERE id = ?").run(ryanId, ryanH2Coupon.id);
@@ -1986,8 +2005,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       {
         key: 'bottle',
         label: 'Bottle (H2 Water Bottle)',
-        discountType: 'percentage',
-        discountValue: RYAN_INDIVIDUAL_DISCOUNT_PCT,
+        discountType: 'flat',
+        discountValue: RYAN_BOTTLE_DISCOUNT_PAISE,
         commissionType: 'flat',
         commissionRate: 0,
         commissionPerOrderPaise: RYAN_BOTTLE_COMMISSION_PAISE,
@@ -1995,8 +2014,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       {
         key: 'mist',
         label: 'Mist (H2 Hydrogen Mist Spray)',
-        discountType: 'percentage',
-        discountValue: RYAN_INDIVIDUAL_DISCOUNT_PCT,
+        discountType: 'flat',
+        discountValue: RYAN_MIST_DISCOUNT_PAISE,
         commissionType: 'flat',
         commissionRate: 0,
         commissionPerOrderPaise: RYAN_MIST_COMMISSION_PAISE,
@@ -8466,7 +8485,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       bundleSubtotalPaise: standalonePairSubtotalPaise,
       bundleDiscountPaise: standaloneBaseBundleDiscountPaise + ryanExtraBundleDiscountPaise,
       ryanExtraBundleDiscountPaise,
-      individualDiscountPaise: Math.floor(((extraBottles * bottleAvg + extraMists * mistAvg) * RYAN_INDIVIDUAL_DISCOUNT_PCT) / 10000) * 100,
+      individualDiscountPaise: (extraBottles * RYAN_BOTTLE_DISCOUNT_PAISE) + (extraMists * RYAN_MIST_DISCOUNT_PAISE),
       commissionPaise: (bottleQty + comboBundleCount) * RYAN_BOTTLE_COMMISSION_PAISE + (mistQty + comboBundleCount) * RYAN_MIST_COMMISSION_PAISE,
     };
   }
@@ -9207,7 +9226,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         return Math.max(0, Math.round(Number(combo.selling_price || 0)));
       }
     }
-    return 0;
+    return 3299000;
   }
 
   function getMerchBundleDiscountPaise(bundleCode, items = []) {
