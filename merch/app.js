@@ -924,15 +924,12 @@
       const basePrice = products.reduce((total, product) => total + Number(getDefaultPurchasableVariant(product)?.price || product.basePrice || 0), 0);
       let offerPrice = basePrice;
       let savingsAmount = 0;
-      if (isRyan) {
-        savingsAmount = getBundleDiscountForPair(basePrice, true);
-        offerPrice = Math.max(0, basePrice - savingsAmount);
-      } else if (comboProduct && comboVariant) {
-        const comboPrice = Number(comboVariant.price || comboProduct.basePrice || comboProduct.price || 0);
-        if (comboPrice > 0 && comboPrice < basePrice) {
-          offerPrice = comboPrice;
-          savingsAmount = basePrice - comboPrice;
-        }
+      const comboPrice = (comboProduct && comboVariant)
+        ? Number(comboVariant.price || comboProduct.basePrice || comboProduct.price || 0)
+        : DEFAULT_BOTTLE_MIST_COMBO_PRICE_INR;
+      if (comboPrice > 0 && comboPrice < basePrice) {
+        offerPrice = comboPrice;
+        savingsAmount = basePrice - comboPrice;
       }
       const pairAvailable = products.length === bundle.keys.length && products.every((product) => {
         const variant = getDefaultPurchasableVariant(product);
@@ -1059,7 +1056,10 @@
     };
   }
 
-  const RYAN_BUNDLE_EXTRA_DISCOUNT_INR = 1709;
+  const DEFAULT_BOTTLE_MIST_COMBO_PRICE_INR = 32990;
+  const RYAN_BUNDLE_EXTRA_DISCOUNT_INR = 1748;
+  const RYAN_BOTTLE_DISCOUNT_INR = 1149;
+  const RYAN_MIST_DISCOUNT_INR = 599;
   const RYAN_INDIVIDUAL_DISCOUNT_PCT = 5;
 
   function getBundleDiscountForPair(pairSubtotalInr, isRyan = false) {
@@ -1067,14 +1067,12 @@
     if (subtotal <= 0) return 0;
     const comboProduct = getBottleMistComboProduct();
     const comboVariant = comboProduct ? getDefaultPurchasableVariant(comboProduct) : null;
-    const comboPrice = Number(comboVariant?.price || comboProduct?.basePrice || comboProduct?.price || 0);
-    const baseBundleDiscount = (comboPrice > 0 && comboPrice < subtotal)
+    const comboPrice = (comboProduct && comboVariant)
+      ? Number(comboVariant.price || comboProduct.basePrice || comboProduct.price || 0)
+      : DEFAULT_BOTTLE_MIST_COMBO_PRICE_INR;
+    return (comboPrice > 0 && comboPrice < subtotal)
       ? Math.max(0, subtotal - comboPrice)
       : 0;
-    if (isRyan) {
-      return baseBundleDiscount + RYAN_BUNDLE_EXTRA_DISCOUNT_INR;
-    }
-    return baseBundleDiscount;
   }
 
   const BUY_NOW_STORAGE_KEY = 'h2_merch_buy_now_session';
@@ -1247,9 +1245,9 @@
       localStorage.setItem(getBundleStorageKey(state.cartOwnerId), state.merchBundleCode);
     } catch {}
 
-    if (!hasInfluencer || isRyan) {
+    if (!hasInfluencer && !isRyan) {
       const bundleTotal = bundleItems.reduce((sum, item) => sum + Number(item.variant.price || 0), 0);
-      const bundleDiscount = getBundleDiscountForPair(bundleTotal, isRyan);
+      const bundleDiscount = getBundleDiscountForPair(bundleTotal, false);
       state.merchBundlePreview = {
         code: state.merchBundleCode,
         description: `Bundle & Save — ${formatPrice(bundleDiscount)} off Bottle + Mist`,
@@ -2934,7 +2932,7 @@ function getWishlistProductPrice(item) {
         }, 0);
         const bottleAvg = bottleQty > 0 ? bottleTotal / bottleQty : 0;
         const mistAvg = mistQty > 0 ? mistTotal / mistQty : 0;
-        const indDiscount = Math.floor(((indBottles * bottleAvg + indMists * mistAvg) * RYAN_INDIVIDUAL_DISCOUNT_PCT) / 100);
+        const indDiscount = (indBottles * RYAN_BOTTLE_DISCOUNT_INR) + (indMists * RYAN_MIST_DISCOUNT_INR);
         couponDiscount = ((standaloneBundleCount + comboBundleCount) * RYAN_BUNDLE_EXTRA_DISCOUNT_INR) + indDiscount;
       } else if (bundleDiscount === 0) {
         couponDiscount = Math.max(0, Number(state.merchCouponPreview.discountAmountInr || 0));
@@ -7427,9 +7425,9 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       localStorage.setItem('merch_bundle_code', state.merchBundleCode);
     } catch {}
 
-    if (!hasInfluencer || isRyan) {
+    if (!hasInfluencer && !isRyan) {
       const bundleTotal = bundleItems.reduce((sum, item) => sum + Number(item.variant.price || 0), 0);
-      const bundleDiscount = getBundleDiscountForPair(bundleTotal, isRyan);
+      const bundleDiscount = getBundleDiscountForPair(bundleTotal, false);
       state.merchBundlePreview = {
         code: state.merchBundleCode,
         description: `Bundle & Save — ${formatPrice(bundleDiscount)} off Bottle + Mist`,
@@ -7505,15 +7503,12 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       const isRyan = isRyanAttribution();
       let bundleOfferPrice = regularTotal;
       let savingsAmount = 0;
-      if (isRyan) {
-        savingsAmount = getBundleDiscountForPair(regularTotal, true);
-        bundleOfferPrice = Math.max(0, regularTotal - savingsAmount);
-      } else if (comboProduct && comboVariant) {
-        const comboPrice = Number(comboVariant.price || comboProduct.basePrice || comboProduct.price || 0);
-        if (comboPrice > 0 && comboPrice < regularTotal) {
-          bundleOfferPrice = comboPrice;
-          savingsAmount = regularTotal - comboPrice;
-        }
+      const comboPrice = (comboProduct && comboVariant)
+        ? Number(comboVariant.price || comboProduct.basePrice || comboProduct.price || 0)
+        : DEFAULT_BOTTLE_MIST_COMBO_PRICE_INR;
+      if (comboPrice > 0 && comboPrice < regularTotal) {
+        bundleOfferPrice = comboPrice;
+        savingsAmount = regularTotal - comboPrice;
       }
       const savingsPercent = regularTotal > 0 ? Math.round((savingsAmount / regularTotal) * 100) : 0;
 
@@ -7523,7 +7518,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       bundleCardHtml = `
         <div class="checkout-rec-card checkout-rec-card--bundle" data-bundle-code="H2BUNDLE15">
           <div class="checkout-rec-bundle__header">
-            <span class="checkout-rec-bundle__badge">SAVE ${formatCheckoutMoney(savingsAmount)}</span>
+            ${savingsAmount > 0 ? `<span class="checkout-rec-bundle__badge">SAVE ${formatCheckoutMoney(savingsAmount)}</span>` : '<span class="checkout-rec-bundle__badge">BUNDLE</span>'}
             <span class="checkout-rec-bundle__tag">Bundle Offer</span>
           </div>
           <div class="checkout-rec-bundle__images">
@@ -7542,8 +7537,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
             <p class="checkout-rec-bundle__includes">Includes: ${escapeHtml(bottleProduct.name)} + ${escapeHtml(mistProduct.name)}</p>
             <div class="checkout-rec-bundle__pricing">
               <span class="checkout-rec-bundle__price">${formatCheckoutMoney(bundleOfferPrice)}</span>
-              <span class="checkout-rec-bundle__original">${formatCheckoutMoney(regularTotal)}</span>
-              <span class="checkout-rec-bundle__savings">Save ${formatCheckoutMoney(savingsAmount)} (${savingsPercent}% OFF)</span>
+              ${savingsAmount > 0 ? `<span class="checkout-rec-bundle__original">${formatCheckoutMoney(regularTotal)}</span><span class="checkout-rec-bundle__savings">Save ${formatCheckoutMoney(savingsAmount)} (${savingsPercent}% OFF)</span>` : ''}
             </div>
           </div>
           <button type="button" class="checkout-rec-card__add-btn ${isBundleInOrder ? 'is-added' : ''}" data-checkout-add-bundle="H2BUNDLE15" ${isBundleInOrder ? 'disabled' : ''} aria-label="${isBundleInOrder ? 'Bundle already in order' : 'Add Bottle + Mist Bundle to order'}">
