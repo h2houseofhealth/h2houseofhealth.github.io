@@ -878,6 +878,43 @@ function getUserTabFromHash(hash) {
   return '';
 }
 
+const AUTH_RETURN_TO_SESSION_KEY = 'h2_auth_return_to';
+
+function sanitizeAuthReturnToUrl(raw = '') {
+  const candidate = String(raw || '').trim();
+  if (!candidate) return '';
+  let url;
+  try {
+    url = new URL(candidate, window.location.origin);
+  } catch {
+    return '';
+  }
+  if (url.origin !== window.location.origin) return '';
+  const path = `${url.pathname}${url.search}${url.hash}`;
+  if (!path.startsWith('/') || path.startsWith('//') || path.startsWith('/\\')) return '';
+  if (url.pathname.startsWith('/merch/auth.html')) return '';
+  return path;
+}
+
+function storeAuthReturnToUrl(raw = '') {
+  const safe = sanitizeAuthReturnToUrl(raw);
+  if (!safe) return '';
+  try { window.sessionStorage?.setItem(AUTH_RETURN_TO_SESSION_KEY, safe); } catch {}
+  return safe;
+}
+
+function getStoredAuthReturnToUrl() {
+  try {
+    return sanitizeAuthReturnToUrl(window.sessionStorage?.getItem(AUTH_RETURN_TO_SESSION_KEY) || '');
+  } catch {
+    return '';
+  }
+}
+
+function clearStoredAuthReturnToUrl() {
+  try { window.sessionStorage?.removeItem(AUTH_RETURN_TO_SESSION_KEY); } catch {}
+}
+
 function getSafeBookingReturnStateFromUrl(returnTo = '') {
   const raw = String(returnTo || '').trim();
   if (!raw) return null;
@@ -1098,6 +1135,20 @@ async function finishAuthSuccess(result) {
   state.pendingPreAuthChoice = '';
   state.showAuthCard = false;
   state.isGuestUser = false;
+
+  const externalReturnTo = String(result?.user?.role || '').toLowerCase() !== 'admin'
+    ? getStoredAuthReturnToUrl()
+    : '';
+  if (externalReturnTo && !externalReturnTo.startsWith('/booking')) {
+    clearStoredAuthReturnToUrl();
+    try {
+      await promotePendingGuestCartAfterAuth();
+    } catch {}
+    window.location.replace(externalReturnTo);
+    return;
+  }
+  clearStoredAuthReturnToUrl();
+
   const restoredReturnState = routeAfterAuthSuccess();
   render();
 
@@ -1127,6 +1178,21 @@ async function bootstrap() {
   const launchGuestBooking = params.get('entry') === 'guest';
   const requestedAuth = params.get('auth') === '1';
   const hasGoogleAuthError = params.get('auth_error') === 'google';
+  const rawReturnToParam = params.get('returnTo') || '';
+  if (rawReturnToParam) {
+    storeAuthReturnToUrl(rawReturnToParam);
+  } else if (requestedAuth && !getStoredAuthReturnToUrl()) {
+    let referrerFallback = '/';
+    try {
+      if (document.referrer) {
+        const refUrl = new URL(document.referrer, window.location.origin);
+        if (refUrl.origin === window.location.origin && !refUrl.pathname.startsWith('/booking') && !refUrl.pathname.startsWith('/merch/auth.html')) {
+          referrerFallback = `${refUrl.pathname}${refUrl.search}${refUrl.hash}`;
+        }
+      }
+    } catch {}
+    storeAuthReturnToUrl(referrerFallback);
+  }
   const incomingReturnState = getIncomingAuthReturnState();
   if (incomingReturnState) {
     storePendingAuthReturnState({
@@ -2653,7 +2719,8 @@ function renderAuthMode(preserveMessage = false) {
   const shouldShowGoogleAuth = isLoginStep || isSignupDetailsStep;
   if (elements.googleAuthBtn) {
     elements.googleAuthBtn.hidden = !shouldShowGoogleAuth;
-    elements.googleAuthBtn.href = buildApiUrl('/auth/google?returnTo=/booking/');
+    const oauthReturnTo = getStoredAuthReturnToUrl() || '/booking/';
+    elements.googleAuthBtn.href = buildApiUrl(`/auth/google?returnTo=${encodeURIComponent(oauthReturnTo)}`);
   }
   if (elements.authDivider) {
     elements.authDivider.hidden = !shouldShowGoogleAuth;
@@ -13480,14 +13547,15 @@ function syncNavbarAuth(user = state.user) {
       navbarBtn.classList.remove('h2-navbar__btn--profile');
       navbarBtn.classList.add('h2-navbar__btn--outline');
       navbarBtn.innerHTML = 'Sign Up / Sign In';
-      navbarBtn.setAttribute('href', '/booking/?auth=1');
+      const bookingReturnUrl = '/booking/?auth=1&returnTo=' + encodeURIComponent(window.location.pathname + window.location.search + window.location.hash);
+      navbarBtn.setAttribute('href', bookingReturnUrl);
       navbarBtn.setAttribute('aria-label', 'Sign Up or Sign In');
       navbarBtn.onclick = null;
     }
     if (drawerAuthBtn) {
       drawerAuthBtn.classList.remove('h2-navbar__btn--profile');
       drawerAuthBtn.innerHTML = 'Sign Up / Sign In';
-      drawerAuthBtn.setAttribute('href', '/booking/?auth=1');
+      drawerAuthBtn.setAttribute('href', '/booking/?auth=1&returnTo=' + encodeURIComponent(window.location.pathname + window.location.search + window.location.hash));
       drawerAuthBtn.setAttribute('aria-label', 'Sign Up or Sign In');
       drawerAuthBtn.onclick = null;
     }

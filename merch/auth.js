@@ -44,12 +44,26 @@ function buildApiUrl(url = '') {
   return `${apiBase}${normalized}`;
 }
 
+function sanitizeSafeReturnTo(raw) {
+  const candidate = String(raw || '').trim();
+  if (!candidate) return '';
+  if (!candidate.startsWith('/') || candidate.startsWith('//') || candidate.startsWith('/\\')) return '';
+  if (candidate.startsWith('/merch/auth.html')) return '';
+  return candidate;
+}
+
 function getReturnTo() {
   const params = new URLSearchParams(window.location.search || '');
-  const candidate = String(params.get('returnTo') || '').trim();
-  if (!candidate) return '/merch/wellness-products/';
-  if (!candidate.startsWith('/')) return '/merch/wellness-products/';
-  return candidate;
+  const fromQuery = sanitizeSafeReturnTo(params.get('returnTo') || '');
+  if (fromQuery) {
+    try { window.sessionStorage?.setItem('h2_auth_return_to', fromQuery); } catch {}
+    return fromQuery;
+  }
+  try {
+    const fromStorage = sanitizeSafeReturnTo(window.sessionStorage?.getItem('h2_auth_return_to') || '');
+    if (fromStorage) return fromStorage;
+  } catch {}
+  return '/';
 }
 
 const ADMIN_LOGIN_EMAIL = 'h2houseofhealth@gmail.com';
@@ -530,7 +544,9 @@ async function finishAuthSuccess(result) {
       // Ignore storage issues.
     }
   }
-  window.location.replace(getPostAuthRedirectTarget({ user }));
+  const target = getPostAuthRedirectTarget({ user });
+  try { window.sessionStorage?.removeItem('h2_auth_return_to'); } catch {}
+  window.location.replace(target);
 }
 
 async function submitAuth() {
