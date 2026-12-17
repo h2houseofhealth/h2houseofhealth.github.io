@@ -9263,7 +9263,22 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   function resolveCouponTargetCatalogItems(couponRow) {
     const items = [];
     const unavailableItems = [];
-    const appliesTo = String(couponRow?.applies_to || couponRow?.appliesTo || 'merch').trim().toLowerCase();
+    const seenVariantIds = new Set();
+    const seenUnavailableKeys = new Set();
+
+    const pushAvailableItem = (entry) => {
+      if (!entry || !entry.variantId || seenVariantIds.has(Number(entry.variantId))) return;
+      seenVariantIds.add(Number(entry.variantId));
+      items.push(entry);
+    };
+
+    const pushUnavailableItem = (entry) => {
+      if (!entry) return;
+      const key = `${entry.productId || ''}:${entry.variantId || ''}:${entry.reason || ''}`;
+      if (seenUnavailableKeys.has(key)) return;
+      seenUnavailableKeys.add(key);
+      unavailableItems.push(entry);
+    };
 
     const pickDefaultVariantForProduct = (productId) => {
       const product = db.prepare(`
@@ -9273,7 +9288,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         LIMIT 1
       `).get(Number(productId));
       if (!product || Number(product.is_active || 0) !== 1 || product.deleted_at) {
-        if (product?.name) unavailableItems.push({ productId: Number(productId), name: product.name, reason: 'inactive' });
+        if (product?.name) pushUnavailableItem({ productId: Number(productId), name: product.name, reason: 'inactive' });
         return;
       }
       const variants = db.prepare(`
@@ -9284,10 +9299,10 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       `).all(Number(productId));
       const inStock = variants.find((v) => Number(v.stock || 0) > 0);
       if (!inStock) {
-        unavailableItems.push({ productId: Number(product.id), name: product.name, reason: 'out_of_stock' });
+        pushUnavailableItem({ productId: Number(product.id), name: product.name, reason: 'out_of_stock' });
         return;
       }
-      items.push({
+      pushAvailableItem({
         productId: Number(product.id),
         productName: product.name,
         variantId: Number(inStock.id),
@@ -9299,64 +9314,96 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       });
     };
 
-    const prodMatch = appliesTo.match(/^product:([\d,]+)$/);
-    if (prodMatch) {
-      const prodIds = [...new Set(prodMatch[1].split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0))];
-      for (const pid of prodIds) {
-        pickDefaultVariantForProduct(pid);
-      }
-      return { items, unavailableItems };
-    }
+    const resolveSingleScope = (rawScope) => {
+      const scope = String(rawScope || '').trim().toLowerCase();
+      if (!scope || ['all', 'merch', 'services', 'membership'].includes(scope)) return;
 
-    const varMatch = appliesTo.match(/^variant:([\d,]+)$/);
-    if (varMatch) {
-      const varIds = [...new Set(varMatch[1].split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0))];
-      for (const vid of varIds) {
-        const vRow = db.prepare(`
-          SELECT v.id, v.product_id AS productId, v.sku, v.color, v.size, v.price, v.stock, v.is_active AS isActive,
-                 p.name AS productName, p.is_active AS productActive, p.deleted_at AS productDeletedAt
-          FROM merch_variants v
-          JOIN merch_products p ON p.id = v.product_id
-          WHERE v.id = ?
-          LIMIT 1
-        `).get(vid);
-        if (!vRow || Number(vRow.isActive || 0) !== 1 || Number(vRow.productActive || 0) !== 1 || vRow.productDeletedAt) {
-          if (vRow?.productName) unavailableItems.push({ productId: Number(vRow.productId), variantId: vid, name: vRow.productName, reason: 'inactive' });
-          continue;
+      const prodMatch = scope.match(/^product:([\d,]+)$/);
+      if (prodMatch) {
+        const prodIds = [...new Set(prodMatch[1].split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+        for (const pid of prodIds) {
+          pickDefaultVariantForProduct(pid);
         }
-        if (Number(vRow.stock || 0) <= 0) {
-          unavailableItems.push({ productId: Number(vRow.productId), variantId: vid, name: vRow.productName, reason: 'out_of_stock' });
-          continue;
-        }
-        items.push({
-          productId: Number(vRow.productId),
-          productName: vRow.productName,
-          variantId: Number(vRow.id),
-          sku: vRow.sku || '',
-          color: vRow.color || '',
-          size: vRow.size || '',
-          price: Number(vRow.price || 0),
-          stock: Number(vRow.stock || 0),
-        });
+        return;
       }
-      return { items, unavailableItems };
-    }
 
-    const catMatch = appliesTo.match(/^category:([a-z0-9_\-,]+)$/);
-    if (catMatch) {
-      const cats = [...new Set(catMatch[1].split(',').map((s) => s.trim().toLowerCase()).filter(Boolean))];
-      if (cats.length) {
-        const placeholders = cats.map(() => '?').join(',');
-        const catProds = db.prepare(`
-          SELECT id FROM merch_products
-          WHERE LOWER(category) IN (${placeholders}) AND is_active = 1 AND deleted_at IS NULL
-          ORDER BY id ASC
-        `).all(...cats);
-        for (const p of catProds) {
-          pickDefaultVariantForProduct(p.id);
+      const varMatch = scope.match(/^variant:([\d,]+)$/);
+      if (varMatch) {
+        const varIds = [...new Set(varMatch[1].split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+        for (const vid of varIds) {
+          const vRow = db.prepare(`
+            SELECT v.id, v.product_id AS productId, v.sku, v.color, v.size, v.price, v.stock, v.is_active AS isActive,
+                   p.name AS productName, p.is_active AS productActive, p.deleted_at AS productDeletedAt
+            FROM merch_variants v
+            JOIN merch_products p ON p.id = v.product_id
+            WHERE v.id = ?
+            LIMIT 1
+          `).get(vid);
+          if (!vRow || Number(vRow.isActive || 0) !== 1 || Number(vRow.productActive || 0) !== 1 || vRow.productDeletedAt) {
+            if (vRow?.productName) pushUnavailableItem({ productId: Number(vRow.productId), variantId: vid, name: vRow.productName, reason: 'inactive' });
+            continue;
+          }
+          if (Number(vRow.stock || 0) <= 0) {
+            pushUnavailableItem({ productId: Number(vRow.productId), variantId: vid, name: vRow.productName, reason: 'out_of_stock' });
+            continue;
+          }
+          pushAvailableItem({
+            productId: Number(vRow.productId),
+            productName: vRow.productName,
+            variantId: Number(vRow.id),
+            sku: vRow.sku || '',
+            color: vRow.color || '',
+            size: vRow.size || '',
+            price: Number(vRow.price || 0),
+            stock: Number(vRow.stock || 0),
+          });
+        }
+        return;
+      }
+
+      const catMatch = scope.match(/^category:([a-z0-9_\-,]+)$/);
+      if (catMatch) {
+        const cats = [...new Set(catMatch[1].split(',').map((s) => s.trim().toLowerCase()).filter(Boolean))];
+        if (cats.length) {
+          const placeholders = cats.map(() => '?').join(',');
+          const catProds = db.prepare(`
+            SELECT id FROM merch_products
+            WHERE LOWER(category) IN (${placeholders}) AND is_active = 1 AND deleted_at IS NULL AND COALESCE(is_combo, 0) = 0
+            ORDER BY id ASC
+          `).all(...cats);
+          for (const p of catProds) {
+            pickDefaultVariantForProduct(p.id);
+          }
+        }
+        return;
+      }
+
+      const bundleMatch = scope.match(/^bundle:([a-z0-9_+\-,]+)$/);
+      if (bundleMatch) {
+        const cats = [...new Set(bundleMatch[1].split(/[+,]/).map((s) => s.trim().toLowerCase()).filter(Boolean))];
+        if (cats.length) {
+          const placeholders = cats.map(() => '?').join(',');
+          const catProds = db.prepare(`
+            SELECT id FROM merch_products
+            WHERE LOWER(category) IN (${placeholders}) AND is_active = 1 AND deleted_at IS NULL AND COALESCE(is_combo, 0) = 0
+            ORDER BY id ASC
+          `).all(...cats);
+          for (const p of catProds) {
+            pickDefaultVariantForProduct(p.id);
+          }
         }
       }
-      return { items, unavailableItems };
+    };
+
+    resolveSingleScope(couponRow?.applies_to || couponRow?.appliesTo || '');
+
+    const scopeRules = parseCouponScopeRules(couponRow?.scopeRules ?? couponRow?.scopeRulesJson ?? couponRow?.scope_rules_json);
+    if (Array.isArray(scopeRules) && scopeRules.length > 0) {
+      for (const rule of scopeRules) {
+        if (rule?.scope) {
+          resolveSingleScope(rule.scope);
+        }
+      }
     }
 
     return { items, unavailableItems };
