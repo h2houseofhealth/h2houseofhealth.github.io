@@ -545,8 +545,8 @@
                             ? `${coupon.recipientEmail || 'Private'}${coupon.trackingSlug ? ` · /c/${coupon.trackingSlug}` : ''}`
                             : typeValue === 'friends_family'
                               ? (coupon.trackingSlug ? `/c/${coupon.trackingSlug}` : `/c/${coupon.code}`)
-                              : typeValue === 'general'
-                                ? `General${coupon.trackingSlug ? ` · /c/${coupon.trackingSlug}` : ''}`
+                              : ['general', 'seasonal', 'festival', 'first_purchase'].includes(typeValue)
+                                ? `${typeValue === 'first_purchase' ? 'First Purchase' : typeValue === 'seasonal' ? 'Seasonal' : typeValue === 'festival' ? 'Festival' : 'General'}${coupon.trackingSlug ? ` · /c/${coupon.trackingSlug}` : ''}`
                                 : `${getCouponInfluencerLabel(coupon) || (typeValue === 'influencer' ? 'Influencer' : 'General')}${typeValue === 'influencer' && coupon.trackingSlug ? ` · /c/${coupon.trackingSlug}` : ''}`;
                         const expiryValue = coupon.validTill || coupon.expiresAt || coupon.expiry || '';
                         const statusValue = Number(coupon.active ?? coupon.isActive ?? 0) === 1 ? 'active' : 'inactive';
@@ -617,7 +617,7 @@
                     </div>
                     ${(() => {
                       const selectedType = getCouponTypeValue(selectedCoupon);
-                      const supportsTrackedLink = ['private', 'general', 'influencer'].includes(selectedType);
+                      const supportsTrackedLink = ['private', 'general', 'seasonal', 'festival', 'first_purchase', 'influencer'].includes(selectedType);
                       const hasTracking = selectedType === 'friends_family' || (supportsTrackedLink && Boolean(selectedCoupon.trackingSlug));
                       if (hasTracking) {
                         const fullUrl = `${window.location.origin}/c/${selectedCoupon.trackingSlug || selectedCoupon.code}`;
