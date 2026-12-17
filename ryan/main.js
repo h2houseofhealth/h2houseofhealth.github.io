@@ -59,10 +59,10 @@ const BUNDLE_OFFER = {
   productId: 'bundle',
   name: 'Bottle + Mist Bundle',
   variant: 'Silver Bottle + White Mist',
-  price: 29733,
+  price: 32990,
   originalPrice: 34980,
-  savingsAmount: 5247,
-  savingsPercent: '15% OFF',
+  savingsAmount: 1990,
+  savingsPercent: '₹1,990 OFF',
   title: 'Bottle + Mist Bundle',
   desc: 'Includes: H2 Molecular Hydrogen Water Bottle + H2 Hydrogen Mist Spray',
   bottleThumb: 'assets/products/bottle-silver.png',
@@ -131,12 +131,14 @@ const BEST_OFFERS_ITEMS = [
    CART STORE MANAGEMENT (Single Source of Truth)
    ========================================================================== */
 const DEFAULT_COUPON_CODE = 'RYANH2';
-const DEFAULT_COUPON_DISCOUNT = 1150;
+const DEFAULT_COUPON_DISCOUNT = 1149;
 // Ryan pricing rules (must mirror getRyanPricing in booking/merch-api.js):
-// bottle + mist pair = bundle (15% off), extra bottles / mists = 5% off.
+// Bottle discount: ₹1,149, Mist discount: ₹599, Bottle + Mist bundle (₹34,980): ₹1,748 when RYANH2 coupon is applied.
 // Commission to Ryan: ₹2,300 per bottle + ₹1,000 per mist.
-const RYAN_BUNDLE_DISCOUNT_RATE = 0.15;
-const RYAN_INDIVIDUAL_DISCOUNT_RATE = 0.05;
+const DEFAULT_BOTTLE_MIST_COMBO_PRICE_RS = 32990;
+const RYAN_BOTTLE_DISCOUNT_RS = 1149;
+const RYAN_MIST_DISCOUNT_RS = 599;
+const RYAN_BUNDLE_DISCOUNT_RS = RYAN_BOTTLE_DISCOUNT_RS + RYAN_MIST_DISCOUNT_RS;
 // Money helpers: totals are exact to the paisa and are never rounded to whole rupees,
 // so the page total always equals the amount the server sends to Razorpay.
 const roundRs = (value) => Math.round(value * 100) / 100;
@@ -387,8 +389,9 @@ async function syncPricesFromServer() {
 
     const pairPrice = getRyanPairPrice();
     BUNDLE_OFFER.originalPrice = pairPrice;
-    BUNDLE_OFFER.price = roundRs(pairPrice * (1 - RYAN_BUNDLE_DISCOUNT_RATE));
-    BUNDLE_OFFER.savingsAmount = roundRs(pairPrice * RYAN_BUNDLE_DISCOUNT_RATE);
+    BUNDLE_OFFER.price = Math.min(pairPrice, DEFAULT_BOTTLE_MIST_COMBO_PRICE_RS);
+    BUNDLE_OFFER.savingsAmount = Math.max(0, pairPrice - BUNDLE_OFFER.price);
+    BUNDLE_OFFER.savingsPercent = BUNDLE_OFFER.savingsAmount > 0 ? `₹${BUNDLE_OFFER.savingsAmount.toLocaleString('en-IN')} OFF` : '';
 
     currentCart.forEach((item) => {
       if (isPreMadeBundle(item)) {
@@ -947,19 +950,19 @@ function renderCartDrawer() {
   const unbundledBottles = getCartIndividualBottleCount();
   const unbundledMists = getCartIndividualMistCount();
 
-  // Confirmed Business Rules:
-  // Bundle (1 bottle + 1 mist): 15% off
-  // Bottle / mist not part of a bundle: 5% off
-  const bundleDiscount = roundRs(totalBundleCount * getRyanPairPrice() * RYAN_BUNDLE_DISCOUNT_RATE);
-  const autoBundleDiscount = roundRs(autoBundleCount * getRyanPairPrice() * RYAN_BUNDLE_DISCOUNT_RATE);
-  const unbundledBottleDiscount = roundRs(unbundledBottles * H2_CATALOGUE[0].price * RYAN_INDIVIDUAL_DISCOUNT_RATE);
-  const unbundledMistDiscount = roundRs(unbundledMists * H2_CATALOGUE[1].price * RYAN_INDIVIDUAL_DISCOUNT_RATE);
+  // Ryan pricing rules:
+  // Bundle shows ₹34,980; when RYANH2 coupon is applied: ₹1,748 off bundle (₹1,149 bottle + ₹599 mist).
+  const bundleUnitDiscount = Math.max(0, getRyanPairPrice() - BUNDLE_OFFER.price);
+  const bundleDiscount = roundRs(totalBundleCount * bundleUnitDiscount);
+  const unbundledBottleDiscount = roundRs(unbundledBottles * RYAN_BOTTLE_DISCOUNT_RS);
+  const unbundledMistDiscount = roundRs(unbundledMists * RYAN_MIST_DISCOUNT_RS);
 
   const hasEligibleItems = (getCartTotalBottleCount() > 0 || getCartStandaloneMistCount() > 0);
   const hasBottleInCart = getCartTotalBottleCount() > 0 || currentCart.some((item) => isStandaloneBottle(item) || isPreMadeBundle(item) || /bottle/i.test(String(item.name || item.productId || item.id || '')));
   const isCouponValid = Boolean(appliedCoupon && VALID_RYAN_CODES.includes(appliedCoupon) && hasEligibleItems);
-  // Ryan Fernando exclusive coupon: 5% off each unbundled bottle / mist
-  const ryanCustomerDiscount = isCouponValid ? roundRs((unbundledBottles * H2_CATALOGUE[0].price + unbundledMists * H2_CATALOGUE[1].price) * RYAN_INDIVIDUAL_DISCOUNT_RATE) : 0;
+  const ryanCustomerDiscount = isCouponValid
+    ? roundRs((totalBundleCount * RYAN_BUNDLE_DISCOUNT_RS) + unbundledBottleDiscount + unbundledMistDiscount)
+    : 0;
 
   // Total user discount: automatic bundle discount + applied Ryan coupon discount
   const totalUserDiscount = bundleDiscount + ryanCustomerDiscount;
@@ -989,7 +992,7 @@ function renderCartDrawer() {
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
             </svg>
-            <span>Coupon <strong>${appliedCoupon}</strong> active — saves <strong>5%</strong> on a Water Bottle or Mist Spray and <strong>15%</strong> on a Bottle + Mist bundle.</span>
+            <span>Coupon <strong>${appliedCoupon}</strong> active — saves <strong>₹1,149</strong> on Bottle, <strong>₹599</strong> on Mist, and <strong>₹1,748</strong> on Bottle + Mist bundle.</span>
           `;
         }
       } else {
@@ -1007,7 +1010,7 @@ function renderCartDrawer() {
       if (appliedCoupon) {
         breakdownCouponRow.hidden = false;
         if (breakdownCouponLabel) {
-          breakdownCouponLabel.textContent = `Ryan's offer (5% on Bottles & Mists)`;
+          breakdownCouponLabel.textContent = `Ryan's offer (₹1,149 Bottle / ₹599 Mist / ₹1,748 Bundle)`;
         }
         if (breakdownCouponVal) {
           breakdownCouponVal.textContent = '₹0.00';
@@ -1116,7 +1119,7 @@ function renderCartDrawer() {
     if (totalBundleCount > 0) {
       bundleDiscountBanner.hidden = false;
       if (bundleDiscountLabel) {
-        bundleDiscountLabel.textContent = `Bottle + Mist Bundle — 15% off${totalBundleCount > 1 ? ` (${totalBundleCount} bundles)` : ''}`;
+        bundleDiscountLabel.textContent = `Bottle + Mist Bundle — ₹${bundleUnitDiscount.toLocaleString('en-IN')} off${totalBundleCount > 1 ? ` (${totalBundleCount} bundles)` : ''}`;
       }
       if (bundleDiscountVal) {
         bundleDiscountVal.textContent = `− ₹${bundleDiscount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -1147,19 +1150,12 @@ function renderCartDrawer() {
             </svg>
             <span>Coupon <strong>${appliedCoupon}</strong> applied: <strong>−₹${ryanCustomerDiscount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong> discount</span>
           `;
-        } else if (totalBundleCount > 0 && unbundledBottles === 0 && unbundledMists === 0) {
-          couponBadgeHighlight.innerHTML = `
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
-            </svg>
-            <span><strong>${appliedCoupon} applied</strong> — ₹0.00 additional coupon discount because the bundle discount already applies.</span>
-          `;
         } else {
           couponBadgeHighlight.innerHTML = `
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
             </svg>
-            <span>Coupon <strong>${appliedCoupon}</strong> active — saves <strong>5%</strong> on a Water Bottle or Mist Spray and <strong>15%</strong> on a Bottle + Mist bundle.</span>
+            <span>Coupon <strong>${appliedCoupon}</strong> active — saves <strong>₹1,149</strong> on Bottle, <strong>₹599</strong> on Mist, and <strong>₹1,748</strong> on Bottle + Mist bundle.</span>
           `;
         }
       }
@@ -1196,30 +1192,22 @@ function renderCartDrawer() {
       breakdownCouponRow.hidden = false;
       if (ryanCustomerDiscount > 0) {
         let itemsLabel = '';
-        if (unbundledBottles > 0 && unbundledMists === 0) {
-          itemsLabel = unbundledBottles > 1 ? ` (${unbundledBottles} bottles)` : '';
-        } else if (unbundledBottles === 0 && unbundledMists > 0) {
-          itemsLabel = unbundledMists > 1 ? ` (${unbundledMists} mists)` : ` (1 mist)`;
-        } else if (unbundledBottles > 0 && unbundledMists > 0) {
-          itemsLabel = ` (${unbundledBottles} bottle${unbundledBottles > 1 ? 's' : ''} + ${unbundledMists} mist${unbundledMists > 1 ? 's' : ''})`;
+        if (totalBundleCount > 0 && unbundledBottles === 0 && unbundledMists === 0) {
+          itemsLabel = totalBundleCount > 1 ? ` (${totalBundleCount} bundles)` : ' (Bottle + Mist)';
+        } else if (unbundledBottles > 0 && unbundledMists === 0 && totalBundleCount === 0) {
+          itemsLabel = unbundledBottles > 1 ? ` (${unbundledBottles} bottles)` : ' (1 bottle)';
+        } else if (unbundledBottles === 0 && unbundledMists > 0 && totalBundleCount === 0) {
+          itemsLabel = unbundledMists > 1 ? ` (${unbundledMists} mists)` : ' (1 mist)';
         }
         if (breakdownCouponLabel) {
-          breakdownCouponLabel.textContent = `Ryan's offer · 5% off${itemsLabel}`;
+          breakdownCouponLabel.textContent = `Ryan's offer (${appliedCoupon})${itemsLabel}`;
         }
         if (breakdownCouponVal) {
           breakdownCouponVal.textContent = `−₹${ryanCustomerDiscount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
         }
-      } else if (totalBundleCount > 0 && unbundledBottles === 0 && unbundledMists === 0) {
-        // Explain clearly why coupon discount is ₹0.00 when bundle is present
-        if (breakdownCouponLabel) {
-          breakdownCouponLabel.textContent = `Ryan's offer (bundle discount already applies)`;
-        }
-        if (breakdownCouponVal) {
-          breakdownCouponVal.textContent = `₹0.00`;
-        }
       } else {
         if (breakdownCouponLabel) {
-          breakdownCouponLabel.textContent = `Ryan's offer (5% on Bottles & Mists)`;
+          breakdownCouponLabel.textContent = `Ryan's offer (₹1,149 Bottle / ₹599 Mist / ₹1,748 Bundle)`;
         }
         if (breakdownCouponVal) {
           breakdownCouponVal.textContent = `₹0.00`;
@@ -1268,7 +1256,7 @@ function renderBestOffers() {
   const bundleCardHtml = `
     <div class="best-offer-bundle-card" data-bundle-card="true">
       <div class="bundle-card-top-row">
-        <span class="bundle-save-badge">SAVE 15%</span>
+        <span class="bundle-save-badge">${BUNDLE_OFFER.savingsAmount > 0 ? `SAVE ₹${BUNDLE_OFFER.savingsAmount.toLocaleString('en-IN')}` : 'BUNDLE'}</span>
         <span class="bundle-tag">BUNDLE OFFER</span>
       </div>
 
@@ -1295,8 +1283,7 @@ function renderBestOffers() {
         <p class="bundle-desc">${BUNDLE_OFFER.desc}</p>
         <div class="bundle-pricing-row">
           <strong class="bundle-price-main">₹${formatRs(BUNDLE_OFFER.price)}</strong>
-          <span class="bundle-price-strike">₹${formatRs(BUNDLE_OFFER.originalPrice)}</span>
-          <span class="bundle-savings-pill">Save ₹${formatRs(BUNDLE_OFFER.savingsAmount)} (${BUNDLE_OFFER.savingsPercent})</span>
+          ${BUNDLE_OFFER.savingsAmount > 0 ? `<span class="bundle-price-strike">₹${formatRs(BUNDLE_OFFER.originalPrice)}</span><span class="bundle-savings-pill">Save ₹${formatRs(BUNDLE_OFFER.savingsAmount)} (${BUNDLE_OFFER.savingsPercent})</span>` : ''}
         </div>
       </div>
 
@@ -1458,15 +1445,17 @@ function renderCheckoutPage() {
   const unbundledBottles = getCartIndividualBottleCount();
   const unbundledMists = getCartIndividualMistCount();
 
-  const bundleDiscount = roundRs(totalBundleCount * getRyanPairPrice() * RYAN_BUNDLE_DISCOUNT_RATE);
-  const autoBundleDiscount = roundRs(autoBundleCount * getRyanPairPrice() * RYAN_BUNDLE_DISCOUNT_RATE);
-  const unbundledBottleDiscount = roundRs(unbundledBottles * H2_CATALOGUE[0].price * RYAN_INDIVIDUAL_DISCOUNT_RATE);
-  const unbundledMistDiscount = roundRs(unbundledMists * H2_CATALOGUE[1].price * RYAN_INDIVIDUAL_DISCOUNT_RATE);
+  const bundleUnitDiscount = Math.max(0, getRyanPairPrice() - BUNDLE_OFFER.price);
+  const bundleDiscount = roundRs(totalBundleCount * bundleUnitDiscount);
+  const unbundledBottleDiscount = roundRs(unbundledBottles * RYAN_BOTTLE_DISCOUNT_RS);
+  const unbundledMistDiscount = roundRs(unbundledMists * RYAN_MIST_DISCOUNT_RS);
 
   const hasEligibleItems = (getCartTotalBottleCount() > 0 || getCartStandaloneMistCount() > 0);
   const hasBottleInCart = getCartTotalBottleCount() > 0 || currentCart.some((item) => isStandaloneBottle(item) || isPreMadeBundle(item) || /bottle/i.test(String(item.name || item.productId || item.id || '')));
   const isCouponValid = Boolean(appliedCoupon && VALID_RYAN_CODES.includes(appliedCoupon) && hasEligibleItems);
-  const ryanCustomerDiscount = isCouponValid ? roundRs((unbundledBottles * H2_CATALOGUE[0].price + unbundledMists * H2_CATALOGUE[1].price) * RYAN_INDIVIDUAL_DISCOUNT_RATE) : 0;
+  const ryanCustomerDiscount = isCouponValid
+    ? roundRs((totalBundleCount * RYAN_BUNDLE_DISCOUNT_RS) + unbundledBottleDiscount + unbundledMistDiscount)
+    : 0;
 
   const totalUserDiscount = bundleDiscount + ryanCustomerDiscount;
 
@@ -1727,12 +1716,12 @@ function renderCheckoutPage() {
           ` : ''}
           ${ryanCustomerDiscount > 0 ? `
             <div class="shopify-price-row shopify-price-row--discount">
-              <span>Ryan's offer · 5% off</span>
+              <span>Ryan's offer (${appliedCoupon})</span>
               <strong>−₹${ryanCustomerDiscount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
             </div>
           ` : (appliedCoupon ? `
             <div class="shopify-price-row shopify-price-row--discount" style="opacity:0.85;">
-              <span>Ryan's offer ${totalBundleCount > 0 && unbundledBottles === 0 && unbundledMists === 0 ? '(Bundle already includes 15% off)' : '(5% on Bottles & Mists)'}</span>
+              <span>Ryan's offer (₹1,149 Bottle / ₹599 Mist / ₹1,748 Bundle)</span>
               <strong>₹0.00</strong>
             </div>
           ` : '')}
@@ -1753,7 +1742,7 @@ function renderCheckoutPage() {
               <div class="shopify-savings-breakdown__row">
                 <div>
                   <strong>Bottle + Mist Bundle</strong>
-                  <small>15% OFF (${totalBundleCount} bundle${totalBundleCount > 1 ? 's' : ''})</small>
+                  <small>${BUNDLE_OFFER.savingsPercent || 'Bundle Savings'} (${totalBundleCount} bundle${totalBundleCount > 1 ? 's' : ''})</small>
                 </div>
                 <strong>₹${bundleDiscount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
               </div>
@@ -1762,7 +1751,7 @@ function renderCheckoutPage() {
               <div class="shopify-savings-breakdown__row">
                 <div>
                   <strong>Ryan Fernando Discount (${appliedCoupon})</strong>
-                  <small>Applied to standalone bottles &amp; mists</small>
+                  <small>₹1,149 off Bottle · ₹599 off Mist · ₹1,748 off Bundle</small>
                 </div>
                 <strong>₹${ryanCustomerDiscount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
               </div>
