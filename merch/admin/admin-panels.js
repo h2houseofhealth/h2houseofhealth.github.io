@@ -2945,7 +2945,7 @@
             </label>
             <label class="admin-field">
               <span>Overall Combo Price (rupees)</span>
-              <input class="admin-input" name="price" type="number" min="1" step="1" value="${escapeHtml(Number(entity?.price || comboVariant.price || 0))}" placeholder="e.g. 24990" required />
+              <input class="admin-input" name="price" type="number" min="1" step="1" value="${escapeHtml(Number(entity?.price || comboVariant.price || 0))}" placeholder="e.g. 32990" required />
             </label>
             <label class="admin-field">
               <span>Overall Combo Stock</span>
