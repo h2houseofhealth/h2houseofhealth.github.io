@@ -9368,7 +9368,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
           const placeholders = cats.map(() => '?').join(',');
           const catProds = db.prepare(`
             SELECT id FROM merch_products
-            WHERE LOWER(category) IN (${placeholders}) AND is_active = 1 AND deleted_at IS NULL AND COALESCE(is_combo, 0) = 0
+            WHERE LOWER(category) IN (${placeholders}) AND is_active = 1 AND deleted_at IS NULL
             ORDER BY id ASC
           `).all(...cats);
           for (const p of catProds) {
@@ -9385,7 +9385,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
           const placeholders = cats.map(() => '?').join(',');
           const catProds = db.prepare(`
             SELECT id FROM merch_products
-            WHERE LOWER(category) IN (${placeholders}) AND is_active = 1 AND deleted_at IS NULL AND COALESCE(is_combo, 0) = 0
+            WHERE LOWER(category) IN (${placeholders}) AND is_active = 1 AND deleted_at IS NULL
             ORDER BY id ASC
           `).all(...cats);
           for (const p of catProds) {
