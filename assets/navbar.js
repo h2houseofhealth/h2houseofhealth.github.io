@@ -203,6 +203,30 @@
     window.closeNavDrawer = closeDrawer;
   }
 
+  function getCurrentPageReturnTo() {
+    const path = window.location.pathname || '/';
+    const search = window.location.search || '';
+    const hash = window.location.hash || '';
+    return `${path}${search}${hash}`;
+  }
+
+  function getAuthRedirectHref() {
+    const isMerch = window.location.pathname.startsWith('/merch');
+    const returnTo = getCurrentPageReturnTo();
+    return isMerch
+      ? '/merch/auth.html?returnTo=' + encodeURIComponent(returnTo)
+      : '/booking/?auth=1&returnTo=' + encodeURIComponent(returnTo);
+  }
+
+  function persistAuthReturnTo() {
+    try {
+      const returnTo = getCurrentPageReturnTo();
+      if (returnTo && returnTo.startsWith('/') && !returnTo.startsWith('/merch/auth.html')) {
+        window.sessionStorage?.setItem('h2_auth_return_to', returnTo);
+      }
+    } catch {}
+  }
+
   // --- 4. Cross-Page Action Interceptors ---
   function bindActions() {
     const isMerchPage = window.location.pathname.startsWith('/merch');
@@ -299,14 +323,16 @@
         }
         if (isBookingPage) {
           e.preventDefault();
+          persistAuthReturnTo();
           if (typeof window.openAuthFromLanding === 'function') {
             window.openAuthFromLanding();
           } else {
-            window.location.href = '/booking/?auth=1';
+            window.location.href = getAuthRedirectHref();
           }
-        } else if (isMerchPage) {
+        } else {
           e.preventDefault();
-          window.location.href = '/merch/auth.html?returnTo=' + encodeURIComponent(window.location.pathname + window.location.search);
+          persistAuthReturnTo();
+          window.location.href = getAuthRedirectHref();
         }
       });
     });
@@ -350,12 +376,7 @@
       navbarBtn.classList.remove('h2-navbar__btn--profile');
       navbarBtn.classList.add('h2-navbar__btn--outline');
       navbarBtn.innerHTML = 'Sign Up / Sign In';
-      navbarBtn.setAttribute(
-        'href',
-        isMerch
-          ? '/merch/auth.html?returnTo=' + encodeURIComponent(window.location.pathname + window.location.search)
-          : '/booking/?auth=1'
-      );
+      navbarBtn.setAttribute('href', getAuthRedirectHref());
       navbarBtn.setAttribute('aria-label', 'Sign Up or Sign In');
       navbarBtn.onclick = null;
     }
@@ -364,12 +385,7 @@
     if (drawerAuthBtn) {
       drawerAuthBtn.classList.remove('h2-navbar__btn--profile');
       drawerAuthBtn.innerHTML = 'Sign Up / Sign In';
-      drawerAuthBtn.setAttribute(
-        'href',
-        isMerch
-          ? '/merch/auth.html?returnTo=' + encodeURIComponent(window.location.pathname + window.location.search)
-          : '/booking/?auth=1'
-      );
+      drawerAuthBtn.setAttribute('href', getAuthRedirectHref());
       drawerAuthBtn.setAttribute('aria-label', 'Sign Up or Sign In');
       drawerAuthBtn.onclick = null;
       const drawerItem = drawerAuthBtn.closest('li');

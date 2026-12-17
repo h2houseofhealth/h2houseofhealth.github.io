@@ -2390,11 +2390,52 @@ function getWishlistProductPrice(item) {
           isBundle: Boolean(item.isBundle),
           source: item.source || (item.isBundle ? 'bundle' : 'individual'),
         }));
+      } else {
+        state.cart = [];
+      }
+      if (targetUserId) {
+        const guestKey = getCartStorageKey(null);
+        const guestSaved = localStorage.getItem(guestKey);
+        if (guestSaved) {
+          try {
+            const guestItems = JSON.parse(guestSaved);
+            if (Array.isArray(guestItems) && guestItems.length) {
+              for (const gItem of guestItems) {
+                const gIsBundle = Boolean(gItem.isBundle);
+                const existing = state.cart.find(
+                  (c) => Number(c.variantId) === Number(gItem.variantId) && Boolean(c.isBundle) === gIsBundle
+                );
+                if (existing) {
+                  existing.quantity = Number(existing.quantity || 0) + Number(gItem.quantity || 1);
+                } else {
+                  state.cart.push({
+                    ...gItem,
+                    isBundle: gIsBundle,
+                    source: gItem.source || (gIsBundle ? 'bundle' : 'individual'),
+                  });
+                }
+              }
+              localStorage.setItem(key, JSON.stringify(state.cart));
+              syncCartToBackend(state.cart);
+            }
+            localStorage.removeItem(guestKey);
+          } catch {}
+        }
       }
       const bundleKey = getBundleStorageKey(targetUserId);
-      state.merchBundleCode = localStorage.getItem(bundleKey) || '';
+      const guestBundleKey = targetUserId ? getBundleStorageKey(null) : '';
+      state.merchBundleCode = localStorage.getItem(bundleKey) || (guestBundleKey ? localStorage.getItem(guestBundleKey) || '' : '');
+      if (targetUserId && guestBundleKey && localStorage.getItem(guestBundleKey)) {
+        localStorage.setItem(bundleKey, state.merchBundleCode);
+        localStorage.removeItem(guestBundleKey);
+      }
       const couponKey = getCouponStorageKey(targetUserId);
-      state.merchCouponCode = localStorage.getItem(couponKey) || '';
+      const guestCouponKey = targetUserId ? getCouponStorageKey(null) : '';
+      state.merchCouponCode = localStorage.getItem(couponKey) || (guestCouponKey ? localStorage.getItem(guestCouponKey) || '' : '');
+      if (targetUserId && guestCouponKey && localStorage.getItem(guestCouponKey)) {
+        localStorage.setItem(couponKey, state.merchCouponCode);
+        localStorage.removeItem(guestCouponKey);
+      }
     } catch {
       state.cart = [];
       state.merchBundleCode = '';
@@ -4109,14 +4150,14 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         navbarBtn.classList.add('h2-navbar__btn--outline');
         navbarBtn.classList.remove('h2-navbar__btn--profile');
         navbarBtn.innerHTML = 'Sign Up / Sign In';
-        navbarBtn.setAttribute('href', '/merch/auth.html?returnTo=' + encodeURIComponent(window.location.pathname + window.location.search));
+        navbarBtn.setAttribute('href', '/merch/auth.html?returnTo=' + encodeURIComponent(window.location.pathname + window.location.search + window.location.hash));
         navbarBtn.setAttribute('aria-label', 'Sign Up or Sign In');
         navbarBtn.onclick = null;
       }
       if (drawerAuthBtn) {
         drawerAuthBtn.classList.remove('h2-navbar__btn--profile');
         drawerAuthBtn.innerHTML = 'Sign Up / Sign In';
-        drawerAuthBtn.setAttribute('href', '/merch/auth.html?returnTo=' + encodeURIComponent(window.location.pathname + window.location.search));
+        drawerAuthBtn.setAttribute('href', '/merch/auth.html?returnTo=' + encodeURIComponent(window.location.pathname + window.location.search + window.location.hash));
         drawerAuthBtn.setAttribute('aria-label', 'Sign Up or Sign In');
         drawerAuthBtn.onclick = null;
       }
@@ -8196,7 +8237,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
           <section class="shopify-section shopify-section--contact">
             <div class="shopify-section__head">
               <h1 id="checkoutPageTitle">Contact</h1>
-              ${Boolean(state.currentUser || state.merchProfile?.id) ? '' : '<p>Already have an account? <a href="/merch/auth.html">Sign in</a></p>'}
+              ${Boolean(state.currentUser || state.merchProfile?.id) ? '' : `<p>Already have an account? <a href="/merch/auth.html?returnTo=${encodeURIComponent((window.location.pathname || '/merch/wellness-products/') + (window.location.search || '') + (window.location.hash || '#checkout'))}">Sign in</a></p>`}
             </div>
             ${renderCheckoutField({ name: 'email', label: 'Email', value: draft.email, type: 'email', placeholder: '', autocomplete: 'email', wide: true, icon: mailIcon, required: false })}
             <label class="shopify-check"><input name="emailOffers" type="checkbox" ${draft.emailOffers ? 'checked' : ''} /><span>Email me with news and offers</span></label>

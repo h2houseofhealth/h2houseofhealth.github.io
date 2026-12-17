@@ -1059,12 +1059,12 @@ function healthHandler(_req, res) {
 app.get(['/health', '/api/health'], healthHandler);
 
 function sanitizeAuthReturnUrl(raw) {
-  if (!raw || typeof raw !== 'string') return '/booking/';
+  if (!raw || typeof raw !== 'string') return '/';
   const trimmed = raw.trim();
   if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) {
     return trimmed;
   }
-  return '/booking/';
+  return '/';
 }
 
 app.get('/api/auth/config', (_req, res) => {
@@ -1074,7 +1074,7 @@ app.get('/api/auth/config', (_req, res) => {
 });
 
 app.get('/auth/google', ensureGoogleOAuthConfigured, (req, res, next) => {
-  const returnTo = sanitizeAuthReturnUrl(req.query.returnTo || req.query.state || '/booking/');
+  const returnTo = sanitizeAuthReturnUrl(req.query.returnTo || req.query.state || '/');
   const state = Buffer.from(JSON.stringify({ returnTo })).toString('base64url');
   passport.authenticate('google', {
     scope: ['profile', 'email'],
@@ -1083,7 +1083,7 @@ app.get('/auth/google', ensureGoogleOAuthConfigured, (req, res, next) => {
 });
 
 app.get('/auth/google/callback', ensureGoogleOAuthConfigured, (req, res, next) => {
-  let returnTo = '/booking/';
+  let returnTo = '/';
   if (req.query.state) {
     try {
       const decoded = JSON.parse(Buffer.from(String(req.query.state), 'base64url').toString('utf8'));
@@ -1126,7 +1126,7 @@ app.get('/auth/google/callback', ensureGoogleOAuthConfigured, (req, res, next) =
         return res.redirect(`/booking/#auth_token=${encodeURIComponent(token)}`);
       }
 
-      if (isMerch) {
+      if (isMerch || !returnTo.startsWith('/booking')) {
         return res.redirect(returnTo);
       }
 
@@ -1137,7 +1137,7 @@ app.get('/auth/google/callback', ensureGoogleOAuthConfigured, (req, res, next) =
         return res.redirect(`${basePath}#${hashParams.toString()}`);
       }
 
-      const cleanReturnTo = returnTo.endsWith('/') ? returnTo : `${returnTo}/`;
+      const cleanReturnTo = returnTo.includes('?') ? returnTo : (returnTo.endsWith('/') ? returnTo : `${returnTo}/`);
       return res.redirect(`${cleanReturnTo}#auth_token=${encodeURIComponent(token)}`);
     });
   })(req, res, next);
