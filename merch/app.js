@@ -3321,7 +3321,22 @@ function getWishlistProductPrice(item) {
     `;
     }).join('');
 
-    els.cartItems.innerHTML = bundleCartHtml + individualItemsHtml;
+    const sharedOfferHtml = state.sharedOfferBanner
+      ? `
+        <div class="cart-shared-offer-banner" style="background:#fef7f2;border:1px solid rgba(174,84,49,0.28);border-radius:10px;padding:10px 12px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+          <div style="font-size:12.5px;line-height:1.4;color:#5c2814;">
+            <strong style="display:block;color:#ae5431;">Shared Offer Applied</strong>
+            <span>${escapeHtml(state.sharedOfferBanner)}</span>
+          </div>
+          <button type="button" class="btn-link" data-cart-continue-shopping style="font-size:12px;font-weight:700;color:#ae5431;background:transparent;border:none;cursor:pointer;white-space:nowrap;text-decoration:underline;">Continue Shopping</button>
+        </div>
+      `
+      : '';
+
+    els.cartItems.innerHTML = sharedOfferHtml + bundleCartHtml + individualItemsHtml;
+    els.cartItems.querySelector('[data-cart-continue-shopping]')?.addEventListener('click', () => {
+      closeCart();
+    });
 
     const totals = getCheckoutTotals();
     const bundleDiscount = totals.displayBundleDiscount;
@@ -9505,12 +9520,54 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     });
   }
 
+  function getProcessedTrackingLinks() {
+    try {
+      const parsed = JSON.parse(sessionStorage.getItem('h2_processed_tracking_links') || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function markTrackingLinkProcessed(key) {
+    if (!key) return;
+    try {
+      const list = getProcessedTrackingLinks();
+      if (!list.includes(key)) {
+        list.push(key);
+        sessionStorage.setItem('h2_processed_tracking_links', JSON.stringify(list.slice(-25)));
+      }
+    } catch {}
+  }
+
   async function resolveCampaignAttribution() {
     const urlParams = new URLSearchParams(window.location.search);
     const paramSlug = urlParams.get('campaign') || urlParams.get('c');
     const paramCoupon = urlParams.get('coupon');
     const paramFfSlug = urlParams.get('ff_slug');
     const paramTrackSlug = urlParams.get('track_slug');
+    const paramCouponError = urlParams.get('coupon_error');
+    const shouldOpenCart = urlParams.get('open_cart') === '1';
+
+    if (paramCouponError) {
+      const errorMessages = {
+        expired: `Coupon ${paramCoupon || ''} has expired and could not be applied.`.trim(),
+        inactive: `Coupon ${paramCoupon || ''} is currently inactive.`.trim(),
+        not_started: `Coupon ${paramCoupon || ''} is not active yet.`.trim(),
+        exhausted: `Coupon ${paramCoupon || ''} has reached its redemption limit.`.trim(),
+        invalid: 'This shared offer link is invalid or no longer available.',
+      };
+      showCheckoutToast(errorMessages[paramCouponError] || errorMessages.invalid);
+      try {
+        urlParams.delete('coupon_error');
+        const nextSearch = urlParams.toString();
+        window.history.replaceState({}, '', `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`);
+      } catch {}
+      if (!paramSlug && !paramTrackSlug && !paramFfSlug) return;
+    }
+
+    const trackingSessionKey = paramSlug || paramTrackSlug || paramFfSlug || paramCoupon || '';
+    const isFirstTrackingVisit = Boolean(trackingSessionKey && !getProcessedTrackingLinks().includes(trackingSessionKey));
 
     let attribution = null;
     const cookieMatch = document.cookie.match(/(?:^|;\s*)h2_campaign_attribution=([^;]+)/);
@@ -9519,6 +9576,10 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         attribution = JSON.parse(decodeURIComponent(cookieMatch[1]));
       } catch {}
     }
+
+    let resolvedTrackingItems = [];
+    let resolvedUnavailableItems = [];
+    let resolvedTrackingError = '';
 
     if (paramSlug) {
       try {
@@ -9558,8 +9619,34 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       } catch (err) {
         console.warn('[Campaign resolve error]:', err?.message || err);
       }
-    } else if (paramFfSlug || (paramCoupon && !paramTrackSlug)) {
-      if (!attribution || !['friends_family', 'private', 'public', 'influencer'].includes(attribution.attributionType)) {
+    } else if (paramTrackSlug || paramFfSlug || paramCoupon) {
+      try {
+        const query = new URLSearchParams();
+        if (paramTrackSlug || paramFfSlug) query.set('slug', paramTrackSlug || paramFfSlug);
+        if (paramCoupon) query.set('coupon', paramCoupon);
+        const trackRes = await api(`/api/merch/coupons/resolve-tracking?${query.toString()}`);
+        if (trackRes && trackRes.valid === false) {
+          resolvedTrackingError = trackRes.message || 'This shared offer link is no longer valid.';
+        } else if (trackRes && trackRes.valid && trackRes.coupon) {
+          const c = trackRes.coupon;
+          attribution = {
+            attributionType: c.influencerId ? 'influencer' : (c.couponType || 'public'),
+            couponCode: c.code,
+            couponId: c.id,
+            trackingSlug: c.trackingSlug || paramTrackSlug || paramFfSlug || c.code,
+            influencerId: c.influencerId || null,
+            influencerName: c.influencerName || '',
+            timestamp: Date.now(),
+          };
+          resolvedTrackingItems = Array.isArray(trackRes.items) ? trackRes.items : [];
+          resolvedUnavailableItems = Array.isArray(trackRes.unavailableItems) ? trackRes.unavailableItems : [];
+          document.cookie = `h2_campaign_attribution=${encodeURIComponent(JSON.stringify(attribution))}; max-age=${30 * 24 * 60 * 60}; path=/; SameSite=Lax`;
+        }
+      } catch (err) {
+        console.warn('[Coupon tracking resolve error]:', err?.message || err);
+      }
+
+      if (!attribution && !resolvedTrackingError && (paramFfSlug || paramCoupon)) {
         attribution = {
           attributionType: 'friends_family',
           couponCode: paramCoupon || '',
@@ -9572,13 +9659,38 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       }
     }
 
+    if (resolvedTrackingError) {
+      if (isFirstTrackingVisit) {
+        showCheckoutToast(resolvedTrackingError);
+        markTrackingLinkProcessed(trackingSessionKey);
+      }
+      return;
+    }
+
     if (!attribution) return;
 
     state.campaignAttribution = attribution;
 
-    // Only auto-seed the target product if the user directly arrived via an active influencer campaign link
-    const isDirectCampaignLanding = Boolean(paramSlug) && !['friends_family', 'private', 'public'].includes(attribution.attributionType);
-    if (isDirectCampaignLanding && attribution.targetProductId && attribution.targetVariantId) {
+    let addedViaTracking = 0;
+
+    // Auto-add coupon-associated products on first visit in this session (preserving existing cart & avoiding duplicates)
+    if (isFirstTrackingVisit && resolvedTrackingItems.length > 0) {
+      for (const targetItem of resolvedTrackingItems) {
+        const product = (state.products || []).find((p) => Number(p.id) === Number(targetItem.productId));
+        if (!product || !Array.isArray(product.variants)) continue;
+        const variant = product.variants.find((v) => Number(v.id) === Number(targetItem.variantId) && Number(v.stock || 0) > 0)
+          || product.variants.find((v) => Number(v.stock || 0) > 0);
+        if (!variant) continue;
+        const alreadyInCart = (state.cart || []).some(
+          (item) => Number(item.variantId) === Number(variant.id) && !item.isBundle
+        );
+        if (!alreadyInCart) {
+          const ok = addToCart(variant.id, 1, product, { openDrawerAfterAdd: false, preserveCoupon: true });
+          if (ok) addedViaTracking += 1;
+        }
+      }
+    } else if (paramSlug && attribution.targetProductId && attribution.targetVariantId) {
+      // Existing influencer campaign link resolution
       const targetProductId = Number(attribution.targetProductId);
       const targetVariantId = Number(attribution.targetVariantId);
       const bottleProduct = (state.products || []).find((p) => Number(p.id) === targetProductId)
@@ -9598,25 +9710,57 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
             const allowedVariantIds = Array.isArray(attribution.targetVariantIds) && attribution.targetVariantIds.length
               ? attribution.targetVariantIds.map(Number)
               : [Number(attribution.targetVariantId || targetVariant.id)];
-            // If user arrived via campaign link and current bottle variant is not one of the campaign variants, swap to the primary campaign variant
             if (!allowedVariantIds.includes(Number(currentItem.variantId))) {
               state.cart.splice(bottleIndex, 1);
-              addToCart(targetVariant.id, currentItem.quantity || 1, bottleProduct, { openDrawerAfterAdd: false, preserveCoupon: true });
+              if (addToCart(targetVariant.id, currentItem.quantity || 1, bottleProduct, { openDrawerAfterAdd: false, preserveCoupon: true })) {
+                addedViaTracking += 1;
+              }
             }
-          } else if (!state.cart || state.cart.length === 0) {
-            addToCart(targetVariant.id, 1, bottleProduct, { openDrawerAfterAdd: false, preserveCoupon: true });
+          } else if (isFirstTrackingVisit) {
+            if (addToCart(targetVariant.id, 1, bottleProduct, { openDrawerAfterAdd: false, preserveCoupon: true })) {
+              addedViaTracking += 1;
+            }
           }
         }
       }
     }
 
-    // Auto-apply coupon from campaign / friends_family if not already applied
+    if (isFirstTrackingVisit && resolvedUnavailableItems.length > 0) {
+      const names = resolvedUnavailableItems.map((u) => u.name).filter(Boolean).join(', ');
+      if (names) {
+        showCheckoutToast(`${names} ${resolvedUnavailableItems.length === 1 ? 'is' : 'are'} currently out of stock.`);
+      }
+    }
+
+    // Auto-apply coupon from campaign / tracked coupon if not already applied
     if (attribution.couponCode) {
       state.merchCouponCode = attribution.couponCode;
       saveCart();
       if (state.cart && state.cart.length > 0) {
         await applyMerchCouponFromCart({ silent: true });
       }
+    }
+
+    if (isFirstTrackingVisit) {
+      markTrackingLinkProcessed(trackingSessionKey);
+      if (addedViaTracking > 0) {
+        state.sharedOfferBanner = attribution.couponCode
+          ? `Added ${addedViaTracking} ${addedViaTracking === 1 ? 'product' : 'products'} with coupon ${attribution.couponCode}.`
+          : `Added ${addedViaTracking} ${addedViaTracking === 1 ? 'product' : 'products'} from your shared offer.`;
+      } else if (attribution.couponCode && (shouldOpenCart || paramTrackSlug || paramFfSlug)) {
+        state.sharedOfferBanner = `Offer ${attribution.couponCode} is active on your cart.`;
+      }
+      if (shouldOpenCart && state.currentView !== 'checkout' && typeof openCart === 'function') {
+        openCart();
+      }
+    }
+
+    if (shouldOpenCart) {
+      try {
+        urlParams.delete('open_cart');
+        const nextSearch = urlParams.toString();
+        window.history.replaceState({}, '', `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`);
+      } catch {}
     }
 
     if (state.currentView === 'checkout') {

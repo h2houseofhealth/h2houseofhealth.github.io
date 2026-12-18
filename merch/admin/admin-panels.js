@@ -500,6 +500,9 @@
               <select class="admin-select" data-input="couponsType" aria-label="Coupon type">
                 <option value="all" ${state.couponsType === 'all' ? 'selected' : ''}>All types</option>
                 <option value="general" ${state.couponsType === 'general' ? 'selected' : ''}>General</option>
+                <option value="first_purchase" ${state.couponsType === 'first_purchase' ? 'selected' : ''}>First Purchase</option>
+                <option value="seasonal" ${state.couponsType === 'seasonal' ? 'selected' : ''}>Seasonal</option>
+                <option value="festival" ${state.couponsType === 'festival' ? 'selected' : ''}>Festival</option>
                 <option value="private" ${state.couponsType === 'private' ? 'selected' : ''}>Private</option>
                 <option value="friends_family" ${state.couponsType === 'friends_family' ? 'selected' : ''}>Friends & Family</option>
                 <option value="influencer" ${state.couponsType === 'influencer' ? 'selected' : ''}>Influencer</option>
@@ -542,8 +545,8 @@
                             ? `${coupon.recipientEmail || 'Private'}${coupon.trackingSlug ? ` · /c/${coupon.trackingSlug}` : ''}`
                             : typeValue === 'friends_family'
                               ? (coupon.trackingSlug ? `/c/${coupon.trackingSlug}` : `/c/${coupon.code}`)
-                              : typeValue === 'general'
-                                ? `General${coupon.trackingSlug ? ` · /c/${coupon.trackingSlug}` : ''}`
+                              : ['general', 'seasonal', 'festival', 'first_purchase'].includes(typeValue)
+                                ? `${typeValue === 'first_purchase' ? 'First Purchase' : typeValue === 'seasonal' ? 'Seasonal' : typeValue === 'festival' ? 'Festival' : 'General'}${coupon.trackingSlug ? ` · /c/${coupon.trackingSlug}` : ''}`
                                 : `${getCouponInfluencerLabel(coupon) || (typeValue === 'influencer' ? 'Influencer' : 'General')}${typeValue === 'influencer' && coupon.trackingSlug ? ` · /c/${coupon.trackingSlug}` : ''}`;
                         const expiryValue = coupon.validTill || coupon.expiresAt || coupon.expiry || '';
                         const statusValue = Number(coupon.active ?? coupon.isActive ?? 0) === 1 ? 'active' : 'inactive';
@@ -614,7 +617,7 @@
                     </div>
                     ${(() => {
                       const selectedType = getCouponTypeValue(selectedCoupon);
-                      const supportsTrackedLink = ['private', 'general', 'influencer'].includes(selectedType);
+                      const supportsTrackedLink = ['private', 'general', 'seasonal', 'festival', 'first_purchase', 'influencer'].includes(selectedType);
                       const hasTracking = selectedType === 'friends_family' || (supportsTrackedLink && Boolean(selectedCoupon.trackingSlug));
                       if (hasTracking) {
                         const fullUrl = `${window.location.origin}/c/${selectedCoupon.trackingSlug || selectedCoupon.code}`;
@@ -668,7 +671,7 @@
                         ${escapeHtml(getCouponTypeValue(selectedCoupon) === 'private' ? (selectedCoupon.recipientEmail ? `${selectedCoupon.recipientEmail}${selectedCoupon.recipientName ? ` (${selectedCoupon.recipientName})` : ''}` : 'Private') : (getCouponTypeValue(selectedCoupon) === 'friends_family' ? 'Friends & Family Network' : (getCouponInfluencerLabel(selectedCoupon) || (getCouponTypeValue(selectedCoupon) === 'influencer' ? 'Influencer' : 'General'))))}
                       </p>
                     </div>
-                    ${getCouponTypeValue(selectedCoupon) === 'general' ? `
+                    ${['general', 'seasonal', 'festival', 'first_purchase'].includes(getCouponTypeValue(selectedCoupon)) ? `
                       <div class="admin-list__item">
                         <p class="admin-list__item-title">Checkout Visibility</p>
                         <p class="admin-list__item-sub">${selectedCoupon.showAtCheckout ? 'Shown publicly at checkout' : 'Hidden from checkout list (link / manual code only)'}</p>
@@ -2713,7 +2716,7 @@
 
   function getCouponCategoryOptions(entity = null) {
     const selectedAppliesTo = String(entity?.appliesTo || '').trim().toLowerCase();
-    const isAll = !selectedAppliesTo || selectedAppliesTo === 'merch' || selectedAppliesTo === 'all';
+    const isAll = entity ? (!selectedAppliesTo || selectedAppliesTo === 'merch' || selectedAppliesTo === 'all') : false;
     const catMatch = selectedAppliesTo.match(/^category:([a-z0-9_\-,]+)$/);
     const selectedCategorySlugs = new Set();
     if (catMatch) {
@@ -2818,7 +2821,8 @@
   function couponProductsSummary(form) {
     const allSelected = form.querySelector('[data-coupon-product-all]')?.checked;
     const selected = [...form.querySelectorAll('[data-coupon-category-slug]:checked')];
-    if (allSelected || !selected.length) return 'All Merch Products';
+    if (allSelected) return 'All Merch Products';
+    if (!selected.length) return 'Select products / categories';
     if (selected.length === 1) return selected[0].dataset.couponCategoryName || '1 Category Selected';
     return `${selected.length} Categories Selected`;
   }
@@ -2830,15 +2834,18 @@
     const categoryCheckboxes = [...form.querySelectorAll('[data-coupon-category-slug]')];
     if (checkbox === allCheckbox && allCheckbox.checked) {
       categoryCheckboxes.forEach((productCheckbox) => { productCheckbox.checked = false; });
-    } else if (checkbox === allCheckbox && !allCheckbox.checked && !categoryCheckboxes.some((productCheckbox) => productCheckbox.checked)) {
-      allCheckbox.checked = true;
     } else if (checkbox !== allCheckbox && categoryCheckboxes.some((productCheckbox) => productCheckbox.checked)) {
-      allCheckbox.checked = false;
-    } else if (checkbox !== allCheckbox && !categoryCheckboxes.some((productCheckbox) => productCheckbox.checked)) {
-      allCheckbox.checked = true;
+      if (allCheckbox) allCheckbox.checked = false;
     }
     const trigger = form.querySelector('[data-coupon-products-toggle]');
-    if (trigger) trigger.textContent = couponProductsSummary(form);
+    if (trigger) {
+      trigger.textContent = couponProductsSummary(form);
+      if (allCheckbox?.checked || categoryCheckboxes.some((c) => c.checked)) {
+        trigger.style.borderColor = '';
+        const errEl = form.querySelector('[data-coupon-applies-error]');
+        if (errEl) errEl.hidden = true;
+      }
+    }
   }
 
   function filterCouponProductOptions(input) {
@@ -3134,7 +3141,7 @@
             const cat = getCouponCategoryValue(entity);
             const couponType = getCouponTypeValue(entity);
             const isFF = cat === 'friends_family';
-            const supportsModalTracking = ['private', 'general', 'influencer'].includes(couponType);
+            const supportsModalTracking = ['private', 'general', 'seasonal', 'festival', 'first_purchase', 'influencer'].includes(couponType);
             const isTrackedShareable = supportsModalTracking && Boolean(entity?.trackingSlug);
             if (entity && supportsModalTracking && !entity.trackingSlug) {
               const modalHint = couponType === 'private'
@@ -3173,7 +3180,7 @@
             return `
               <div class="admin-field admin-field--wide admin-product-multiselect" data-coupon-products-dropdown>
                 <span>Applies To</span>
-                <button class="admin-product-multiselect__trigger" type="button" data-coupon-products-toggle aria-expanded="false">${escapeHtml(categoryOptions.allSelected ? 'All Merch Products' : categoryOptions.categories.filter((cat) => cat.selected).length === 1 ? categoryOptions.categories.find((cat) => cat.selected)?.label || '1 Category Selected' : `${categoryOptions.categories.filter((cat) => cat.selected).length} Categories Selected`)}</button>
+                <button class="admin-product-multiselect__trigger" type="button" data-coupon-products-toggle aria-expanded="false">${escapeHtml(categoryOptions.allSelected ? 'All Merch Products' : categoryOptions.categories.filter((cat) => cat.selected).length === 0 ? 'Select products / categories' : categoryOptions.categories.filter((cat) => cat.selected).length === 1 ? categoryOptions.categories.find((cat) => cat.selected)?.label || '1 Category Selected' : `${categoryOptions.categories.filter((cat) => cat.selected).length} Categories Selected`)}</button>
                 <div class="admin-product-multiselect__menu" data-coupon-products-menu hidden>
                   <input class="admin-input" type="search" data-input="couponProductSearch" placeholder="Search categories" aria-label="Search categories" />
                   <div class="admin-product-multiselect__options">
@@ -3189,6 +3196,7 @@
                     `).join('')}
                   </div>
                 </div>
+                <small data-coupon-applies-error style="display:block;color:#b91c1c;font-weight:600;margin-top:6px;" hidden>Please select at least one product/category for this coupon (or choose All Merch Products).</small>
               </div>
             `;
           })()}
@@ -3698,7 +3706,6 @@
         discount: defaults.discount,
         usageCount: defaults.usageCount,
         expiry: addDaysIso(defaults.expiryDays),
-        appliesTo: 'merch',
       };
 
       Object.entries(defaultValues).forEach(([name, value]) => {
@@ -3937,9 +3944,9 @@
     const influencerId = Number(fd.get('influencerId') || 0);
     const recipientEmail = String(fd.get('recipientEmail') || '').trim().toLowerCase();
     const trackingSlug = String(fd.get('trackingSlug') || '').trim();
-    const couponType = couponCategory === 'private'
-      ? 'private'
-      : (couponCategory === 'friends_family' ? 'friends_family' : (couponCategory === 'influencer' ? 'influencer' : 'public'));
+    const couponType = ['private', 'friends_family', 'influencer', 'seasonal', 'festival', 'first_purchase'].includes(couponCategory)
+      ? couponCategory
+      : 'public';
     const usageType = couponCategory === 'influencer'
       ? String(fd.get('usageType') || 'limited').trim().toLowerCase()
       : '';
@@ -3964,7 +3971,7 @@
       ? 'merch'
       : (() => {
           const categorySlugs = [...new Set(fd.getAll('appliesToCategory').map((s) => String(s || '').trim().toLowerCase()).filter(Boolean))];
-          return categorySlugs.length ? `category:${categorySlugs.join(',')}` : (existing?.appliesTo || 'merch');
+          return categorySlugs.length ? `category:${categorySlugs.join(',')}` : '';
         })();
 
     let scopeRules = null;
