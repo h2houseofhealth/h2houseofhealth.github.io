@@ -9279,6 +9279,155 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   }
 
   // ─── Influencer & Friends/Family Tracking Link Routes ───
+  function resolveCouponTargetCatalogItems(couponRow) {
+    const items = [];
+    const unavailableItems = [];
+    const seenVariantIds = new Set();
+    const seenUnavailableKeys = new Set();
+
+    const pushAvailableItem = (entry) => {
+      if (!entry || !entry.variantId || seenVariantIds.has(Number(entry.variantId))) return;
+      seenVariantIds.add(Number(entry.variantId));
+      items.push(entry);
+    };
+
+    const pushUnavailableItem = (entry) => {
+      if (!entry) return;
+      const key = `${entry.productId || ''}:${entry.variantId || ''}:${entry.reason || ''}`;
+      if (seenUnavailableKeys.has(key)) return;
+      seenUnavailableKeys.add(key);
+      unavailableItems.push(entry);
+    };
+
+    const pickDefaultVariantForProduct = (productId) => {
+      const product = db.prepare(`
+        SELECT id, name, slug, category, is_active, deleted_at
+        FROM merch_products
+        WHERE id = ?
+        LIMIT 1
+      `).get(Number(productId));
+      if (!product || Number(product.is_active || 0) !== 1 || product.deleted_at) {
+        if (product?.name) pushUnavailableItem({ productId: Number(productId), name: product.name, reason: 'inactive' });
+        return;
+      }
+      const variants = db.prepare(`
+        SELECT id, product_id AS productId, sku, color, size, price, stock, is_active AS isActive
+        FROM merch_variants
+        WHERE product_id = ? AND is_active = 1
+        ORDER BY CASE WHEN stock > 0 THEN 0 ELSE 1 END ASC, id ASC
+      `).all(Number(productId));
+      const inStock = variants.find((v) => Number(v.stock || 0) > 0);
+      if (!inStock) {
+        pushUnavailableItem({ productId: Number(product.id), name: product.name, reason: 'out_of_stock' });
+        return;
+      }
+      pushAvailableItem({
+        productId: Number(product.id),
+        productName: product.name,
+        variantId: Number(inStock.id),
+        sku: inStock.sku || '',
+        color: inStock.color || '',
+        size: inStock.size || '',
+        price: Number(inStock.price || 0),
+        stock: Number(inStock.stock || 0),
+      });
+    };
+
+    const resolveSingleScope = (rawScope) => {
+      const scope = String(rawScope || '').trim().toLowerCase();
+      if (!scope || ['all', 'merch', 'services', 'membership'].includes(scope)) return;
+
+      const prodMatch = scope.match(/^product:([\d,]+)$/);
+      if (prodMatch) {
+        const prodIds = [...new Set(prodMatch[1].split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+        for (const pid of prodIds) {
+          pickDefaultVariantForProduct(pid);
+        }
+        return;
+      }
+
+      const varMatch = scope.match(/^variant:([\d,]+)$/);
+      if (varMatch) {
+        const varIds = [...new Set(varMatch[1].split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+        for (const vid of varIds) {
+          const vRow = db.prepare(`
+            SELECT v.id, v.product_id AS productId, v.sku, v.color, v.size, v.price, v.stock, v.is_active AS isActive,
+                   p.name AS productName, p.is_active AS productActive, p.deleted_at AS productDeletedAt
+            FROM merch_variants v
+            JOIN merch_products p ON p.id = v.product_id
+            WHERE v.id = ?
+            LIMIT 1
+          `).get(vid);
+          if (!vRow || Number(vRow.isActive || 0) !== 1 || Number(vRow.productActive || 0) !== 1 || vRow.productDeletedAt) {
+            if (vRow?.productName) pushUnavailableItem({ productId: Number(vRow.productId), variantId: vid, name: vRow.productName, reason: 'inactive' });
+            continue;
+          }
+          if (Number(vRow.stock || 0) <= 0) {
+            pushUnavailableItem({ productId: Number(vRow.productId), variantId: vid, name: vRow.productName, reason: 'out_of_stock' });
+            continue;
+          }
+          pushAvailableItem({
+            productId: Number(vRow.productId),
+            productName: vRow.productName,
+            variantId: Number(vRow.id),
+            sku: vRow.sku || '',
+            color: vRow.color || '',
+            size: vRow.size || '',
+            price: Number(vRow.price || 0),
+            stock: Number(vRow.stock || 0),
+          });
+        }
+        return;
+      }
+
+      const catMatch = scope.match(/^category:([a-z0-9_\-,]+)$/);
+      if (catMatch) {
+        const cats = [...new Set(catMatch[1].split(',').map((s) => s.trim().toLowerCase()).filter(Boolean))];
+        if (cats.length) {
+          const placeholders = cats.map(() => '?').join(',');
+          const catProds = db.prepare(`
+            SELECT id FROM merch_products
+            WHERE LOWER(category) IN (${placeholders}) AND is_active = 1 AND deleted_at IS NULL
+            ORDER BY id ASC
+          `).all(...cats);
+          for (const p of catProds) {
+            pickDefaultVariantForProduct(p.id);
+          }
+        }
+        return;
+      }
+
+      const bundleMatch = scope.match(/^bundle:([a-z0-9_+\-,]+)$/);
+      if (bundleMatch) {
+        const cats = [...new Set(bundleMatch[1].split(/[+,]/).map((s) => s.trim().toLowerCase()).filter(Boolean))];
+        if (cats.length) {
+          const placeholders = cats.map(() => '?').join(',');
+          const catProds = db.prepare(`
+            SELECT id FROM merch_products
+            WHERE LOWER(category) IN (${placeholders}) AND is_active = 1 AND deleted_at IS NULL
+            ORDER BY id ASC
+          `).all(...cats);
+          for (const p of catProds) {
+            pickDefaultVariantForProduct(p.id);
+          }
+        }
+      }
+    };
+
+    resolveSingleScope(couponRow?.applies_to || couponRow?.appliesTo || '');
+
+    const scopeRules = parseCouponScopeRules(couponRow?.scopeRules ?? couponRow?.scopeRulesJson ?? couponRow?.scope_rules_json);
+    if (Array.isArray(scopeRules) && scopeRules.length > 0) {
+      for (const rule of scopeRules) {
+        if (rule?.scope) {
+          resolveSingleScope(rule.scope);
+        }
+      }
+    }
+
+    return { items, unavailableItems };
+  }
+
   app.get('/c/:slug', (req, res) => {
     const rawSlug = String(req.params.slug || '').trim();
     if (!rawSlug) {
@@ -9299,12 +9448,12 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
 
     if (campaign) {
       if (Number(campaign.isActive) !== 1 || Number(campaign.influencerActive) !== 1 || Number(campaign.couponActive) !== 1) {
-        return res.redirect('/merch/wellness-products/');
+        return res.redirect(`/merch/wellness-products/?coupon_error=inactive&coupon=${encodeURIComponent(campaign.couponCode || rawSlug)}`);
       }
 
       const expiry = campaign.couponExpiresAt || campaign.couponValidTill;
       if (expiry && new Date(expiry).getTime() < Date.now()) {
-        return res.redirect('/merch/wellness-products/');
+        return res.redirect(`/merch/wellness-products/?coupon_error=expired&coupon=${encodeURIComponent(campaign.couponCode || rawSlug)}`);
       }
 
       try {
@@ -9339,7 +9488,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         httpOnly: false,
       });
 
-      return res.redirect(`/merch/wellness-products/?campaign=${encodeURIComponent(campaign.slug)}#checkout`);
+      return res.redirect(`/merch/wellness-products/?campaign=${encodeURIComponent(campaign.slug)}&open_cart=1`);
     }
 
     // Step 2: Check if slug matches a Friends & Family coupon OR an explicitly tracked Merch Public/Seasonal/Festival/Private/Influencer coupon
@@ -9361,19 +9510,20 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     if (!ffCoupon || (Number(ffCoupon.is_active ?? ffCoupon.active ?? 0) !== 1) || (isInfluencerTracked && Number(ffCoupon.influencer_active ?? 1) !== 1)) {
       res.clearCookie(PRIVATE_TRACKING_PROOF_COOKIE, { path: '/' });
       res.clearCookie('h2_campaign_attribution', { path: '/' });
-      return res.redirect('/merch/wellness-products/');
+      const errCode = ffCoupon ? 'inactive' : 'invalid';
+      return res.redirect(`/merch/wellness-products/?coupon_error=${errCode}&coupon=${encodeURIComponent(ffCoupon?.code || rawSlug)}`);
     }
 
     const ffExpiry = ffCoupon.valid_till || ffCoupon.expires_at;
     if (ffExpiry && new Date(ffExpiry).getTime() < Date.now()) {
       res.clearCookie(PRIVATE_TRACKING_PROOF_COOKIE, { path: '/' });
       res.clearCookie('h2_campaign_attribution', { path: '/' });
-      return res.redirect('/merch/wellness-products/');
+      return res.redirect(`/merch/wellness-products/?coupon_error=expired&coupon=${encodeURIComponent(ffCoupon.code || rawSlug)}`);
     }
     if (ffCoupon.valid_from && new Date(ffCoupon.valid_from).getTime() > Date.now()) {
       res.clearCookie(PRIVATE_TRACKING_PROOF_COOKIE, { path: '/' });
       res.clearCookie('h2_campaign_attribution', { path: '/' });
-      return res.redirect('/merch/wellness-products/');
+      return res.redirect(`/merch/wellness-products/?coupon_error=not_started&coupon=${encodeURIComponent(ffCoupon.code || rawSlug)}`);
     }
 
     // Check max_redemptions
@@ -9389,7 +9539,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       if (totalRedemptions >= ffCoupon.max_redemptions) {
         res.clearCookie(PRIVATE_TRACKING_PROOF_COOKIE, { path: '/' });
         res.clearCookie('h2_campaign_attribution', { path: '/' });
-        return res.redirect('/merch/wellness-products/');
+        return res.redirect(`/merch/wellness-products/?coupon_error=exhausted&coupon=${encodeURIComponent(ffCoupon.code || rawSlug)}`);
       }
     }
 
@@ -9452,14 +9602,14 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
           httpOnly: true,
         });
       }
-      return res.redirect(`/merch/wellness-products/?coupon=${encodeURIComponent(ffCoupon.code)}&track_slug=${encodeURIComponent(effectiveSlug)}`);
+      return res.redirect(`/merch/wellness-products/?coupon=${encodeURIComponent(ffCoupon.code)}&track_slug=${encodeURIComponent(effectiveSlug)}&open_cart=1`);
     }
 
     res.clearCookie(PRIVATE_TRACKING_PROOF_COOKIE, { path: '/' });
     if (isPublicTracking || isInfluencerTracked) {
-      return res.redirect(`/merch/wellness-products/?coupon=${encodeURIComponent(ffCoupon.code)}&track_slug=${encodeURIComponent(effectiveSlug)}`);
+      return res.redirect(`/merch/wellness-products/?coupon=${encodeURIComponent(ffCoupon.code)}&track_slug=${encodeURIComponent(effectiveSlug)}&open_cart=1`);
     }
-    return res.redirect(`/merch/wellness-products/?coupon=${encodeURIComponent(ffCoupon.code)}&ff_slug=${encodeURIComponent(effectiveSlug)}`);
+    return res.redirect(`/merch/wellness-products/?coupon=${encodeURIComponent(ffCoupon.code)}&ff_slug=${encodeURIComponent(effectiveSlug)}&open_cart=1`);
   });
 
   app.get('/api/merch/campaigns/resolve', (req, res) => {
@@ -9520,6 +9670,80 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     }
 
     return res.status(404).json({ error: 'Campaign not found or inactive' });
+  });
+
+  app.get('/api/merch/coupons/resolve-tracking', (req, res) => {
+    const rawSlug = String(req.query.slug || '').trim();
+    const rawCoupon = String(req.query.coupon || '').trim();
+    const lookup = rawSlug || rawCoupon;
+    if (!lookup) {
+      return res.status(400).json({ valid: false, reason: 'missing', message: 'Tracking slug or coupon code is required.' });
+    }
+
+    const couponRow = db.prepare(`
+      SELECT c.*, i.name AS influencer_name, COALESCE(i.active, 1) AS influencer_active
+      FROM coupons c
+      LEFT JOIN merch_influencers i ON i.id = c.influencer_id
+      WHERE (
+        (c.tracking_slug IS NOT NULL AND TRIM(c.tracking_slug) != '' AND LOWER(c.tracking_slug) = LOWER(?))
+        OR LOWER(c.code) = LOWER(?)
+      )
+      AND (c.portal = 'merch' OR c.coupon_type = 'friends_family')
+      ORDER BY CASE WHEN LOWER(COALESCE(c.tracking_slug, '')) = LOWER(?) THEN 0 ELSE 1 END ASC, c.id DESC
+      LIMIT 1
+    `).get(lookup, rawCoupon || lookup, lookup);
+
+    if (!couponRow) {
+      return res.json({ valid: false, reason: 'invalid', message: 'This offer link is invalid or no longer available.', couponCode: rawCoupon || lookup });
+    }
+
+    const isInfluencerTracked = Boolean(Number(couponRow.influencer_id || 0) > 0 || couponRow.coupon_type === 'influencer');
+    if (Number(couponRow.is_active ?? couponRow.active ?? 0) !== 1 || (isInfluencerTracked && Number(couponRow.influencer_active ?? 1) !== 1)) {
+      return res.json({ valid: false, reason: 'inactive', message: `Coupon ${couponRow.code} is currently inactive.`, couponCode: couponRow.code });
+    }
+
+    const expiry = couponRow.valid_till || couponRow.expires_at;
+    if (expiry && new Date(expiry).getTime() < Date.now()) {
+      return res.json({ valid: false, reason: 'expired', message: `Coupon ${couponRow.code} has expired.`, couponCode: couponRow.code });
+    }
+    if (couponRow.valid_from && new Date(couponRow.valid_from).getTime() > Date.now()) {
+      return res.json({ valid: false, reason: 'not_started', message: `Coupon ${couponRow.code} is not active yet.`, couponCode: couponRow.code });
+    }
+
+    if (Number.isFinite(couponRow.max_redemptions) && couponRow.max_redemptions > 0) {
+      let totalRedemptions = 0;
+      try {
+        const stats = db.prepare('SELECT COUNT(*) AS total FROM coupon_redemptions WHERE coupon_id = ?').get(couponRow.id);
+        totalRedemptions = Number(stats?.total || 0);
+        if (isInfluencerTracked || ['private', 'public', 'seasonal', 'festival', 'first_purchase'].includes(couponRow.coupon_type)) {
+          totalRedemptions += countSuccessfulGuestMerchCouponOrders(couponRow.id);
+        }
+      } catch {}
+      if (totalRedemptions >= couponRow.max_redemptions) {
+        return res.json({ valid: false, reason: 'exhausted', message: `Coupon ${couponRow.code} has reached its redemption limit.`, couponCode: couponRow.code });
+      }
+    }
+
+    const { items, unavailableItems } = resolveCouponTargetCatalogItems(couponRow);
+    const effectiveSlug = couponRow.tracking_slug || couponRow.code;
+
+    return res.json({
+      valid: true,
+      coupon: {
+        id: Number(couponRow.id),
+        code: couponRow.code,
+        trackingSlug: effectiveSlug,
+        couponType: couponRow.coupon_type || 'public',
+        discountType: couponRow.discount_type || 'percentage',
+        discountValue: Number(couponRow.discount_value || 0),
+        appliesTo: couponRow.applies_to || 'merch',
+        description: couponRow.description || '',
+        influencerId: Number(couponRow.influencer_id || 0) || null,
+        influencerName: couponRow.influencer_name || '',
+      },
+      items,
+      unavailableItems,
+    });
   });
 
   app.get('/api/merch/products', (req, res) => {
