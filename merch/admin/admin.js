@@ -4676,12 +4676,15 @@
             ${selected.map((order) => `<div class="admin-list__item"><div class="admin-list__item-head"><div><strong>${escapeHtml(order.orderNumber || `Order #${order.id}`)}</strong><span class="admin-table__muted">${escapeHtml(order.customerName || '')}</span></div><span class="admin-badge ${statusClass(order.status)}">${escapeHtml(getStatusLabel(order.status))}</span></div></div>`).join('')}
           </div>
           <p class="admin-table__muted" style="margin:14px 0 6px;">Actions apply to every selected order.</p>
-          <div class="admin-actions">
-            <button class="admin-action-link" type="button" data-action="bulk-order-invoice">Invoice</button>
-            <button class="admin-action-link" type="button" data-action="bulk-order-email">Email</button>
-            <button class="admin-action-link" type="button" data-action="bulk-order-download">Download / Print</button>
-            <button class="admin-action-link" type="button" data-action="bulk-order-cancel">Cancel</button>
-            <button class="admin-action-link" type="button" data-action="bulk-order-refund">Refund</button>
+          <div class="admin-actions" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div style="display:flex;gap:12px;flex-wrap:wrap;">
+              <button class="admin-action-link" type="button" data-action="bulk-order-invoice">Invoice</button>
+              <button class="admin-action-link" type="button" data-action="bulk-order-email">Email</button>
+              <button class="admin-action-link" type="button" data-action="bulk-order-download">Download / Print</button>
+              <button class="admin-action-link" type="button" data-action="bulk-order-cancel">Cancel</button>
+              <button class="admin-action-link" type="button" data-action="bulk-order-refund">Refund</button>
+            </div>
+            <button class="admin-btn admin-btn--danger admin-btn--sm" type="button" data-action="bulk-order-delete">Delete Selected Orders</button>
           </div>
         </form>
       `,

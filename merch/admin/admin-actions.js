@@ -2977,6 +2977,58 @@
         if (['bulk-order-cancel', 'bulk-order-refund'].includes(action)) await loadOrderData();
         return;
       }
+      case 'bulk-order-delete': {
+        const selectedOrders = state.orders.filter((item) => state.selectedOrderIds.includes(Number(item.id)));
+        if (!selectedOrders.length) {
+          toast('Select orders', 'Select at least one order to delete.', 'warning');
+          return;
+        }
+        const orderListSummary = selectedOrders
+          .map((o) => `${o.orderNumber || `Order #${o.id}`} (${o.customerName || 'Guest'} · ${String(o.paymentStatus || '').toUpperCase()} / ${String(o.status || '').toUpperCase()})`)
+          .join(', ');
+        openConfirmModal({
+          title: `Delete ${selectedOrders.length} Selected Order${selectedOrders.length === 1 ? '' : 's'}?`,
+          message: `Selected orders: ${orderListSummary}. Only cancelled, unpaid online checkouts with no Razorpay payment will be permanently deleted. Paid, refunded, or COD orders will be blocked.`,
+          confirmLabel: 'Continue to Final Confirmation',
+          tone: 'danger',
+          onConfirm: () => {
+            openConfirmModal({
+              title: 'Final Confirmation — Permanent Deletion',
+              message: `This will permanently delete eligible orders from: ${selectedOrders.map((o) => o.orderNumber || `Order #${o.id}`).join(', ')}. This action cannot be undone.`,
+              confirmLabel: 'Permanently Delete Orders',
+              tone: 'danger',
+              onConfirm: async () => {
+                try {
+                  const result = await apiRequest('/api/merch/admin/orders', {
+                    method: 'DELETE',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ orderIds: selectedOrders.map((o) => Number(o.id)) }),
+                  });
+                  const deletedIds = Array.isArray(result?.deletedIds) ? result.deletedIds.map(Number) : [];
+                  const deletedNumbers = Array.isArray(result?.deletedOrderNumbers) ? result.deletedOrderNumbers : [];
+                  const rejected = Array.isArray(result?.rejected) ? result.rejected : [];
+                  state.selectedOrderIds = state.selectedOrderIds.filter((id) => !deletedIds.includes(Number(id)));
+                  await loadOrderData();
+                  if (deletedNumbers.length && rejected.length) {
+                    toast(
+                      'Partial deletion complete',
+                      `Deleted ${deletedNumbers.join(', ')}. Skipped ${rejected.length} ineligible order(s): ${rejected.map((r) => `${r.orderNumber || r.id} (${r.reason})`).join('; ')}`,
+                      'warning'
+                    );
+                  } else if (deletedNumbers.length) {
+                    toast('Orders deleted', `Permanently deleted: ${deletedNumbers.join(', ')}.`, 'success');
+                  } else {
+                    toast('No orders deleted', 'No eligible orders were deleted.', 'warning');
+                  }
+                } catch (error) {
+                  toast('Deletion blocked', error.message || 'Selected orders could not be deleted.', 'warning');
+                }
+              },
+            });
+          },
+        });
+        return;
+      }
       case 'toggle-customers-today':
         state.customersTodayOnly = !state.customersTodayOnly;
         if (state.customersTodayOnly) {
