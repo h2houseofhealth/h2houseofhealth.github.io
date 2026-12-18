@@ -888,6 +888,17 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       changed_by TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS merch_admin_order_deletions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      admin_user_id INTEGER,
+      admin_identity TEXT NOT NULL,
+      deleted_order_ids_json TEXT NOT NULL,
+      deleted_order_numbers_json TEXT NOT NULL,
+      rejected_orders_json TEXT,
+      deleted_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
 
   if (!hasColumn('merch_orders', 'commission_amount_paise')) db.exec('ALTER TABLE merch_orders ADD COLUMN commission_amount_paise INTEGER NOT NULL DEFAULT 0');
@@ -13768,6 +13779,129 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     return res.json({
       success: true,
       order: buildMerchOrderRecord(updatedOrder, items),
+    });
+  });
+
+  // ─── ADMIN: Permanently delete explicitly selected cancelled/unpaid online orders ───
+  app.delete('/api/merch/admin/orders', requireAdmin, async (req, res) => {
+    const rawIds = Array.isArray(req.body?.orderIds) ? req.body.orderIds : [];
+    const orderIds = [...new Set(rawIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))];
+    if (!orderIds.length) {
+      return res.status(400).json({ error: 'At least one valid orderId is required.' });
+    }
+    if (orderIds.length > 100) {
+      return res.status(400).json({ error: 'Cannot delete more than 100 orders in a single request.' });
+    }
+
+    const placeholders = orderIds.map(() => '?').join(',');
+    const rows = db.prepare(`SELECT * FROM merch_orders WHERE id IN (${placeholders})`).all(...orderIds);
+    const rowById = new Map(rows.map((r) => [Number(r.id), r]));
+
+    const eligible = [];
+    const rejected = [];
+
+    for (const id of orderIds) {
+      const order = rowById.get(id);
+      if (!order) {
+        rejected.push({ id, orderNumber: '', reason: 'Order not found' });
+        continue;
+      }
+
+      const orderNumber = String(order.order_number || `Order #${id}`);
+      const paymentMethod = String(order.payment_method || '').trim().toLowerCase();
+      const paymentStatus = String(order.payment_status || '').trim().toLowerCase();
+      const orderStatus = String(order.status || '').trim().toLowerCase();
+      const razorpayPaymentId = String(order.razorpay_payment_id || '').trim();
+      const razorpayOrderId = String(order.razorpay_order_id || '').trim();
+
+      if (paymentMethod === 'cod' || paymentStatus === 'cod_pending') {
+        rejected.push({ id, orderNumber, reason: 'COD orders cannot be deleted' });
+        continue;
+      }
+      if (['paid', 'refunded', 'captured'].includes(paymentStatus)) {
+        rejected.push({ id, orderNumber, reason: `Order payment status is '${paymentStatus}'` });
+        continue;
+      }
+      if (razorpayPaymentId) {
+        rejected.push({ id, orderNumber, reason: 'Order has a Razorpay payment ID' });
+        continue;
+      }
+      if (paymentMethod !== 'online' || !['pending', 'failed'].includes(paymentStatus)) {
+        rejected.push({ id, orderNumber, reason: `Ineligible payment state (${paymentMethod || 'unknown'}/${paymentStatus || 'unknown'})` });
+        continue;
+      }
+      if (orderStatus !== 'cancelled') {
+        rejected.push({ id, orderNumber, reason: `Only cancelled unpaid checkouts can be deleted (status is '${orderStatus}')` });
+        continue;
+      }
+
+      if (razorpay && razorpayOrderId && !razorpayOrderId.startsWith('order_test_') && typeof razorpay.orders?.fetchPayments === 'function') {
+        try {
+          const rpPayments = await razorpay.orders.fetchPayments(razorpayOrderId);
+          const items = Array.isArray(rpPayments?.items) ? rpPayments.items : [];
+          const hasCapturedOrAuth = items.some((p) => ['captured', 'authorized'].includes(String(p?.status || '').toLowerCase()));
+          if (hasCapturedOrAuth) {
+            rejected.push({ id, orderNumber, reason: 'Razorpay shows a captured or authorized payment for this order' });
+            continue;
+          }
+        } catch (rpErr) {
+          console.warn(`[Merch] Razorpay fetchPayments check skipped for ${orderNumber}:`, rpErr?.message || rpErr);
+        }
+      }
+
+      eligible.push(order);
+    }
+
+    if (!eligible.length) {
+      return res.status(409).json({
+        error: rejected[0]?.reason || 'None of the selected orders are eligible for deletion.',
+        deletedIds: [],
+        deletedOrderNumbers: [],
+        rejected,
+      });
+    }
+
+    const adminIdentity = String(req.user?.email || req.user?.name || req.user?.sub || 'admin').trim();
+    const adminUserId = Number.isInteger(Number(req.user?.id)) ? Number(req.user.id) : null;
+    const eligibleIds = eligible.map((o) => Number(o.id));
+    const eligibleOrderNumbers = eligible.map((o) => String(o.order_number || `Order #${o.id}`));
+    const delPlaceholders = eligibleIds.map(() => '?').join(',');
+
+    const deleteTx = db.transaction(() => {
+      db.prepare(`DELETE FROM merch_order_items WHERE order_id IN (${delPlaceholders})`).run(...eligibleIds);
+      db.prepare(`DELETE FROM merch_whatsapp_messages WHERE order_id IN (${delPlaceholders})`).run(...eligibleIds);
+      if (hasTable('merch_stock_delay_notifications')) {
+        db.prepare(`DELETE FROM merch_stock_delay_notifications WHERE order_id IN (${delPlaceholders})`).run(...eligibleIds);
+      }
+      if (hasTable('coupon_redemptions') && hasColumn('coupon_redemptions', 'order_id')) {
+        db.prepare(`DELETE FROM coupon_redemptions WHERE order_id IN (${delPlaceholders})`).run(...eligibleIds);
+      }
+      const delRes = db.prepare(`DELETE FROM merch_orders WHERE id IN (${delPlaceholders})`).run(...eligibleIds);
+
+      db.prepare(`
+        INSERT INTO merch_admin_order_deletions (
+          admin_user_id, admin_identity, deleted_order_ids_json, deleted_order_numbers_json, rejected_orders_json, deleted_count
+        ) VALUES (?, ?, ?, ?, ?, ?)
+      `).run(
+        adminUserId,
+        adminIdentity,
+        JSON.stringify(eligibleIds),
+        JSON.stringify(eligibleOrderNumbers),
+        JSON.stringify(rejected),
+        Number(delRes.changes || eligibleIds.length)
+      );
+      return Number(delRes.changes || eligibleIds.length);
+    });
+
+    const deletedCount = deleteTx();
+    console.log(`[Merch Admin] ${adminIdentity} permanently deleted ${deletedCount} unpaid cancelled order(s): ${eligibleOrderNumbers.join(', ')}`);
+
+    return res.json({
+      success: true,
+      deletedCount,
+      deletedIds: eligibleIds,
+      deletedOrderNumbers: eligibleOrderNumbers,
+      rejected,
     });
   });
 
