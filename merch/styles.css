@@ -3837,6 +3837,46 @@ body.is-auth-loading .merch-auth-cta {
   white-space: nowrap;
 }
 
+.shopify-savings-breakdown__note {
+  margin: 4px 0 8px;
+  font-size: 0.78rem;
+  color: #166534;
+  line-height: 1.4;
+}
+
+.item-savings-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.item-savings-pill {
+  display: inline-flex;
+  align-items: center;
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #bbf7d0;
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.item-savings-pill--bundle {
+  background: #fef7f2;
+  color: #ae5431;
+  border-color: #eadcd2;
+}
+
+.shopify-price-row__sub {
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+  color: #166534;
+}
+
 .shopify-savings-breakdown__total {
   display: flex;
   justify-content: space-between;
