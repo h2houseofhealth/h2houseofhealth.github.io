@@ -176,7 +176,7 @@
             <a
               class="h2-navbar__btn h2-navbar__btn--outline"
               id="h2AuthBtn"
-              href="/merch/auth.html?returnTo=/ryan/"
+              href="#auth"
               aria-label="Sign Up or Sign In"
             >Sign Up / Sign In</a>
 
@@ -252,7 +252,7 @@
             <li><a href="#collection" class="mobile-nav-link">The Collection</a></li>
             <li class="mobile-nav-divider"></li>
             <li id="drawerAuthItem">
-              <a href="/merch/auth.html?returnTo=/ryan/" class="mobile-nav-link mobile-nav-auth" id="h2DrawerAuthBtn">Sign Up / Sign In</a>
+              <a href="#auth" class="mobile-nav-link mobile-nav-auth" id="h2DrawerAuthBtn">Sign Up / Sign In</a>
             </li>
           </ul>
         </nav>
@@ -1040,26 +1040,26 @@
 
         <div class="h2-auth-alert" id="authModalAlert" hidden></div>
 
-        <!-- Tab 1: Sign In (Email OTP via AWS SES & Password) -->
+        <!-- Tab 1: Sign In (WhatsApp OTP & Password) -->
         <div class="h2-auth-pane active" id="paneSignIn">
-          <!-- Step 1: Email Input for OTP -->
+          <!-- Step 1: Mobile Input for WhatsApp OTP -->
           <div id="otpFlowStep1">
-            <div class="h2-auth-badge" style="margin-bottom:12px;">FAST EMAIL CODE SIGN IN</div>
+            <div class="h2-auth-badge" style="margin-bottom:12px;">FAST WHATSAPP OTP SIGN IN</div>
             <form id="authSendOtpForm" class="h2-auth-form">
               <div class="h2-field-group">
-                <label for="otpEmailInput">Email Address</label>
-                <input type="email" id="otpEmailInput" placeholder="name@example.com" required autocomplete="email" />
-                <span style="font-size:12px;color:#756D69;line-height:1.4;">We will email you a secure 6-digit verification code. No password needed.</span>
+                <label for="otpEmailInput">Mobile Number</label>
+                <input type="tel" id="otpEmailInput" placeholder="+91 9876543210" required autocomplete="tel" />
+                <span style="font-size:12px;color:#756D69;line-height:1.4;">We will send a 6-digit verification code to your WhatsApp. No password needed.</span>
               </div>
               <button type="submit" class="h2-auth-submit-btn" id="btnSendOtp">
-                Send Verification Code
+                Send WhatsApp Code
               </button>
             </form>
           </div>
 
           <!-- Step 2: 6-Digit OTP Verification -->
           <div id="otpFlowStep2" hidden>
-            <div class="h2-auth-badge" style="background:rgba(27,122,66,0.1);color:#1B7A42;margin-bottom:10px;">CODE SENT TO INBOX</div>
+            <div class="h2-auth-badge" style="background:rgba(27,122,66,0.1);color:#1B7A42;margin-bottom:10px;">CODE SENT TO WHATSAPP</div>
             <p style="font-size:13px;color:#4A423D;margin:0 0 14px;line-height:1.4;">
               Enter the 6-digit code sent to <strong id="otpSentEmailTarget"></strong>
               <button type="button" class="shopify-auth-link" id="otpChangeEmailBtn" style="margin-left:6px;font-size:12px;">Edit</button>
@@ -1101,7 +1101,7 @@
         <!-- Tab 2: Sign Up -->
         <div class="h2-auth-pane" id="paneSignUp" hidden>
           <!-- Google OAuth Button -->
-          <a href="/auth/google" class="h2-auth-google-btn" id="authGoogleBtnSignUp">
+          <a href="/auth/google?returnTo=%2Fryan%2F" class="h2-auth-google-btn" id="authGoogleBtnSignUp">
             <svg class="h2-google-icon" width="18" height="18" viewBox="0 0 24 24">
               <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
               <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
@@ -1129,8 +1129,12 @@
               <input type="tel" id="signUpPhone" placeholder="10-digit mobile number" maxlength="10" autocomplete="tel" />
             </div>
             <div class="h2-field-group">
-              <label for="signUpPassword">Password (min 6 characters)</label>
-              <input type="password" id="signUpPassword" placeholder="••••••••" minlength="6" required autocomplete="new-password" />
+              <label for="signUpPassword">Password (min 8 characters)</label>
+              <input type="password" id="signUpPassword" placeholder="••••••••" minlength="8" required autocomplete="new-password" />
+            </div>
+            <div class="h2-field-group" id="signUpOtpGroup" hidden>
+              <label for="signUpOtpInput">Email Verification Code (6 digits)</label>
+              <input type="text" id="signUpOtpInput" placeholder="••••••" maxlength="6" inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code" />
             </div>
             <button type="submit" class="h2-auth-submit-btn" id="btnSignUpSubmit">
               Create Account
