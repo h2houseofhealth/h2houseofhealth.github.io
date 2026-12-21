@@ -8599,7 +8599,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     }
 
     const activeDb = options.db || (typeof db !== 'undefined' ? db : null);
-    const enrichedItems = (items || []).map((it) => enrichCartItem(it, activeDb));
+    const rawEnrichedItems = (items || []).map((it) => enrichCartItem(it, activeDb));
 
     const bundleRules = [];
     const itemRules = [];
@@ -8618,6 +8618,60 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       return 1;
     }
     itemRules.sort((a, b) => getRuleSpecificity(b) - getRuleSpecificity(a));
+
+    const expandedItems = [];
+    const comboCapByKey = new Map();
+    for (const item of rawEnrichedItems) {
+      const directMatch = itemRules.some((rule) => matchScopePart(item, rule.scope));
+      let expanded = false;
+      if (!directMatch && activeDb && item.productId > 0) {
+        try {
+          const prodMeta = activeDb.prepare('SELECT is_combo FROM merch_products WHERE id = ?').get(Number(item.productId));
+          if (Number(prodMeta?.is_combo || 0) === 1) {
+            const compRows = activeDb.prepare(`
+              SELECT ci.component_product_id AS productId, ci.component_variant_id AS variantId,
+                     ci.quantity AS compQty,
+                     p.name AS productName, p.category,
+                     COALESCE(v.price, p.base_price, 0) AS unitPrice
+              FROM merch_combo_items ci
+              JOIN merch_products p ON p.id = ci.component_product_id
+              LEFT JOIN merch_variants v ON v.id = ci.component_variant_id
+              WHERE ci.combo_product_id = ?
+              ORDER BY ci.id ASC
+            `).all(Number(item.productId));
+            if (compRows.length > 0) {
+              const targetKey = Number(item.variantId || item.productId);
+              comboCapByKey.set(targetKey, (comboCapByKey.get(targetKey) || 0) + item.lineTotal);
+              for (const comp of compRows) {
+                const compQty = Math.max(1, Number(comp.compQty || 1)) * item.quantity;
+                const compUnitPrice = Math.max(0, Number(comp.unitPrice || 0));
+                expandedItems.push({
+                  variantId: Number(comp.variantId || 0),
+                  productId: Number(comp.productId || 0),
+                  category: String(comp.category || '').trim().toLowerCase(),
+                  productName: String(comp.productName || '').trim(),
+                  quantity: compQty,
+                  unitPrice: compUnitPrice,
+                  lineTotal: compUnitPrice * compQty,
+                  targetLineKey: targetKey,
+                  isFromCombo: true,
+                  rawItem: item.rawItem,
+                });
+              }
+              expanded = true;
+            }
+          }
+        } catch {}
+      }
+      if (!expanded) {
+        expandedItems.push({
+          ...item,
+          targetLineKey: Number(item.variantId || item.productId || 0),
+          isFromCombo: false,
+        });
+      }
+    }
+    const enrichedItems = expandedItems;
 
     const itemMatches = enrichedItems.map((item) => {
       let matchedRule = null;
@@ -8712,7 +8766,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
 
     for (let i = 0; i < enrichedItems.length; i++) {
       const { item, matchedRule } = itemMatches[i];
-      const key = Number(item.variantId || item.productId || i);
+      const key = Number(item.targetLineKey || item.variantId || item.productId || i);
       const bundledUnits = bundleAllocations.get(i) || 0;
       const unbundledUnits = Math.max(0, item.quantity - bundledUnits);
 
@@ -8773,6 +8827,8 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
               rateLabel: formatRuleRateLabel(dType, dVal),
               quantity: unbundledUnits,
               detail: `${unbundledUnits}× · ${formatRuleRateLabel(dType, dVal)}`,
+              targetVariantId: key,
+              isFromCombo: Boolean(item.isFromCombo),
               originalAmountInr: Math.round(unbundledLineTotal / 100),
               discountAmountInr: Math.round(partDiscount / 100),
               finalAmountInr: Math.max(0, Math.round((unbundledLineTotal - partDiscount) / 100)),
@@ -8800,6 +8856,14 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       lineCommissions.set(key, (lineCommissions.get(key) || 0) + itemCommission);
       totalDiscountPaise += itemDiscount;
       totalCommissionPaise += itemCommission;
+    }
+
+    for (const [comboKey, maxPaise] of comboCapByKey.entries()) {
+      const cur = lineDiscounts.get(comboKey) || 0;
+      if (cur > maxPaise) {
+        totalDiscountPaise -= (cur - maxPaise);
+        lineDiscounts.set(comboKey, maxPaise);
+      }
     }
 
     if (totalMatchedUnits === 0) {
@@ -9119,6 +9183,11 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       if (result.coupon) {
         result.coupon.influencerName = campaign?.influencerName || result.coupon.influencerName || '';
         result.coupon.campaignSlug = campaign?.slug || args.campaignSlug || '';
+        result.coupon.targetVariantIds = [];
+        result.coupon.targetVariants = [];
+        result.coupon.allProductVariantsCount = null;
+        result.coupon.variantScopeMessage = '';
+        result.coupon.targetProductName = '';
       }
       return result;
     }
@@ -9370,7 +9439,9 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       appliesTo: result?.coupon?.appliesTo || 'merch',
       originalAmountInr: Math.round(originalAmountPaise / 100),
       discountAmountInr: Math.round(discountAmountPaise / 100),
+      discountAmountExactInr: Number((discountAmountPaise / 100).toFixed(2)),
       payableAmountInr: Math.round(finalAmountPaise / 100),
+      payableAmountExactInr: Number((finalAmountPaise / 100).toFixed(2)),
       couponType: result?.coupon?.couponType || '',
       validFrom: result?.coupon?.validFrom || null,
       validTill: result?.coupon?.validTill || null,

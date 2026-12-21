@@ -472,6 +472,15 @@
     });
   }
 
+  function formatExactPrice(amountInr) {
+    const num = Number(amountInr || 0);
+    const hasFraction = Math.abs(num - Math.round(num)) >= 0.005;
+    return '₹' + num.toLocaleString('en-IN', {
+      minimumFractionDigits: hasFraction ? 2 : 0,
+      maximumFractionDigits: hasFraction ? 2 : 0,
+    });
+  }
+
   function formatMoneyFromPaise(paise) {
     return formatPrice(Math.max(0, Math.round(Number(paise || 0) / 100)));
   }
@@ -2830,15 +2839,26 @@ function getWishlistProductPrice(item) {
     const influencerName = preview.influencerName || attribution.influencerName || (isRyanAttribution() ? 'Ryan' : '');
     const title = influencerName ? `${influencerName} Influencer Discount Applied` : 'Influencer Discount Applied';
 
-    let scopeMessage = preview.variantScopeMessage || attribution.variantScopeMessage || '';
-    if (!scopeMessage) {
-      const targetVariants = (Array.isArray(preview.targetVariants) && preview.targetVariants.length)
-        ? preview.targetVariants
-        : ((Array.isArray(attribution.targetVariants) && attribution.targetVariants.length) ? attribution.targetVariants : []);
-      const allCount = preview.allProductVariantsCount || attribution.allProductVariantsCount || 4;
-      const prodName = preview.targetProductName || attribution.targetProductName || 'bottle';
-      if (targetVariants.length > 0) {
-        scopeMessage = formatVariantScopeMessage(targetVariants, allCount, prodName);
+    let scopeMessage = '';
+    if (preview.hasScopeRules) {
+      const rulesBreakdown = Array.isArray(preview.offerBreakdown)
+        ? preview.offerBreakdown.filter((e) => Number(e?.discountAmountInr || 0) > 0)
+        : [];
+      if (rulesBreakdown.length > 0) {
+        const parts = rulesBreakdown.map((e) => `${e.title || 'Item'} (${e.rateLabel || ''})`.trim());
+        scopeMessage = `Applied to: ${[...new Set(parts)].join(' · ')}.`;
+      }
+    } else {
+      scopeMessage = preview.variantScopeMessage || attribution.variantScopeMessage || '';
+      if (!scopeMessage) {
+        const targetVariants = (Array.isArray(preview.targetVariants) && preview.targetVariants.length)
+          ? preview.targetVariants
+          : ((Array.isArray(attribution.targetVariants) && attribution.targetVariants.length) ? attribution.targetVariants : []);
+        const allCount = preview.allProductVariantsCount || attribution.allProductVariantsCount || 4;
+        const prodName = preview.targetProductName || attribution.targetProductName || 'bottle';
+        if (targetVariants.length > 0) {
+          scopeMessage = formatVariantScopeMessage(targetVariants, allCount, prodName);
+        }
       }
     }
 
@@ -2870,6 +2890,7 @@ function getWishlistProductPrice(item) {
     if (els.cartCouponCode && !preserveCode) els.cartCouponCode.value = '';
     const checkoutCoupon = document.getElementById('checkoutCouponCode');
     if (checkoutCoupon && !preserveCode) checkoutCoupon.value = '';
+    saveCart();
   }
 
   function getCouponDiscountLabel(coupon) {
@@ -2912,6 +2933,7 @@ function getWishlistProductPrice(item) {
     const hasActiveCoupon = Boolean(state.merchCouponPreview);
 
     let couponDiscount = 0;
+    let couponDiscountExact = 0;
     if (hasActiveCoupon) {
       if (isRyan) {
         const standaloneBundleCount = getCartBundleCount(activeItems);
@@ -2936,15 +2958,20 @@ function getWishlistProductPrice(item) {
         const mistAvg = mistQty > 0 ? mistTotal / mistQty : 0;
         const indDiscount = (indBottles * RYAN_BOTTLE_DISCOUNT_INR) + (indMists * RYAN_MIST_DISCOUNT_INR);
         couponDiscount = ((standaloneBundleCount + comboBundleCount) * RYAN_BUNDLE_EXTRA_DISCOUNT_INR) + indDiscount;
+        couponDiscountExact = couponDiscount;
       } else {
         const postBundleSubtotal = Math.max(0, rawSubtotal - bundleDiscount);
+        const rawExact = state.merchCouponPreview.discountAmountExactInr != null
+          ? Number(state.merchCouponPreview.discountAmountExactInr)
+          : Number(state.merchCouponPreview.discountAmountInr || 0);
+        couponDiscountExact = Math.min(postBundleSubtotal, Math.max(0, rawExact));
         couponDiscount = Math.min(postBundleSubtotal, Math.max(0, Number(state.merchCouponPreview.discountAmountInr || 0)));
       }
     }
 
     const subtotal = Math.max(0, rawSubtotal - bundleDiscount);
-    const shipping = getMerchShippingCharge(Math.max(0, subtotal - couponDiscount));
-    const total = Math.max(1, subtotal + shipping - couponDiscount);
+    const shipping = getMerchShippingCharge(Math.max(0, subtotal - couponDiscountExact));
+    const total = Math.max(1, Number((subtotal + shipping - couponDiscountExact).toFixed(2)));
     const totalSavings = bundleDiscount + couponDiscount;
     const comboBundleSavings = getComboCartBundleSavings(activeItems);
     const displayBundleDiscount = bundleDiscount + comboBundleSavings;
@@ -3121,6 +3148,23 @@ function getWishlistProductPrice(item) {
     return Number(item.productId) === 12 || String(item.category || '').toLowerCase() === 'sprays' || /(mist|spray)/i.test(String(item.name || item.productName || ''));
   }
 
+  function renderComboCouponPillsHtml(item, itemCouponDisc, couponCodeLabel, formatFn = formatPrice) {
+    if (itemCouponDisc <= 0) return '';
+    const breakdown = Array.isArray(state.merchCouponPreview?.offerBreakdown)
+      ? state.merchCouponPreview.offerBreakdown.filter(
+          (e) => Number(e?.targetVariantId) === Number(item?.variantId) && Number(e?.discountAmountInr || 0) > 0
+        )
+      : [];
+    if (breakdown.length > 1) {
+      return breakdown.map((e) => {
+        const shortName = /bottle/i.test(e.title) ? 'Bottle' : (/mist|spray/i.test(e.title) ? 'Mist' : (e.title || 'Item'));
+        const rate = e.rateLabel ? ` (${e.rateLabel.replace(/\s*off$/i, '')})` : '';
+        return `<span class="item-savings-pill">${couponCodeLabel} ${escapeHtml(shortName)}${escapeHtml(rate)} -${formatFn(Number(e.discountAmountInr || 0))}</span>`;
+      }).join('');
+    }
+    return `<span class="item-savings-pill">${couponCodeLabel} -${formatFn(itemCouponDisc)}</span>`;
+  }
+
   function getSummaryBreakdownLabels(totals, activeItems = [], formatFn = formatPrice) {
     const bundleParts = [];
     if (Number(totals?.bundleDiscount || 0) > 0) {
@@ -3291,6 +3335,7 @@ function getWishlistProductPrice(item) {
         }),
       });
       state.merchCouponPreview = result.coupon || null;
+      persistActiveCheckoutItems();
       if (els.cartCouponCode) els.cartCouponCode.value = code;
       if (checkoutCoupon) checkoutCoupon.value = code;
       if (!isSilent) {
@@ -3493,7 +3538,7 @@ function getWishlistProductPrice(item) {
             </p>
             <div class="item-savings-pills">
               <span class="item-savings-pill">Bundle -${formatPrice(comboBreakdown.lineSavings)}</span>
-              ${itemCouponDisc > 0 ? `<span class="item-savings-pill">${activeCouponCodeLabel} -${formatPrice(itemCouponDisc)}</span>` : ''}
+              ${renderComboCouponPillsHtml(item, itemCouponDisc, activeCouponCodeLabel, formatPrice)}
             </div>
           </div>
           <button class="cart-item__remove" data-cart-remove-variant="${item.variantId}" aria-label="Remove" style="align-self:flex-start;border:none;background:none;cursor:pointer;padding:2px 4px;">✕</button>
@@ -3580,7 +3625,7 @@ function getWishlistProductPrice(item) {
         couponDiscountRow.hidden = true;
       }
     }
-    if (cartPayable) cartPayable.textContent = formatPrice(totals.total);
+    if (cartPayable) cartPayable.textContent = formatExactPrice(totals.total);
 
     const cartCouponSection = document.querySelector('.cart-coupon');
     if (cartCouponSection) {
@@ -8191,7 +8236,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
             <small class="shopify-summary-product__qty-label">${escapeHtml(`${item.quantity} Set${item.quantity === 1 ? '' : 's'}`)}</small>
             <div class="item-savings-pills">
               <span class="item-savings-pill">Bundle -${formatCheckoutMoney(comboBreakdown.lineSavings)}</span>
-              ${itemCouponDisc > 0 ? `<span class="item-savings-pill">${checkoutCouponCodeLabel} -${formatCheckoutMoney(itemCouponDisc)}</span>` : ''}
+              ${renderComboCouponPillsHtml(item, itemCouponDisc, checkoutCouponCodeLabel, formatCheckoutMoney)}
             </div>
             <div class="shopify-summary-product__controls">
               <div class="shopify-summary-product__stepper" role="group" aria-label="Quantity for ${escapeHtml(item.productName)}">
@@ -10018,6 +10063,9 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     });
     await Promise.all([loadCurrencyConfig(), loadMerchProducts()]);
     await resolveCampaignAttribution();
+    if (state.merchCouponCode && state.cart.length > 0 && !state.merchCouponPreview) {
+      await applyMerchCouponFromCart({ silent: true });
+    }
     renderProductGrid();
     routeFromLocation();
     loadTrendingProducts();
