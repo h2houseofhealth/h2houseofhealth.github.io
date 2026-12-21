@@ -11,7 +11,7 @@ const express = require('express');
 const FormData = require('form-data');
 const ShiprocketService = require('./shiprocket');
 const bcrypt = require('bcryptjs');
-const { convertInrPaiseToCurrency, normalizeCurrency } = require('./currency');
+const { convertInrPaiseToCurrency, normalizeCurrency, refreshLiveFxRatesIfStale } = require('./currency');
 const {
   H2_BRAND_INFO,
   getH2BrandAssets,
@@ -10262,7 +10262,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     return { campaignId, influencerId };
   }
 
-  app.post('/api/merch/checkout', (req, res) => {
+  app.post('/api/merch/checkout', async (req, res) => {
     if (!razorpay || !RAZORPAY_KEY_SECRET) {
       return res.status(503).json({ error: 'Payment gateway not configured' });
     }
@@ -10510,6 +10510,9 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const guestPhone = isGuestCheckout ? resolvedCustomer.phone : null;
 
     const requestedCurrency = normalizeCurrency(req.body?.currency) === 'USD' ? 'USD' : 'INR';
+    if (requestedCurrency !== 'INR') {
+      await refreshLiveFxRatesIfStale();
+    }
     const convertedPayment = convertInrPaiseToCurrency(totalAmount, requestedCurrency);
 
     // Create Razorpay order
