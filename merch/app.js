@@ -2845,7 +2845,7 @@ function getWishlistProductPrice(item) {
         ? preview.offerBreakdown.filter((e) => Number(e?.discountAmountInr || 0) > 0)
         : [];
       if (rulesBreakdown.length > 0) {
-        const parts = rulesBreakdown.map((e) => `${e.title || 'Item'} (${e.rateLabel || ''})`.trim());
+        const parts = rulesBreakdown.map((e) => `${e.title || 'Item'}`.trim());
         scopeMessage = `Applied to: ${[...new Set(parts)].join(' · ')}.`;
       }
     } else {
@@ -3158,8 +3158,7 @@ function getWishlistProductPrice(item) {
     if (breakdown.length > 1) {
       return breakdown.map((e) => {
         const shortName = /bottle/i.test(e.title) ? 'Bottle' : (/mist|spray/i.test(e.title) ? 'Mist' : (e.title || 'Item'));
-        const rate = e.rateLabel ? ` (${e.rateLabel.replace(/\s*off$/i, '')})` : '';
-        return `<span class="item-savings-pill">${couponCodeLabel} ${escapeHtml(shortName)}${escapeHtml(rate)} -${formatFn(Number(e.discountAmountInr || 0))}</span>`;
+        return `<span class="item-savings-pill">${couponCodeLabel} ${escapeHtml(shortName)} -${formatFn(Number(e.discountAmountInr || 0))}</span>`;
       }).join('');
     }
     return `<span class="item-savings-pill">${couponCodeLabel} -${formatFn(itemCouponDisc)}</span>`;
