@@ -2841,12 +2841,26 @@ async function initAuthSystem() {
 
   if (authBtn) {
     authBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
       if (currentAuthUser && !currentAuthUser.isGuest) {
-        e.preventDefault();
-        e.stopPropagation();
         if (accountDropdownMenu) {
           accountDropdownMenu.hidden = !accountDropdownMenu.hidden;
         }
+      } else {
+        openAuthModal('signin');
+      }
+    });
+  }
+
+  const drawerAuthBtnEl = document.getElementById('h2DrawerAuthBtn');
+  if (drawerAuthBtnEl) {
+    drawerAuthBtnEl.addEventListener('click', (e) => {
+      if (!currentAuthUser || currentAuthUser.isGuest) {
+        e.preventDefault();
+        const drawerCloseBtn = document.getElementById('mobileNavClose');
+        drawerCloseBtn?.click();
+        openAuthModal('signin');
       }
     });
   }
@@ -2869,7 +2883,7 @@ async function initAuthSystem() {
   if (accountViewOrdersBtn) {
     accountViewOrdersBtn.addEventListener('click', () => {
       if (accountDropdownMenu) accountDropdownMenu.hidden = true;
-      window.location.href = '/merch/wellness-products/';
+      openMyOrdersModal();
     });
   }
 
@@ -2878,6 +2892,25 @@ async function initAuthSystem() {
   const authModalBackdrop = document.getElementById('authModalBackdrop');
   if (authModalCloseBtn) authModalCloseBtn.addEventListener('click', closeAuthModal);
   if (authModalBackdrop) authModalBackdrop.addEventListener('click', closeAuthModal);
+
+  // Bind My Orders Modal controls
+  const myOrdersCloseBtn = document.getElementById('myOrdersCloseBtn');
+  const myOrdersBackdrop = document.getElementById('myOrdersBackdrop');
+  const myOrdersModal = document.getElementById('myOrdersModal');
+  if (myOrdersCloseBtn) myOrdersCloseBtn.addEventListener('click', closeMyOrdersModal);
+  if (myOrdersBackdrop) myOrdersBackdrop.addEventListener('click', closeMyOrdersModal);
+  if (myOrdersModal) {
+    myOrdersModal.addEventListener('click', (e) => {
+      if (!e.target.closest('.h2-orders-panel')) closeMyOrdersModal();
+    });
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (myOrdersModal && !myOrdersModal.hidden) closeMyOrdersModal();
+      const authModal = document.getElementById('authModal');
+      if (authModal && !authModal.hidden) closeAuthModal();
+    }
+  });
 
   // Tabs
   const tabs = document.querySelectorAll('.h2-auth-tab');
@@ -2930,29 +2963,30 @@ async function initAuthSystem() {
     }, 1000);
   }
 
-  async function triggerSendOtp(email) {
+  async function triggerSendOtp(mobile) {
     hideAuthModalAlert();
     if (btnSendOtp) {
       btnSendOtp.disabled = true;
       btnSendOtp.textContent = 'Sending code...';
     }
     try {
-      const res = await fetch('/api/auth/send-otp', {
+      const res = await fetch('/api/auth/send-whatsapp-otp', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email })
+        body: JSON.stringify({ mobile })
       });
       const data = await res.json();
-      if (data.ok) {
+      if (res.ok && (data.ok || data.sent || data.success)) {
         if (otpFlowStep1) otpFlowStep1.hidden = true;
         if (otpFlowStep2) otpFlowStep2.hidden = false;
-        if (otpSentEmailTarget) otpSentEmailTarget.textContent = email;
+        if (otpSentEmailTarget) otpSentEmailTarget.textContent = mobile;
         if (otpCodeInput) {
           otpCodeInput.value = '';
           otpCodeInput.focus();
         }
         startOtpCountdown(30);
-        showAuthModalAlert(`Verification code sent to ${email}`, 'success');
+        showAuthModalAlert(`Verification code sent to ${mobile}`, 'success');
       } else {
         showAuthModalAlert(data.message || 'Failed to send verification code. Please try again.', 'error');
       }
@@ -2961,7 +2995,7 @@ async function initAuthSystem() {
     } finally {
       if (btnSendOtp) {
         btnSendOtp.disabled = false;
-        btnSendOtp.textContent = 'Send Verification Code';
+        btnSendOtp.textContent = 'Send WhatsApp Code';
       }
     }
   }
@@ -3011,19 +3045,23 @@ async function initAuthSystem() {
       }
 
       try {
-        const res = await fetch('/api/auth/verify-otp', {
+        const res = await fetch('/api/auth/verify-whatsapp-otp', {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, otp })
+          body: JSON.stringify({ mobile: email, otp })
         });
         const data = await res.json();
-        if (data.ok && data.token) {
-          currentAuthToken = data.token;
-          currentAuthUser = data.user;
-          localStorage.setItem('h2_auth_token', data.token);
+        if (res.ok && (data.token || data.user || data.ok)) {
+          if (data.token) {
+            currentAuthToken = data.token;
+            localStorage.setItem('h2_auth_token', data.token);
+          }
+          if (data.user) currentAuthUser = data.user;
+          else await fetchAuthUser();
           updateAuthHeaderUI();
           closeAuthModal();
-          showAuthToast(`Signed in as ${data.user.name || data.user.email}`);
+          showAuthToast(`Signed in as ${currentAuthUser?.name || currentAuthUser?.email || email}`);
           const checkoutPage = document.getElementById('checkoutPage');
           if (checkoutPage && !checkoutPage.hidden) {
             renderCheckoutPage();
@@ -3057,17 +3095,21 @@ async function initAuthSystem() {
       try {
         const res = await fetch('/api/auth/login', {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ identity, password })
         });
         const data = await res.json();
-        if (data.ok && data.token) {
-          currentAuthToken = data.token;
-          currentAuthUser = data.user;
-          localStorage.setItem('h2_auth_token', data.token);
+        if (res.ok && (data.token || data.user || data.ok)) {
+          if (data.token) {
+            currentAuthToken = data.token;
+            localStorage.setItem('h2_auth_token', data.token);
+          }
+          if (data.user) currentAuthUser = data.user;
+          else await fetchAuthUser();
           updateAuthHeaderUI();
           closeAuthModal();
-          showAuthToast(`Signed in as ${data.user.name}`);
+          showAuthToast(`Signed in as ${currentAuthUser?.name || currentAuthUser?.email || identity}`);
           // If checkout is open, re-render to autofill
           const checkoutPage = document.getElementById('checkoutPage');
           if (checkoutPage && !checkoutPage.hidden) {
@@ -3084,34 +3126,93 @@ async function initAuthSystem() {
     });
   }
 
-  // Sign Up Form
+  // Sign Up Form (2-step email OTP via /api/auth/register/start -> verify -> complete)
   const signUpForm = document.getElementById('authSignUpForm');
+  let signUpOtpSentEmail = '';
   if (signUpForm) {
     signUpForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const name = document.getElementById('signUpName')?.value.trim();
-      const email = document.getElementById('signUpEmail')?.value.trim();
-      const phone = document.getElementById('signUpPhone')?.value.trim();
+      const email = document.getElementById('signUpEmail')?.value.trim().toLowerCase();
       const password = document.getElementById('signUpPassword')?.value.trim();
+      const otpGroup = document.getElementById('signUpOtpGroup');
+      const otpInput = document.getElementById('signUpOtpInput');
       const submitBtn = document.getElementById('btnSignUpSubmit');
 
       if (!name || !email || !password) return;
-      if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Creating account...'; }
+      if (password.length < 8) {
+        showAuthModalAlert('Password must be at least 8 characters.', 'error');
+        return;
+      }
 
+      if (!signUpOtpSentEmail || signUpOtpSentEmail !== email) {
+        if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Sending verification code...'; }
+        try {
+          const res = await fetch('/api/auth/register/start', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, email })
+          });
+          const data = await res.json();
+          if (res.ok) {
+            signUpOtpSentEmail = email;
+            if (otpGroup) otpGroup.hidden = false;
+            if (otpInput) { otpInput.required = true; otpInput.focus(); }
+            showAuthModalAlert(`Verification code sent to ${email}. Enter it below to complete signup.`, 'success');
+            if (submitBtn) submitBtn.textContent = 'Verify & Create Account';
+          } else {
+            showAuthModalAlert(data.message || 'Could not start registration.', 'error');
+            if (submitBtn) submitBtn.textContent = 'Create Account';
+          }
+        } catch (err) {
+          showAuthModalAlert('Unable to connect to server. Please try again.', 'error');
+          if (submitBtn) submitBtn.textContent = 'Create Account';
+        } finally {
+          if (submitBtn) submitBtn.disabled = false;
+        }
+        return;
+      }
+
+      const otp = otpInput?.value.trim() || '';
+      if (!otp || otp.length < 4) {
+        showAuthModalAlert('Please enter the verification code sent to your email.', 'error');
+        return;
+      }
+
+      if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Creating account...'; }
       try {
-        const res = await fetch('/api/auth/register', {
+        const vRes = await fetch('/api/auth/register/verify', {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name, email, phone, password })
+          body: JSON.stringify({ email, otp })
         });
-        const data = await res.json();
-        if (data.ok && data.token) {
-          currentAuthToken = data.token;
-          currentAuthUser = data.user;
-          localStorage.setItem('h2_auth_token', data.token);
+        const vData = await vRes.json();
+        if (!vRes.ok) {
+          showAuthModalAlert(vData.message || 'Invalid verification code.', 'error');
+          return;
+        }
+
+        const cRes = await fetch('/api/auth/register/complete', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password })
+        });
+        const data = await cRes.json();
+        if (cRes.ok && (data.token || data.user || data.ok)) {
+          if (data.token) {
+            currentAuthToken = data.token;
+            localStorage.setItem('h2_auth_token', data.token);
+          }
+          if (data.user) currentAuthUser = data.user;
+          else await fetchAuthUser();
+          signUpOtpSentEmail = '';
+          if (otpGroup) otpGroup.hidden = true;
           updateAuthHeaderUI();
           closeAuthModal();
-          showAuthToast(`Account created! Welcome, ${data.user.name}!`);
+          showAuthToast(`Account created! Welcome, ${currentAuthUser?.name || name}!`);
           const checkoutPage = document.getElementById('checkoutPage');
           if (checkoutPage && !checkoutPage.hidden) {
             renderCheckoutPage();
@@ -3122,7 +3223,7 @@ async function initAuthSystem() {
       } catch (err) {
         showAuthModalAlert('Unable to connect to server. Please try again.', 'error');
       } finally {
-        if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Create Account'; }
+        if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Verify & Create Account'; }
       }
     });
   }
@@ -3213,14 +3314,14 @@ function updateAuthHeaderUI() {
     if (accountInfluencerDashboardBtn) accountInfluencerDashboardBtn.hidden = true;
     if (authBtn) {
       authBtn.className = 'h2-navbar__btn h2-navbar__btn--outline';
-      authBtn.href = `/merch/auth.html?returnTo=${encodeURIComponent('/ryan/')}`;
+      authBtn.href = '#auth';
       authBtn.setAttribute('title', 'Guest Account — Sign In');
       authBtn.setAttribute('aria-label', 'Guest Account');
       authBtn.innerHTML = 'Sign Up / Sign In';
     }
     if (drawerAuthBtn) {
       drawerAuthBtn.className = 'mobile-nav-link mobile-nav-auth';
-      drawerAuthBtn.href = `/merch/auth.html?returnTo=${encodeURIComponent('/ryan/')}`;
+      drawerAuthBtn.href = '#auth';
       drawerAuthBtn.innerHTML = 'Sign Up / Sign In';
       drawerAuthBtn.onclick = null;
     }
@@ -3229,7 +3330,7 @@ function updateAuthHeaderUI() {
   } else {
     if (authBtn) {
       authBtn.className = 'h2-navbar__btn h2-navbar__btn--outline';
-      authBtn.href = `/merch/auth.html?returnTo=${encodeURIComponent('/ryan/')}`;
+      authBtn.href = '#auth';
       authBtn.setAttribute('title', 'Sign Up / Sign In');
       authBtn.setAttribute('aria-label', 'Sign Up or Sign In');
       authBtn.innerHTML = 'Sign Up / Sign In';
@@ -3237,7 +3338,7 @@ function updateAuthHeaderUI() {
 
     if (drawerAuthBtn) {
       drawerAuthBtn.className = 'mobile-nav-link mobile-nav-auth';
-      drawerAuthBtn.href = `/merch/auth.html?returnTo=${encodeURIComponent('/ryan/')}`;
+      drawerAuthBtn.href = '#auth';
       drawerAuthBtn.innerHTML = 'Sign Up / Sign In';
       drawerAuthBtn.onclick = null;
     }
@@ -3249,12 +3350,6 @@ function updateAuthHeaderUI() {
 }
 
 function openAuthModal(defaultTab = 'signin') {
-  // Sign in / create account use the site's real login page and return here afterwards.
-  // Guest checkout needs no session: the server accepts checkout without a login.
-  if (defaultTab !== 'guest') {
-    window.location.href = `/merch/auth.html?returnTo=${encodeURIComponent('/ryan/')}`;
-    return;
-  }
   const modal = document.getElementById('authModal');
   const backdrop = document.getElementById('authModalBackdrop');
   if (!modal || !backdrop) return;
@@ -3274,10 +3369,6 @@ function closeAuthModal() {
 }
 
 function switchAuthTab(tabName) {
-  if (tabName !== 'guest') {
-    window.location.href = `/merch/auth.html?returnTo=${encodeURIComponent('/ryan/')}`;
-    return;
-  }
   const tabs = document.querySelectorAll('.h2-auth-tab');
   tabs.forEach(t => {
     const isActive = t.dataset.tab === tabName;
@@ -3335,30 +3426,32 @@ async function openMyOrdersModal() {
   listEl.innerHTML = '<div class="h2-orders-loading">Loading your order history...</div>';
 
   try {
-    const res = await fetch('/api/orders/my-orders', {
-      headers: { 'Authorization': `Bearer ${currentAuthToken}` }
+    const res = await fetch('/api/merch/orders', {
+      credentials: 'include',
+      headers: currentAuthToken ? { 'Authorization': `Bearer ${currentAuthToken}` } : {}
     });
     const data = await res.json();
-    if (data.ok && Array.isArray(data.orders) && data.orders.length > 0) {
+    if (res.ok && Array.isArray(data.orders) && data.orders.length > 0) {
       listEl.innerHTML = data.orders.map(order => {
         const dateStr = order.createdAt ? new Date(order.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'Recent';
-        const itemsSummary = (order.items || []).map(i => `${i.quantity || 1}× ${escapeHtml(i.name)}`).join(', ');
-        const total = order.pricing?.payable || order.amount || 0;
+        const itemsSummary = (order.items || []).map(i => `${i.quantity || 1}× ${escapeHtml(i.productName || i.name || 'Item')}${i.variantLabel ? ` (${escapeHtml(i.variantLabel)})` : ''}`).join(', ');
+        const totalInr = order.totalAmount != null ? Math.round(Number(order.totalAmount) / 100) : (order.pricing?.payable || order.amount || 0);
+        const statusLabel = String(order.status || order.paymentStatus || 'Confirmed').replace(/_/g, ' ');
         return `
           <div class="h2-order-card">
             <div class="h2-order-head">
               <div>
-                <div class="h2-order-id">Order #${order.orderId || order.receipt}</div>
+                <div class="h2-order-id">Order #${escapeHtml(order.orderNumber || order.orderId || order.receipt || String(order.id || ''))}</div>
                 <div class="h2-order-date">Placed on ${dateStr}</div>
               </div>
-              <span class="h2-order-status-badge paid">Paid &amp; Confirmed</span>
+              <span class="h2-order-status-badge paid">${escapeHtml(statusLabel)}</span>
             </div>
             <div class="h2-order-items">
               <strong>Items:</strong> ${itemsSummary || 'Hydrogen Wellness Pack'}
             </div>
             <div class="h2-order-total">
               <span>Paid Amount:</span>
-              <span>₹${formatRs(total)}</span>
+              <span>₹${formatRs(totalInr)}</span>
             </div>
           </div>
         `;
