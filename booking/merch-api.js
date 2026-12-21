@@ -8687,9 +8687,28 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
 
     const lineDiscounts = new Map();
     const lineCommissions = new Map();
+    const bundleBreakdownMap = new Map();
+    const itemBreakdownList = [];
     let totalDiscountPaise = 0;
     let totalCommissionPaise = 0;
     let totalMatchedUnits = 0;
+
+    const formatRuleRateLabel = (dType, dVal) => {
+      const val = Number(dVal || 0);
+      if (String(dType || '').toLowerCase() === 'percentage') {
+        return `${val % 1 === 0 ? val : Number(val.toFixed(2))}% off`;
+      }
+      const inr = val > 10000 ? Math.round(val / 100) : Math.round(val);
+      return `₹${inr.toLocaleString('en-IN')} off`;
+    };
+
+    const formatBundleScopeLabel = (scope) => {
+      const s = String(scope || '').toLowerCase();
+      if (s.includes('bottle') && (s.includes('mist') || s.includes('spray'))) {
+        return 'Bottle + Mist Bundle';
+      }
+      return String(scope || 'Bundle').replace(/^bundle:/i, '').replace(/\+/g, ' + ');
+    };
 
     for (let i = 0; i < enrichedItems.length; i++) {
       const { item, matchedRule } = itemMatches[i];
@@ -8707,13 +8726,27 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
           if (bRule._activeBundleCount > 0 && (matchScopePart(item, bRule._partA) || matchScopePart(item, bRule._partB))) {
             const bDiscountType = String(bRule.discountType || 'percentage').toLowerCase();
             const bDiscountVal = Number(bRule.discountValue || 0);
+            const bundledLineTotal = bundledUnits * item.unitPrice;
+            let partDiscount = 0;
             if (bDiscountType === 'percentage') {
-              const bundledLineTotal = bundledUnits * item.unitPrice;
-              itemDiscount += Math.round(bundledLineTotal * (bDiscountVal / 100));
+              partDiscount = Math.round(bundledLineTotal * (bDiscountVal / 100));
             } else {
               const unitFlat = bDiscountVal > 10000 ? bDiscountVal : bDiscountVal * 100;
-              itemDiscount += Math.min(bundledUnits * item.unitPrice, bundledUnits * unitFlat);
+              partDiscount = Math.min(bundledLineTotal, bundledUnits * unitFlat);
             }
+            itemDiscount += partDiscount;
+            const bKey = String(bRule.scope || 'bundle').toLowerCase();
+            const prev = bundleBreakdownMap.get(bKey) || {
+              type: 'bundle',
+              title: formatBundleScopeLabel(bRule.scope),
+              rateLabel: formatRuleRateLabel(bDiscountType, bDiscountVal),
+              quantity: Number(bRule._activeBundleCount || 1),
+              originalPaise: 0,
+              discountPaise: 0,
+            };
+            prev.originalPaise += bundledLineTotal;
+            prev.discountPaise += partDiscount;
+            bundleBreakdownMap.set(bKey, prev);
             break;
           }
         }
@@ -8724,12 +8757,26 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         if (unbundledUnits > 0) {
           const dType = String(matchedRule.discountType || 'percentage').toLowerCase();
           const dVal = Number(matchedRule.discountValue || 0);
+          const unbundledLineTotal = unbundledUnits * item.unitPrice;
+          let partDiscount = 0;
           if (dType === 'percentage') {
-            const unbundledLineTotal = unbundledUnits * item.unitPrice;
-            itemDiscount += Math.round(unbundledLineTotal * (dVal / 100));
+            partDiscount = Math.round(unbundledLineTotal * (dVal / 100));
           } else {
             const unitFlat = dVal > 10000 ? dVal : dVal * 100;
-            itemDiscount += Math.min(unbundledUnits * item.unitPrice, unbundledUnits * unitFlat);
+            partDiscount = Math.min(unbundledLineTotal, unbundledUnits * unitFlat);
+          }
+          itemDiscount += partDiscount;
+          if (partDiscount > 0) {
+            itemBreakdownList.push({
+              type: 'item',
+              title: item.productName || 'Eligible Product',
+              rateLabel: formatRuleRateLabel(dType, dVal),
+              quantity: unbundledUnits,
+              detail: `${unbundledUnits}× · ${formatRuleRateLabel(dType, dVal)}`,
+              originalAmountInr: Math.round(unbundledLineTotal / 100),
+              discountAmountInr: Math.round(partDiscount / 100),
+              finalAmountInr: Math.max(0, Math.round((unbundledLineTotal - partDiscount) / 100)),
+            });
           }
         }
 
@@ -8764,8 +8811,25 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         lineDiscounts: new Map(),
         lineCommissions: new Map(),
         matchingItemCount: 0,
+        offerBreakdown: [],
       };
     }
+
+    const offerBreakdown = [
+      ...[...bundleBreakdownMap.values()]
+        .filter((entry) => entry.discountPaise > 0)
+        .map((entry) => ({
+          type: 'bundle',
+          title: entry.title,
+          rateLabel: entry.rateLabel,
+          quantity: entry.quantity,
+          detail: `${entry.quantity} pair${entry.quantity === 1 ? '' : 's'} · ${entry.rateLabel}`,
+          originalAmountInr: Math.round(entry.originalPaise / 100),
+          discountAmountInr: Math.round(entry.discountPaise / 100),
+          finalAmountInr: Math.max(0, Math.round((entry.originalPaise - entry.discountPaise) / 100)),
+        })),
+      ...itemBreakdownList,
+    ];
 
     return {
       isValid: true,
@@ -8775,6 +8839,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       lineDiscounts,
       lineCommissions,
       matchingItemCount: totalMatchedUnits,
+      offerBreakdown,
     };
   }
 
@@ -9081,6 +9146,32 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       result.bundleCount = pricing.bundleCount;
       result.individualBottleCount = pricing.extraBottles;
       result.individualMistCount = pricing.extraMists;
+      result.offerBreakdown = [
+        ...(pricing.bundleCount > 0 ? [{
+          type: 'ryan_bundle',
+          title: 'Ryan Bottle + Mist Bonus',
+          rateLabel: '₹1,748 off / pair',
+          quantity: pricing.bundleCount,
+          detail: `${pricing.bundleCount} pair${pricing.bundleCount === 1 ? '' : 's'} · ₹1,149 Bottle + ₹599 Mist`,
+          discountAmountInr: Math.round(Number(pricing.ryanExtraBundleDiscountPaise || 0) / 100),
+        }] : []),
+        ...(pricing.extraBottles > 0 ? [{
+          type: 'ryan_bottle',
+          title: 'Ryan Bottle Discount',
+          rateLabel: '₹1,149 off / bottle',
+          quantity: pricing.extraBottles,
+          detail: `${pricing.extraBottles}× standalone bottle · ₹1,149 off each`,
+          discountAmountInr: pricing.extraBottles * Math.round(RYAN_BOTTLE_DISCOUNT_PAISE / 100),
+        }] : []),
+        ...(pricing.extraMists > 0 ? [{
+          type: 'ryan_mist',
+          title: 'Ryan Mist Discount',
+          rateLabel: '₹599 off / mist',
+          quantity: pricing.extraMists,
+          detail: `${pricing.extraMists}× standalone mist · ₹599 off each`,
+          discountAmountInr: pricing.extraMists * Math.round(RYAN_MIST_DISCOUNT_PAISE / 100),
+        }] : []),
+      ];
 
       if (result.coupon) {
         result.coupon.influencerName = campaign?.influencerName || result.coupon.influencerName || 'Ryan';
@@ -9261,6 +9352,16 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     const discountAmountPaise = Math.max(0, Math.round(Number(result?.discountAmountPaise || 0)));
     const originalAmountPaise = Math.max(0, Math.round(Number(result?.originalAmountPaise || 0)));
     const finalAmountPaise = Math.max(0, Math.round(Number(result?.finalAmountPaise || 0)));
+    const rawLineDiscounts = result?.lineDiscounts instanceof Map
+      ? result.lineDiscounts
+      : (result?.scopePricing?.lineDiscounts instanceof Map ? result.scopePricing.lineDiscounts : null);
+    const lineDiscountsInr = {};
+    if (rawLineDiscounts) {
+      for (const [k, paise] of rawLineDiscounts.entries()) {
+        const inr = Math.round(Number(paise || 0) / 100);
+        if (inr > 0) lineDiscountsInr[String(k)] = inr;
+      }
+    }
     return {
       code: result?.coupon?.code || result?.couponCode || '',
       description: result?.coupon?.description || '',
@@ -9286,6 +9387,11 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       totalBottles: result?.totalBottles ?? null,
       bundleCount: result?.bundleCount ?? null,
       individualBottleCount: result?.individualBottleCount ?? null,
+      hasScopeRules: Boolean(result?.coupon?.scopeRules?.length > 0),
+      offerBreakdown: Array.isArray(result?.offerBreakdown)
+        ? result.offerBreakdown
+        : (Array.isArray(result?.scopePricing?.offerBreakdown) ? result.scopePricing.offerBreakdown : []),
+      lineDiscountsInr,
     };
   }
 
@@ -10314,15 +10420,11 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       isCouponInfluencer &&
       (Number(couponResult?.discountAmountPaise || 0) > 0 || isRyan || hasScopeRules)
     );
-    const bundleDiscountPaise = (hasActiveInfluencerCoupon && !isRyan && !hasScopeRules) ? 0 : getMerchBundleDiscountPaise(bundleCode, validatedItems);
+    const bundleDiscountPaise = getMerchBundleDiscountPaise(bundleCode, validatedItems);
     const shippingCharge = 0; // Free shipping by default as of now
-    const discountAmount = hasScopeRules
-      ? Math.max(0, Math.round(Number(couponResult.discountAmountPaise || 0)))
-      : (isRyan
-        ? Math.max(0, getRyanPricing(validatedItems).bundleDiscountPaise + getRyanPricing(validatedItems).individualDiscountPaise)
-        : (hasActiveInfluencerCoupon
-          ? Math.max(0, Math.round(Number(couponResult.discountAmountPaise || 0)))
-          : (bundleDiscountPaise > 0 ? bundleDiscountPaise : Math.max(0, Math.round(Number(couponResult?.discountAmountPaise || 0))))));
+    const discountAmount = isRyan
+      ? Math.max(0, getRyanPricing(validatedItems).bundleDiscountPaise + getRyanPricing(validatedItems).individualDiscountPaise)
+      : Math.min(subtotal, bundleDiscountPaise + Math.max(0, Math.round(Number(couponResult?.discountAmountPaise || 0))));
     const discountedSubtotal = Math.max(0, subtotal - discountAmount);
     // Product prices are GST-inclusive; derive included GST on discounted amount.
     const gstAmount = Math.max(0, discountedSubtotal - Math.round(discountedSubtotal / 1.18));
@@ -11016,7 +11118,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
         ? Math.max(0, getRyanPricing(validatedItems).bundleDiscountPaise + getRyanPricing(validatedItems).individualDiscountPaise)
         : (hasActiveInfluencerCoupon
           ? Math.max(0, Math.round(Number(couponResult.discountAmountPaise || 0)))
-          : (bundleDiscountPaise > 0 ? bundleDiscountPaise : Math.max(0, Math.round(Number(couponResult?.discountAmountPaise || 0))))));
+          : Math.min(subtotal, bundleDiscountPaise + Math.max(0, Math.round(Number(couponResult?.discountAmountPaise || 0))))));
     const discountedSubtotal = Math.max(0, subtotal - discountAmount);
     // Product prices are GST-inclusive; derive included GST on discounted amount.
     const gstAmount = Math.max(0, discountedSubtotal - Math.round(discountedSubtotal / 1.18));
@@ -11105,7 +11207,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       subtotal,
       totalAmount,
       discountAmount,
-      coupon: bundleDiscountPaise > 0 ? null : buildMerchCouponPreview(couponResult),
+      coupon: couponResult?.coupon ? buildMerchCouponPreview(couponResult) : null,
       notifications,
       message: 'COD order placed',
       customer: resolvedCustomer,
