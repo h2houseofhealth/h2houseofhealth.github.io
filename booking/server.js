@@ -7048,9 +7048,10 @@ app.put('/api/bookings/:id', requireAuth, (req, res) => {
   });
 });
 
-const { getCurrencyConfig } = require('./currency');
+const { getCurrencyConfig, refreshLiveFxRatesIfStale } = require('./currency');
 
-app.get('/api/currency/config', (_req, res) => {
+app.get('/api/currency/config', async (_req, res) => {
+  await refreshLiveFxRatesIfStale();
   return res.json(getCurrencyConfig());
 });
 
