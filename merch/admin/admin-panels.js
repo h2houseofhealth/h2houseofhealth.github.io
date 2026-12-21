@@ -3107,10 +3107,10 @@
               </label>
             `;
           })()}
-          <div class="admin-field admin-field--wide" data-coupon-scope-rules-section hidden>
+          <div class="admin-field admin-field--wide" data-coupon-scope-rules-section>
             <div class="admin-scope-rules-header">
               <span class="admin-scope-rules-title">Product rules</span>
-              <small class="admin-field__hint">If you add product rules, the single discount and commission fields are ignored.</small>
+              <small class="admin-field__hint">If you add product rules, the single discount (and commission, for influencer coupons) fields are ignored.</small>
             </div>
             <div class="admin-scope-rules-container" data-scope-rules-container></div>
             <div style="margin-top: 8px;">
@@ -3344,7 +3344,22 @@
     return { categories, bundles };
   }
 
-  function createScopeRuleRowElement(rule = null, scopeOptions = null, onRowChange = null) {
+  function syncScopeRuleRowCommissionVisibility(row, showCommission) {
+    if (!row) return;
+    row.dataset.showCommission = showCommission ? '1' : '0';
+    const scopeSelect = row.querySelector('[data-rule-scope]');
+    const isCurBundle = String(scopeSelect?.value || '').trim().toLowerCase().startsWith('bundle:');
+    const commCols = row.querySelectorAll('[data-rule-commission-col]');
+    const bundleNote = row.querySelector('[data-rule-bundle-note]');
+    commCols.forEach((col) => {
+      col.style.display = (!showCommission || isCurBundle) ? 'none' : '';
+    });
+    if (bundleNote) {
+      bundleNote.style.display = (showCommission && isCurBundle) ? '' : 'none';
+    }
+  }
+
+  function createScopeRuleRowElement(rule = null, scopeOptions = null, onRowChange = null, showCommission = true) {
     if (!scopeOptions) scopeOptions = getCouponScopeOptions();
     const row = document.createElement('div');
     row.className = 'admin-scope-rule-row';
@@ -3422,18 +3437,18 @@
         <label class="admin-scope-rule-label" data-rule-discount-label>Discount ${discountType === 'percentage' ? '(%)' : '(₹)'}</label>
         <input class="admin-input" type="number" min="0" ${discountType === 'percentage' ? 'max="100"' : ''} step="any" data-rule-discount-value placeholder="${discountType === 'percentage' ? '5' : '500'}" value="${escapeHtml(discountValue)}" />
       </div>
-      <div class="admin-scope-rule-col admin-scope-rule-col--commission-type" data-rule-commission-col ${isBundle ? 'style="display:none;"' : ''}>
+      <div class="admin-scope-rule-col admin-scope-rule-col--commission-type" data-rule-commission-col ${(!showCommission || isBundle) ? 'style="display:none;"' : ''}>
         <label class="admin-scope-rule-label">Commission Type</label>
         <select class="admin-select" data-rule-commission-type>
           <option value="flat" ${commissionType === 'flat' ? 'selected' : ''}>₹ per unit</option>
           <option value="percentage" ${commissionType === 'percentage' ? 'selected' : ''}>%</option>
         </select>
       </div>
-      <div class="admin-scope-rule-col admin-scope-rule-col--commission-val" data-rule-commission-col ${isBundle ? 'style="display:none;"' : ''}>
+      <div class="admin-scope-rule-col admin-scope-rule-col--commission-val" data-rule-commission-col ${(!showCommission || isBundle) ? 'style="display:none;"' : ''}>
         <label class="admin-scope-rule-label" data-rule-commission-label>${commissionType === 'percentage' ? 'Commission (%)' : 'Commission (₹/unit)'}</label>
         <input class="admin-input" type="number" min="0" ${commissionType === 'percentage' ? 'max="100"' : ''} step="any" data-rule-commission-value placeholder="${commissionType === 'percentage' ? '10' : '2300'}" value="${escapeHtml(commissionValue)}" />
       </div>
-      <div class="admin-scope-rule-col admin-scope-rule-col--bundle-note" data-rule-bundle-note ${isBundle ? '' : 'style="display:none;"'}>
+      <div class="admin-scope-rule-col admin-scope-rule-col--bundle-note" data-rule-bundle-note ${(showCommission && isBundle) ? '' : 'style="display:none;"'}>
         <span class="admin-table__muted">No commission for bundles</span>
       </div>
       <div class="admin-scope-rule-col admin-scope-rule-col--actions">
@@ -3482,14 +3497,9 @@
       }
     });
 
+    row.dataset.showCommission = showCommission ? '1' : '0';
     scopeSelect?.addEventListener('change', () => {
-      const isCurBundle = String(scopeSelect.value || '').trim().toLowerCase().startsWith('bundle:');
-      commCols.forEach((col) => {
-        col.style.display = isCurBundle ? 'none' : '';
-      });
-      if (bundleNote) {
-        bundleNote.style.display = isCurBundle ? '' : 'none';
-      }
+      syncScopeRuleRowCommissionVisibility(row, row.dataset.showCommission !== '0');
       onRowChange?.();
     });
 
@@ -3547,8 +3557,7 @@
         })();
 
     const syncSingleFieldsDimState = () => {
-      const isInfluencer = String(categorySelect?.value || '').trim().toLowerCase() === 'influencer';
-      if (!isInfluencer || !scopeRulesContainer) {
+      if (!scopeRulesContainer) {
         form.querySelectorAll('[data-coupon-single-field]').forEach((f) => f.classList.remove('admin-field--dimmed'));
         return;
       }
@@ -3564,24 +3573,26 @@
     };
 
     let scopeRulesLoaded = false;
+    const isCurrentInfluencerCategory = () => String(categorySelect?.value || '').trim().toLowerCase() === 'influencer';
     const populateScopeRules = () => {
       if (scopeRulesLoaded || !scopeRulesContainer) return;
       scopeRulesLoaded = true;
       scopeRulesContainer.innerHTML = '';
       const scopeOptions = getCouponScopeOptions();
+      const showComm = isCurrentInfluencerCategory();
       if (existingScopeRules && existingScopeRules.length > 0) {
         existingScopeRules.forEach((rule) => {
-          scopeRulesContainer.appendChild(createScopeRuleRowElement(rule, scopeOptions, syncSingleFieldsDimState));
+          scopeRulesContainer.appendChild(createScopeRuleRowElement(rule, scopeOptions, syncSingleFieldsDimState, showComm));
         });
       } else {
-        scopeRulesContainer.appendChild(createScopeRuleRowElement(null, scopeOptions, syncSingleFieldsDimState));
+        scopeRulesContainer.appendChild(createScopeRuleRowElement(null, scopeOptions, syncSingleFieldsDimState, showComm));
       }
       syncSingleFieldsDimState();
     };
 
     addScopeRuleBtn?.addEventListener('click', () => {
       const scopeOptions = getCouponScopeOptions();
-      scopeRulesContainer?.appendChild(createScopeRuleRowElement(null, scopeOptions, syncSingleFieldsDimState));
+      scopeRulesContainer?.appendChild(createScopeRuleRowElement(null, scopeOptions, syncSingleFieldsDimState, isCurrentInfluencerCategory()));
       syncSingleFieldsDimState();
     });
 
@@ -3735,10 +3746,11 @@
       }
 
       if (scopeRulesSection) {
-        scopeRulesSection.hidden = !isInfluencer;
-        if (isInfluencer) {
-          populateScopeRules();
-        }
+        scopeRulesSection.hidden = false;
+        populateScopeRules();
+        scopeRulesContainer?.querySelectorAll('[data-scope-rule-row]').forEach((row) => {
+          syncScopeRuleRowCommissionVisibility(row, isInfluencer);
+        });
       }
       syncSingleFieldsDimState();
 
@@ -3975,7 +3987,7 @@
         })();
 
     let scopeRules = null;
-    if (couponCategory === 'influencer') {
+    {
       const rows = form.querySelectorAll('[data-scope-rule-row]');
       const parsedRules = [];
       rows.forEach((row) => {
@@ -3987,7 +3999,7 @@
         const isBundle = scope.toLowerCase().startsWith('bundle:');
         let rCommType = 'flat';
         let rCommVal = 0;
-        if (!isBundle) {
+        if (couponCategory === 'influencer' && !isBundle) {
           rCommType = String(row.querySelector('[data-rule-commission-type]')?.value || 'flat').trim().toLowerCase();
           const rawVal = Number(row.querySelector('[data-rule-commission-value]')?.value || 0);
           rCommVal = rCommType === 'percentage'

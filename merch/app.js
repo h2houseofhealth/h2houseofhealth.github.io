@@ -820,7 +820,11 @@
       if (isInfluencerCoupon(state.merchCouponPreview)) return true;
       const matching = (state.availableCoupons || []).find((c) => normalizeCouponCode(c.code) === normalizeCouponCode(state.merchCouponPreview.code));
       if (matching && isInfluencerCoupon(matching)) return true;
-      if (state.campaignAttribution?.couponCode && normalizeCouponCode(state.merchCouponPreview.code) === normalizeCouponCode(state.campaignAttribution.couponCode)) {
+      const attrIsInfluencer = Boolean(
+        Number(state.campaignAttribution?.influencerId || 0) > 0 ||
+        String(state.campaignAttribution?.attributionType || '').toLowerCase() === 'influencer'
+      );
+      if (attrIsInfluencer && state.campaignAttribution?.couponCode && normalizeCouponCode(state.merchCouponPreview.code) === normalizeCouponCode(state.campaignAttribution.couponCode)) {
         return true;
       }
     }
@@ -1134,9 +1138,6 @@
   function getMerchBundleDiscountAmount(items = state.cart) {
     const targetItems = Array.isArray(items) ? items : [];
     const isRyan = isRyanAttribution();
-    if (hasActiveInfluencerCoupon() && !isRyan) {
-      return 0;
-    }
     const bundleQty = getCartBundleCount(targetItems);
     if (bundleQty > 0) {
       const bottleTotal = targetItems.reduce((sum, item) => {
@@ -2906,6 +2907,7 @@ function getWishlistProductPrice(item) {
     const activeItems = getActiveCheckoutItems();
     const rawSubtotal = getRawCartTotal(activeItems);
     const bundleDiscount = getMerchBundleDiscountAmount(activeItems);
+    const replacedBundleDiscount = 0;
     const isRyan = isRyanAttribution();
     const hasActiveCoupon = Boolean(state.merchCouponPreview);
 
@@ -2934,8 +2936,9 @@ function getWishlistProductPrice(item) {
         const mistAvg = mistQty > 0 ? mistTotal / mistQty : 0;
         const indDiscount = (indBottles * RYAN_BOTTLE_DISCOUNT_INR) + (indMists * RYAN_MIST_DISCOUNT_INR);
         couponDiscount = ((standaloneBundleCount + comboBundleCount) * RYAN_BUNDLE_EXTRA_DISCOUNT_INR) + indDiscount;
-      } else if (bundleDiscount === 0) {
-        couponDiscount = Math.max(0, Number(state.merchCouponPreview.discountAmountInr || 0));
+      } else {
+        const postBundleSubtotal = Math.max(0, rawSubtotal - bundleDiscount);
+        couponDiscount = Math.min(postBundleSubtotal, Math.max(0, Number(state.merchCouponPreview.discountAmountInr || 0)));
       }
     }
 
@@ -2951,6 +2954,7 @@ function getWishlistProductPrice(item) {
       rawSubtotal,
       subtotal,
       bundleDiscount,
+      replacedBundleDiscount,
       comboBundleSavings,
       displaySubtotal,
       displayBundleDiscount,
@@ -2962,6 +2966,194 @@ function getWishlistProductPrice(item) {
       total,
       gstIncluded: getIncludedGstAmount(total),
     };
+  }
+
+  function buildCheckoutOfferBreakdown(totals, activeItems) {
+    const rows = [];
+    if (totals.displayBundleDiscount > 0) {
+      rows.push({
+        title: 'Bundle & Save',
+        subtitle: 'Bottle + Mist Bundle Offer',
+        amount: totals.displayBundleDiscount,
+      });
+    }
+
+    const code = String(state.merchCouponCode || state.merchCouponPreview?.code || '').trim();
+    const isInfluencer = isInfluencerAttribution();
+    const isRyan = isRyanAttribution();
+    const infName = String(
+      state.merchCouponPreview?.influencerName ||
+      state.campaignAttribution?.influencerName ||
+      (isRyan ? 'Ryan' : '')
+    ).trim();
+    const apiBreakdown = Array.isArray(state.merchCouponPreview?.offerBreakdown)
+      ? state.merchCouponPreview.offerBreakdown.filter((entry) => Number(entry?.discountAmountInr || 0) > 0)
+      : [];
+
+    let couponLineLabel = code ? `Coupon (${code})` : 'Coupon Discount';
+    if (totals.couponDiscount > 0) {
+      if (apiBreakdown.length > 0) {
+        apiBreakdown.forEach((entry) => {
+          const entryTitle = String(entry.title || (code ? `Coupon ${code}` : 'Offer Discount')).trim();
+          const title = isInfluencer && infName && !entryTitle.toLowerCase().includes(infName.toLowerCase())
+            ? `${infName} · ${entryTitle}`
+            : entryTitle;
+          const detailParts = [code, entry.detail || entry.rateLabel].filter(Boolean);
+          rows.push({
+            title,
+            subtitle: detailParts.join(' · '),
+            amount: Number(entry.discountAmountInr || 0),
+          });
+        });
+        if (apiBreakdown.length === 1) {
+          const single = apiBreakdown[0];
+          couponLineLabel = isInfluencer && infName
+            ? `${infName} Discount (${single.title}${single.rateLabel ? ` · ${single.rateLabel}` : ''})`
+            : `Coupon (${code || single.title})${single.rateLabel ? ` · ${single.rateLabel}` : ''}`;
+        } else {
+          couponLineLabel = isInfluencer && infName
+            ? `${infName} Discount (${code || `${apiBreakdown.length} offers`})`
+            : `Coupon (${code || `${apiBreakdown.length} offers`})`;
+        }
+      } else if (isInfluencer) {
+        const indBottles = getCartIndividualBottleCount(activeItems);
+        const detail = indBottles > 0 && totals.bundleDiscount === 0
+          ? `Applied to ${indBottles} eligible bottle${indBottles === 1 ? '' : 's'}`
+          : (code ? `Code: ${code}` : 'Applied to eligible items');
+        rows.push({
+          title: infName ? `${infName} Influencer Discount` : 'Influencer Discount',
+          subtitle: detail,
+          amount: totals.couponDiscount,
+        });
+        couponLineLabel = indBottles > 0 && totals.bundleDiscount === 0
+          ? `${infName ? `${infName} ` : ''}Discount (${indBottles} bottle${indBottles === 1 ? '' : 's'})`
+          : `${infName ? `${infName} ` : ''}Discount${code ? ` (${code})` : ''}`;
+      } else {
+        rows.push({
+          title: 'Coupon Discount',
+          subtitle: code || 'Promo applied',
+          amount: totals.couponDiscount,
+        });
+      }
+    }
+
+    return { rows, couponLineLabel };
+  }
+
+  function itemMatchesCouponAppliesTo(item, appliesToRaw) {
+    const scope = String(appliesToRaw || 'merch').trim().toLowerCase();
+    if (!scope || scope === 'all' || scope === 'merch') return true;
+    const prod = (state.products || []).find((p) => Number(p.id) === Number(item?.productId))
+      || (state.products || []).find((p) => (p.variants || []).some((v) => Number(v.id) === Number(item?.variantId)));
+    const cat = String(item?.category || prod?.category || '').trim().toLowerCase();
+    const pid = Number(item?.productId || prod?.id || 0);
+    const vid = Number(item?.variantId || 0);
+    if (scope.startsWith('category:')) {
+      const cats = scope.slice(9).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+      return cats.includes(cat) || (Boolean(prod?.isCombo) && cats.includes('combos'));
+    }
+    if (scope.startsWith('product:')) {
+      const pids = scope.slice(8).split(',').map((s) => Number(s.trim())).filter(Boolean);
+      return pids.includes(pid);
+    }
+    if (scope.startsWith('variant:')) {
+      const vids = scope.slice(8).split(',').map((s) => Number(s.trim())).filter(Boolean);
+      return vids.includes(vid);
+    }
+    return true;
+  }
+
+  function getCartItemCouponDiscountMap(activeItems = [], totals = null) {
+    const map = new Map();
+    const totalCoupon = Math.max(0, Number(totals?.couponDiscount || 0));
+    if (totalCoupon <= 0 || !Array.isArray(activeItems) || activeItems.length === 0) return map;
+
+    const preview = state.merchCouponPreview || {};
+    const apiMap = preview.lineDiscountsInr && typeof preview.lineDiscountsInr === 'object' ? preview.lineDiscountsInr : null;
+    if (apiMap && Object.keys(apiMap).length > 0) {
+      let mappedSum = 0;
+      activeItems.forEach((item) => {
+        const val = Math.max(0, Number(apiMap[String(item.variantId)] || 0));
+        if (val > 0) {
+          map.set(String(item.variantId), val);
+          mappedSum += val;
+        }
+      });
+      if (mappedSum > 0) return map;
+    }
+
+    if (isRyanAttribution()) {
+      activeItems.forEach((item) => {
+        const qty = Math.max(1, Number(item.quantity || 1));
+        if (isComboCartItem(item)) {
+          map.set(String(item.variantId), qty * RYAN_BUNDLE_EXTRA_DISCOUNT_INR);
+        } else {
+          const isBottle = Number(item.productId) === 11 || String(item.category || '').toLowerCase() === 'bottles' || /bottle/i.test(String(item.name || item.productName || ''));
+          const isMist = Number(item.productId) === 12 || String(item.category || '').toLowerCase() === 'sprays' || /(mist|spray)/i.test(String(item.name || item.productName || ''));
+          const perUnit = isBottle ? RYAN_BOTTLE_DISCOUNT_INR : (isMist ? RYAN_MIST_DISCOUNT_INR : 0);
+          if (perUnit > 0) map.set(String(item.variantId), qty * perUnit);
+        }
+      });
+      return map;
+    }
+
+    const eligible = activeItems.filter((item) => itemMatchesCouponAppliesTo(item, preview.appliesTo));
+    const pool = eligible.length > 0 ? eligible : activeItems;
+    const poolTotal = pool.reduce((sum, item) => sum + Math.max(0, Number(item.price || 0) * Math.max(1, Number(item.quantity || 1))), 0);
+    if (poolTotal <= 0) return map;
+
+    let remaining = totalCoupon;
+    pool.forEach((item, idx) => {
+      const lineTotal = Math.max(0, Number(item.price || 0) * Math.max(1, Number(item.quantity || 1)));
+      const share = idx === pool.length - 1
+        ? remaining
+        : Math.min(remaining, Math.round((totalCoupon * lineTotal) / poolTotal));
+      if (share > 0) {
+        map.set(String(item.variantId), (map.get(String(item.variantId)) || 0) + share);
+        remaining = Math.max(0, remaining - share);
+      }
+    });
+    return map;
+  }
+
+  function isStandaloneMistForBundleHint(item, totals) {
+    if (!item || isComboCartItem(item) || Number(totals?.bundleDiscount || 0) <= 0) return false;
+    return Number(item.productId) === 12 || String(item.category || '').toLowerCase() === 'sprays' || /(mist|spray)/i.test(String(item.name || item.productName || ''));
+  }
+
+  function getSummaryBreakdownLabels(totals, activeItems = [], formatFn = formatPrice) {
+    const bundleParts = [];
+    if (Number(totals?.bundleDiscount || 0) > 0) {
+      bundleParts.push(`Bottle + Mist -${formatFn(totals.bundleDiscount)}`);
+    }
+    if (Number(totals?.comboBundleSavings || 0) > 0) {
+      bundleParts.push(`Combo -${formatFn(totals.comboBundleSavings)}`);
+    }
+    const bundleDetail = bundleParts.join(' + ');
+
+    const code = String(state.merchCouponCode || state.merchCouponPreview?.code || '').trim();
+    const apiBreakdown = Array.isArray(state.merchCouponPreview?.offerBreakdown)
+      ? state.merchCouponPreview.offerBreakdown.filter((entry) => Number(entry?.discountAmountInr || 0) > 0)
+      : [];
+    let couponDetail = '';
+    if (Number(totals?.couponDiscount || 0) > 0) {
+      if (apiBreakdown.length > 0) {
+        couponDetail = apiBreakdown
+          .map((entry) => `${entry.title || 'Offer'} -${formatFn(Number(entry.discountAmountInr || 0))}`)
+          .join(' + ');
+      } else {
+        const itemMap = getCartItemCouponDiscountMap(activeItems, totals);
+        const itemParts = [];
+        (activeItems || []).forEach((item) => {
+          const disc = Number(itemMap.get(String(item.variantId)) || 0);
+          if (disc > 0) {
+            itemParts.push(`${item.productName || 'Item'} -${formatFn(disc)}`);
+          }
+        });
+        couponDetail = itemParts.join(' + ');
+      }
+    }
+    return { bundleDetail, couponDetail, code };
   }
 
   function getCartCount() {
@@ -3164,9 +3356,17 @@ function getWishlistProductPrice(item) {
     els.cartEmpty.style.display = 'none';
     els.cartFooter.hidden = false;
     if (els.cartCouponCode) els.cartCouponCode.value = state.merchCouponCode || '';
+    const isCartCouponApplied = Boolean(
+      state.merchCouponPreview &&
+      !state.merchCouponError &&
+      normalizeCouponCode(state.merchCouponCode) === normalizeCouponCode(state.merchCouponPreview.code)
+    );
     if (els.cartCouponApplyBtn) {
-      els.cartCouponApplyBtn.textContent = state.merchCouponLoading ? 'APPLYING...' : 'APPLY COUPON';
+      els.cartCouponApplyBtn.textContent = state.merchCouponLoading
+        ? 'APPLYING...'
+        : (isCartCouponApplied ? 'APPLIED ✓' : 'APPLY COUPON');
       els.cartCouponApplyBtn.disabled = Boolean(state.merchCouponLoading);
+      els.cartCouponApplyBtn.classList.toggle('is-applied', isCartCouponApplied);
     }
     const cartAvailableCoupons = document.getElementById('cartAvailableCoupons');
     if (cartAvailableCoupons) {
@@ -3249,6 +3449,9 @@ function getWishlistProductPrice(item) {
       `;
     }
 
+    const cartTotals = getCheckoutTotals();
+    const cartCouponMap = getCartItemCouponDiscountMap(state.cart, cartTotals);
+    const activeCouponCodeLabel = escapeHtml(state.merchCouponCode || state.merchCouponPreview?.code || 'Coupon');
     const nonBundleItems = state.cart.filter((item) => !item.isBundle);
     const individualItemsHtml = nonBundleItems.map(item => {
       const cartProduct = (state.products || []).find((p) => Number(p.id) === Number(item.productId))
@@ -3257,11 +3460,13 @@ function getWishlistProductPrice(item) {
       const navAttrs = resolvedProductId
         ? `href="#product=${escapeHtml(String(resolvedProductId))}&variant=${escapeHtml(String(item.variantId))}" data-product-nav="${escapeHtml(String(resolvedProductId))}" data-variant-nav="${escapeHtml(String(item.variantId))}"`
         : '';
+      const itemCouponDisc = Number(cartCouponMap.get(String(item.variantId)) || 0);
       const comboBreakdown = getComboItemOfferBreakdown(item);
       if (comboBreakdown) {
         const firstImg = comboBreakdown.constituents[0]?.image || item.image || FALLBACK_PRODUCT_IMAGE;
         const secondImg = comboBreakdown.constituents[1]?.image || item.image || FALLBACK_PRODUCT_IMAGE;
         const comboLabelsHtml = renderComboConstituentLabelsHtml(comboBreakdown.constituents);
+        const comboNetTotal = Math.max(0, comboBreakdown.chargedLineTotal - itemCouponDisc);
         return `
         <div class="cart-item cart-item--bundle" style="background:#fdfaf7;border:1px solid #eadcd2;border-radius:10px;padding:12px;margin-bottom:12px;display:flex;align-items:flex-start;gap:12px;">
           <div class="shopify-summary-bundle__images" style="width:72px;height:56px;padding:2px;gap:2px;flex-shrink:0;">
@@ -3283,15 +3488,22 @@ function getWishlistProductPrice(item) {
               <button type="button" class="shopify-summary-product__step-btn" data-cart-step-variant="${item.variantId}" data-cart-step-dir="up" aria-label="Increase quantity">+</button>
             </div>
             <p class="cart-item__price" style="margin:2px 0 0;">
-              <strong>${formatPrice(comboBreakdown.chargedLineTotal)}</strong>
+              <strong>${formatPrice(comboNetTotal)}</strong>
               <span style="text-decoration:line-through;color:var(--text-muted);font-size:0.85em;margin-left:6px;">${formatPrice(comboBreakdown.regularLineTotal)}</span>
             </p>
+            <div class="item-savings-pills">
+              <span class="item-savings-pill">Bundle -${formatPrice(comboBreakdown.lineSavings)}</span>
+              ${itemCouponDisc > 0 ? `<span class="item-savings-pill">${activeCouponCodeLabel} -${formatPrice(itemCouponDisc)}</span>` : ''}
+            </div>
           </div>
           <button class="cart-item__remove" data-cart-remove-variant="${item.variantId}" aria-label="Remove" style="align-self:flex-start;border:none;background:none;cursor:pointer;padding:2px 4px;">✕</button>
         </div>
         `;
       }
       const cartVariantSelectHtml = renderStandaloneVariantSelectHtml(cartProduct, item, 'data-cart-change-variant', 'cart-item__variant-select');
+      const lineTotal = item.price * item.quantity;
+      const netLineTotal = Math.max(0, lineTotal - itemCouponDisc);
+      const showBundleHint = isStandaloneMistForBundleHint(item, cartTotals);
       return `
       <div class="cart-item">
         <div class="cart-item__image">
@@ -3307,60 +3519,61 @@ function getWishlistProductPrice(item) {
             <button type="button" class="shopify-summary-product__step-btn" data-cart-step-variant="${item.variantId}" data-cart-step-dir="up" aria-label="Increase quantity">+</button>
           </div>
           <p class="cart-item__price">
-            ${item.originalPrice && item.originalPrice > item.price ? `
+            ${itemCouponDisc > 0 ? `
+              <span class="cart-item__original-price" style="text-decoration:line-through;color:var(--text-muted);font-size:0.85em;margin-right:6px;">${formatPrice(lineTotal)}</span>
+              <strong>${formatPrice(netLineTotal)}</strong>
+            ` : item.originalPrice && item.originalPrice > item.price ? `
               <span class="cart-item__original-price" style="text-decoration:line-through;color:var(--text-muted);font-size:0.85em;margin-right:6px;">${formatPrice(item.originalPrice * item.quantity)}</span>
-              <strong>${formatPrice(item.price * item.quantity)}</strong>
+              <strong>${formatPrice(lineTotal)}</strong>
               ${item.discountLabel ? `<span class="cart-item__offer-badge" style="display:inline-block;background:rgba(174,84,49,.12);color:var(--primary-dark);font-size:0.75em;padding:2px 6px;border-radius:4px;margin-left:6px;font-weight:700;">${escapeHtml(item.discountLabel)}</span>` : ''}
             ` : `
-              ${formatPrice(item.price * item.quantity)}
+              ${formatPrice(lineTotal)}
             `}
           </p>
+          ${(itemCouponDisc > 0 || showBundleHint) ? `
+            <div class="item-savings-pills">
+              ${itemCouponDisc > 0 ? `<span class="item-savings-pill">${activeCouponCodeLabel} -${formatPrice(itemCouponDisc)}</span>` : ''}
+              ${showBundleHint ? `<span class="item-savings-pill item-savings-pill--bundle">↳ Bottle + Mist Bundle -${formatPrice(cartTotals.bundleDiscount)}</span>` : ''}
+            </div>
+          ` : ''}
         </div>
         <button class="cart-item__remove" data-cart-remove-variant="${item.variantId}" aria-label="Remove">✕</button>
       </div>
     `;
     }).join('');
 
-    const sharedOfferHtml = state.sharedOfferBanner
-      ? `
-        <div class="cart-shared-offer-banner" style="background:#fef7f2;border:1px solid rgba(174,84,49,0.28);border-radius:10px;padding:10px 12px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
-          <div style="font-size:12.5px;line-height:1.4;color:#5c2814;">
-            <strong style="display:block;color:#ae5431;">Shared Offer Applied</strong>
-            <span>${escapeHtml(state.sharedOfferBanner)}</span>
-          </div>
-          <button type="button" class="btn-link" data-cart-continue-shopping style="font-size:12px;font-weight:700;color:#ae5431;background:transparent;border:none;cursor:pointer;white-space:nowrap;text-decoration:underline;">Continue Shopping</button>
-        </div>
-      `
-      : '';
-
-    els.cartItems.innerHTML = sharedOfferHtml + bundleCartHtml + individualItemsHtml;
-    els.cartItems.querySelector('[data-cart-continue-shopping]')?.addEventListener('click', () => {
-      closeCart();
-    });
+    els.cartItems.innerHTML = bundleCartHtml + individualItemsHtml;
 
     const totals = getCheckoutTotals();
     const bundleDiscount = totals.displayBundleDiscount;
+    const cartSummaryLabels = getSummaryBreakdownLabels(totals, state.cart, formatPrice);
     els.cartSubtotal.textContent = formatPrice(totals.displaySubtotal);
     const bundleDiscountRow = document.getElementById('cartBundleDiscountRow');
     const couponDiscountRow = document.getElementById('cartCouponDiscountRow');
     const cartPayable = document.getElementById('cartPayable');
     if (bundleDiscountRow) {
       bundleDiscountRow.hidden = bundleDiscount <= 0;
+      const bLabelEl = bundleDiscountRow.querySelector('span:first-child');
+      if (bLabelEl) {
+        bLabelEl.innerHTML = cartSummaryLabels.bundleDetail
+          ? `Bundle discount <small class="shopify-price-row__sub">${escapeHtml(cartSummaryLabels.bundleDetail)}</small>`
+          : 'Bundle discount';
+      }
       bundleDiscountRow.querySelector('span:last-child').textContent = `- ${formatPrice(bundleDiscount)}`;
     }
     if (couponDiscountRow) {
       if (totals.couponDiscount > 0) {
         couponDiscountRow.hidden = false;
-        const indBottles = getCartIndividualBottleCount();
         const labelEl = document.getElementById('cartCouponDiscountLabel');
         const valEl = document.getElementById('cartCouponDiscountVal');
         if (labelEl) {
           const infName = state.merchCouponPreview?.influencerName || state.campaignAttribution?.influencerName || (isRyanAttribution() ? 'Ryan' : '');
-          labelEl.textContent = infName
-            ? (indBottles > 0 && totals.displayBundleDiscount === 0
-              ? `${infName} discount (${indBottles} bottle${indBottles === 1 ? '' : 's'})`
-              : `${infName} discount`)
-            : 'Coupon discount';
+          const baseLabel = infName
+            ? `${infName} discount${cartSummaryLabels.code ? ` (${cartSummaryLabels.code})` : ''}`
+            : `Coupon discount${cartSummaryLabels.code ? ` (${cartSummaryLabels.code})` : ''}`;
+          labelEl.innerHTML = cartSummaryLabels.couponDetail
+            ? `${escapeHtml(baseLabel)} <small class="shopify-price-row__sub">${escapeHtml(cartSummaryLabels.couponDetail)}</small>`
+            : escapeHtml(baseLabel);
         }
         if (valEl) valEl.textContent = `- ${formatPrice(totals.couponDiscount)}`;
       } else {
@@ -7868,9 +8081,13 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
             await applyMerchCouponFromCart({ silent: true });
           }
 
-          // 5. Immediately update Order Summary, item count, subtotal, discounts, total
-          renderCheckoutPage();
-          showCheckoutToast(`Added ${quantity} × ${product.name} to order`);
+          // 5. Immediately update Order Summary or Cart Drawer
+          if (state.currentView === 'checkout') {
+            renderCheckoutPage();
+          } else {
+            renderCart();
+          }
+          showCheckoutToast(`Added ${quantity} × ${product.name} to cart`);
         } else {
           btn.disabled = false;
           btn.innerHTML = '<span>+ Add to Order</span>';
@@ -7935,6 +8152,8 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       `;
     }
 
+    const checkoutCouponMap = getCartItemCouponDiscountMap(activeItems, totals);
+    const checkoutCouponCodeLabel = escapeHtml(state.merchCouponCode || state.merchCouponPreview?.code || 'Coupon');
     const nonBundleItems = activeItems.filter((item) => !item.isBundle);
 
     const individualItemsHtml = nonBundleItems.map((item) => {
@@ -7946,11 +8165,13 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       const navAttrs = resolvedProductId
         ? `href="#product=${escapeHtml(String(resolvedProductId))}&variant=${escapeHtml(String(item.variantId))}" data-product-nav="${escapeHtml(String(resolvedProductId))}" data-variant-nav="${escapeHtml(String(item.variantId))}"`
         : '';
+      const itemCouponDisc = Number(checkoutCouponMap.get(String(item.variantId)) || 0);
       const comboBreakdown = getComboItemOfferBreakdown(item);
       if (comboBreakdown) {
         const firstImg = comboBreakdown.constituents[0]?.image || item.image || FALLBACK_PRODUCT_IMAGE;
         const secondImg = comboBreakdown.constituents[1]?.image || item.image || FALLBACK_PRODUCT_IMAGE;
         const comboLabelsHtml = renderComboConstituentLabelsHtml(comboBreakdown.constituents);
+        const comboNetTotal = Math.max(0, comboBreakdown.chargedLineTotal - itemCouponDisc);
         return `
         <div class="shopify-summary-product shopify-summary-product--bundle">
           <div class="shopify-summary-bundle__images" aria-label="Bundle products">
@@ -7968,6 +8189,10 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
             <strong class="shopify-summary-bundle__title">${resolvedProductId ? `<a ${navAttrs} class="checkout-product-nav-link">${escapeHtml(item.productName)}</a>` : escapeHtml(item.productName)}</strong>
             ${comboLabelsHtml || `<small class="shopify-summary-bundle__includes">Includes: Bottle + Mist</small>`}
             <small class="shopify-summary-product__qty-label">${escapeHtml(`${item.quantity} Set${item.quantity === 1 ? '' : 's'}`)}</small>
+            <div class="item-savings-pills">
+              <span class="item-savings-pill">Bundle -${formatCheckoutMoney(comboBreakdown.lineSavings)}</span>
+              ${itemCouponDisc > 0 ? `<span class="item-savings-pill">${checkoutCouponCodeLabel} -${formatCheckoutMoney(itemCouponDisc)}</span>` : ''}
+            </div>
             <div class="shopify-summary-product__controls">
               <div class="shopify-summary-product__stepper" role="group" aria-label="Quantity for ${escapeHtml(item.productName)}">
                 <button type="button" class="shopify-summary-product__step-btn" data-checkout-step-variant="${item.variantId}" data-checkout-step-dir="down" aria-label="Decrease quantity" ${item.quantity <= 1 ? 'title="Remove item"' : ''}>−</button>
@@ -7977,7 +8202,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
             </div>
           </div>
           <div class="shopify-summary-product__right">
-            <strong class="shopify-summary-product__price">${formatCheckoutMoney(comboBreakdown.chargedLineTotal)}</strong>
+            <strong class="shopify-summary-product__price">${formatCheckoutMoney(comboNetTotal)}</strong>
             <del class="shopify-summary-product__orig-price">${formatCheckoutMoney(comboBreakdown.regularLineTotal)}</del>
             <button type="button" class="shopify-summary-product__remove" data-checkout-remove-variant="${item.variantId}" title="Remove item" aria-label="Remove ${escapeHtml(item.productName)}">✕</button>
           </div>
@@ -7985,6 +8210,9 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         `;
       }
 
+      const lineTotal = item.price * item.quantity;
+      const netLineTotal = Math.max(0, lineTotal - itemCouponDisc);
+      const showBundleHint = isStandaloneMistForBundleHint(item, totals);
       return `
       <div class="shopify-summary-product">
         <div class="shopify-summary-product__image">
@@ -7995,6 +8223,12 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
           <strong>${resolvedProductId ? `<a ${navAttrs} class="checkout-product-nav-link">${escapeHtml(item.productName)}</a>` : escapeHtml(item.productName)}</strong>
           <small>${escapeHtml(item.variantLabel || 'Default')}</small>
           <small class="shopify-summary-product__qty-label">${escapeHtml(`${item.quantity} Piece${item.quantity === 1 ? '' : 's'}`)}</small>
+          ${(itemCouponDisc > 0 || showBundleHint) ? `
+            <div class="item-savings-pills">
+              ${itemCouponDisc > 0 ? `<span class="item-savings-pill">${checkoutCouponCodeLabel} -${formatCheckoutMoney(itemCouponDisc)}</span>` : ''}
+              ${showBundleHint ? `<span class="item-savings-pill item-savings-pill--bundle">↳ Bottle + Mist Bundle -${formatCheckoutMoney(totals.bundleDiscount)}</span>` : ''}
+            </div>
+          ` : ''}
           <div class="shopify-summary-product__controls">
             <div class="shopify-summary-product__stepper" role="group" aria-label="Quantity for ${escapeHtml(item.productName)}">
               <button type="button" class="shopify-summary-product__step-btn" data-checkout-step-variant="${item.variantId}" data-checkout-step-dir="down" aria-label="Decrease quantity" ${item.quantity <= 1 ? 'title="Remove item"' : ''}>−</button>
@@ -8005,7 +8239,8 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
           </div>
         </div>
         <div class="shopify-summary-product__right">
-          <strong class="shopify-summary-product__price">${formatCheckoutMoney(item.price * item.quantity)}</strong>
+          <strong class="shopify-summary-product__price">${formatCheckoutMoney(netLineTotal)}</strong>
+          ${itemCouponDisc > 0 ? `<del class="shopify-summary-product__orig-price">${formatCheckoutMoney(lineTotal)}</del>` : ''}
           <button type="button" class="shopify-summary-product__remove" data-checkout-remove-variant="${item.variantId}" title="Remove item" aria-label="Remove ${escapeHtml(item.productName)}">✕</button>
         </div>
       </div>
@@ -8063,7 +8298,14 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
               <input id="checkoutCouponCode" value="${escapeHtml(state.merchCouponCode || '')}" placeholder="Enter coupon code" autocomplete="off" aria-label="Coupon code" />
             </label>
             <div class="shopify-coupon__actions">
-              <button id="checkoutCouponApplyBtn" class="shopify-coupon__apply" type="button" ${state.merchCouponLoading ? 'disabled' : ''}>${state.merchCouponLoading ? 'APPLYING' : 'APPLY'}</button>
+              ${(() => {
+                const isApplied = Boolean(
+                  state.merchCouponPreview &&
+                  !state.merchCouponError &&
+                  normalizeCouponCode(state.merchCouponCode) === normalizeCouponCode(state.merchCouponPreview.code)
+                );
+                return `<button id="checkoutCouponApplyBtn" class="shopify-coupon__apply${isApplied ? ' is-applied' : ''}" type="button" ${state.merchCouponLoading ? 'disabled' : ''}>${state.merchCouponLoading ? 'APPLYING' : (isApplied ? 'APPLIED ✓' : 'APPLY')}</button>`;
+              })()}
               ${state.merchCouponPreview ? `<button id="checkoutCouponRemoveBtn" class="shopify-coupon__remove" type="button" aria-label="Remove coupon">✕ REMOVE</button>` : ''}
             </div>
           </div>
@@ -8130,6 +8372,13 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
 
         ${renderCheckoutRecommendations()}
 
+        ${(() => {
+          const summaryLabels = getSummaryBreakdownLabels(totals, activeItems, formatCheckoutMoney);
+          const infName = state.merchCouponPreview?.influencerName || state.campaignAttribution?.influencerName || (isRyan ? 'Ryan' : '');
+          const couponTitle = infName
+            ? `${infName} discount${summaryLabels.code ? ` (${summaryLabels.code})` : ''}`
+            : `Coupon discount${summaryLabels.code ? ` (${summaryLabels.code})` : ''}`;
+          return `
         <div class="shopify-pricing">
           ${countCartBottles(activeItems) > 0 ? `
             <div class="shopify-disclaimer-box shopify-summary-disclaimer" style="margin-bottom:6px;padding:10px 12px;background:#FAF8F5;border:1px solid rgba(174,84,49,0.15);border-left:3px solid var(--h2-terracotta,#ae5431);border-radius:6px;color:#5C544F;font-size:11px;line-height:1.45;">
@@ -8139,75 +8388,25 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
           <div class="shopify-price-row"><span>Subtotal</span><strong>${formatCheckoutMoney(totals.displaySubtotal)}</strong></div>
           ${totals.displayBundleDiscount > 0 ? `
             <div class="shopify-price-row shopify-price-row--discount">
-              <span>Bundle &amp; Save</span>
+              <span>Bundle discount${summaryLabels.bundleDetail ? ` <small class="shopify-price-row__sub">${escapeHtml(summaryLabels.bundleDetail)}</small>` : ''}</span>
               <strong>- ${formatCheckoutMoney(totals.displayBundleDiscount)}</strong>
             </div>
           ` : ''}
           ${totals.couponDiscount > 0 ? `
             <div class="shopify-price-row shopify-price-row--discount">
-              <span>${(() => {
-                const isInfluencer = isInfluencerAttribution();
-                if (isInfluencer) {
-                  const infName = state.merchCouponPreview?.influencerName || state.campaignAttribution?.influencerName || (isRyan ? 'Ryan' : '');
-                  return `${infName ? `${infName} ` : ''}Discount (${indBottles} ${totals.bundleDiscount > 0 ? 'standalone ' : ''}bottle${indBottles === 1 ? '' : 's'})`;
-                }
-                return `Coupon (${escapeHtml(state.merchCouponCode || '')})`;
-              })()}</span>
+              <span>${escapeHtml(couponTitle)}${summaryLabels.couponDetail ? ` <small class="shopify-price-row__sub">${escapeHtml(summaryLabels.couponDetail)}</small>` : ''}</span>
               <strong>- ${formatCheckoutMoney(totals.couponDiscount)}</strong>
+            </div>
+          ` : ''}
+          ${totals.displayTotalSavings > 0 ? `
+            <div class="shopify-price-row shopify-price-row--discount">
+              <span><strong>Total Savings</strong></span>
+              <strong>- ${formatCheckoutMoney(totals.displayTotalSavings)}</strong>
             </div>
           ` : ''}
           <div class="shopify-price-row"><span>Shipping <em aria-label="Shipping help">?</em></span><strong>${hasShippingAddress ? (totals.shipping ? formatCheckoutMoney(totals.shipping) : 'Free') : 'Enter shipping address'}</strong></div>
           <div class="shopify-price-row"><span>GST (Included)</span><strong>${formatCheckoutMoney(totals.gstIncluded)}</strong></div>
         </div>
-
-        ${(() => {
-          if (totals.displayTotalSavings <= 0) return '';
-          let bundleLine = '';
-          if (totals.displayBundleDiscount > 0) {
-            bundleLine = `
-              <div class="shopify-savings-breakdown__row">
-                <div>
-                  <strong>Bundle &amp; Save</strong>
-                  <small>Bundle Discount</small>
-                </div>
-                <strong class="shopify-savings-breakdown__amt">${formatCheckoutMoney(totals.displayBundleDiscount)}</strong>
-              </div>
-            `;
-          }
-          let couponLine = '';
-          const isInfluencer = isInfluencerAttribution();
-          if (isInfluencer && totals.couponDiscount > 0) {
-            const infName = state.merchCouponPreview?.influencerName || state.campaignAttribution?.influencerName || (isRyan ? 'Ryan' : '');
-            couponLine = `
-              <div class="shopify-savings-breakdown__row">
-                <div>
-                  <strong>${escapeHtml(infName ? `${infName} Influencer Discount` : 'Influencer Discount')}</strong>
-                  <small>Applied to ${indBottles} eligible ${totals.bundleDiscount > 0 ? 'standalone ' : ''}bottle${indBottles === 1 ? '' : 's'}</small>
-                </div>
-                <strong class="shopify-savings-breakdown__amt">${formatCheckoutMoney(totals.couponDiscount)}</strong>
-              </div>
-            `;
-          } else if (!isInfluencer && totals.couponDiscount > 0) {
-            couponLine = `
-              <div class="shopify-savings-breakdown__row">
-                <div>
-                  <strong>Coupon Discount</strong>
-                  <small>${escapeHtml(state.merchCouponCode || '')}</small>
-                </div>
-                <strong class="shopify-savings-breakdown__amt">${formatCheckoutMoney(totals.couponDiscount)}</strong>
-              </div>
-            `;
-          }
-          return `
-            <div class="shopify-savings-breakdown">
-              <span class="shopify-savings-breakdown__title">Discounts &amp; Savings</span>
-              ${bundleLine}
-              ${couponLine}
-              <div class="shopify-savings-breakdown__total">
-                <span>Total Savings</span>
-                <strong>${formatCheckoutMoney(totals.displayTotalSavings)}</strong>
-              </div>
-            </div>
           `;
         })()}
 
@@ -8428,6 +8627,14 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     els.checkoutPage?.querySelector('#checkoutCouponRemoveBtn')?.addEventListener('click', () => {
       clearMerchCoupon();
       renderCheckoutPage();
+    });
+    els.checkoutPage?.querySelector('#checkoutCouponCode')?.addEventListener('input', (event) => {
+      const nextCode = normalizeCouponCode(event.target.value);
+      const applyBtn = els.checkoutPage?.querySelector('#checkoutCouponApplyBtn');
+      if (applyBtn && (!state.merchCouponPreview || nextCode !== normalizeCouponCode(state.merchCouponPreview.code))) {
+        applyBtn.textContent = 'APPLY';
+        applyBtn.classList.remove('is-applied');
+      }
     });
     els.checkoutPage?.querySelector('#checkoutCouponCode')?.addEventListener('change', (event) => {
       state.merchCouponCode = normalizeCouponCode(event.target.value);
@@ -9094,6 +9301,9 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         categoriesSection?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       });
     });
+    document.getElementById('cartAddMoreBtn')?.addEventListener('click', () => {
+      openCheckoutAddProductsDrawer();
+    });
 
     // Checkout button — Razorpay integration
     els.checkoutBtn.addEventListener('click', () => {
@@ -9106,6 +9316,13 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       applyMerchCouponFromCart();
     });
 
+    els.cartCouponCode?.addEventListener('input', (event) => {
+      const nextCode = normalizeCouponCode(event.target.value);
+      if (els.cartCouponApplyBtn && (!state.merchCouponPreview || nextCode !== normalizeCouponCode(state.merchCouponPreview.code))) {
+        els.cartCouponApplyBtn.textContent = 'APPLY COUPON';
+        els.cartCouponApplyBtn.classList.remove('is-applied');
+      }
+    });
     els.cartCouponCode?.addEventListener('keydown', (event) => {
       if (event.key === 'Enter') {
         event.preventDefault();
@@ -9743,13 +9960,6 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
 
     if (isFirstTrackingVisit) {
       markTrackingLinkProcessed(trackingSessionKey);
-      if (addedViaTracking > 0) {
-        state.sharedOfferBanner = attribution.couponCode
-          ? `Added ${addedViaTracking} ${addedViaTracking === 1 ? 'product' : 'products'} with coupon ${attribution.couponCode}.`
-          : `Added ${addedViaTracking} ${addedViaTracking === 1 ? 'product' : 'products'} from your shared offer.`;
-      } else if (attribution.couponCode && (shouldOpenCart || paramTrackSlug || paramFfSlug)) {
-        state.sharedOfferBanner = `Offer ${attribution.couponCode} is active on your cart.`;
-      }
       if (shouldOpenCart && state.currentView !== 'checkout' && typeof openCart === 'function') {
         openCart();
       }
