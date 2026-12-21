@@ -3356,9 +3356,17 @@ function getWishlistProductPrice(item) {
     els.cartEmpty.style.display = 'none';
     els.cartFooter.hidden = false;
     if (els.cartCouponCode) els.cartCouponCode.value = state.merchCouponCode || '';
+    const isCartCouponApplied = Boolean(
+      state.merchCouponPreview &&
+      !state.merchCouponError &&
+      normalizeCouponCode(state.merchCouponCode) === normalizeCouponCode(state.merchCouponPreview.code)
+    );
     if (els.cartCouponApplyBtn) {
-      els.cartCouponApplyBtn.textContent = state.merchCouponLoading ? 'APPLYING...' : 'APPLY COUPON';
+      els.cartCouponApplyBtn.textContent = state.merchCouponLoading
+        ? 'APPLYING...'
+        : (isCartCouponApplied ? 'APPLIED ✓' : 'APPLY COUPON');
       els.cartCouponApplyBtn.disabled = Boolean(state.merchCouponLoading);
+      els.cartCouponApplyBtn.classList.toggle('is-applied', isCartCouponApplied);
     }
     const cartAvailableCoupons = document.getElementById('cartAvailableCoupons');
     if (cartAvailableCoupons) {
@@ -3534,22 +3542,7 @@ function getWishlistProductPrice(item) {
     `;
     }).join('');
 
-    const sharedOfferHtml = state.sharedOfferBanner
-      ? `
-        <div class="cart-shared-offer-banner" style="background:#fef7f2;border:1px solid rgba(174,84,49,0.28);border-radius:10px;padding:10px 12px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
-          <div style="font-size:12.5px;line-height:1.4;color:#5c2814;">
-            <strong style="display:block;color:#ae5431;">Shared Offer Applied</strong>
-            <span>${escapeHtml(state.sharedOfferBanner)}</span>
-          </div>
-          <button type="button" class="btn-link" data-cart-continue-shopping style="font-size:12px;font-weight:700;color:#ae5431;background:transparent;border:none;cursor:pointer;white-space:nowrap;text-decoration:underline;">Continue Shopping</button>
-        </div>
-      `
-      : '';
-
-    els.cartItems.innerHTML = sharedOfferHtml + bundleCartHtml + individualItemsHtml;
-    els.cartItems.querySelector('[data-cart-continue-shopping]')?.addEventListener('click', () => {
-      closeCart();
-    });
+    els.cartItems.innerHTML = bundleCartHtml + individualItemsHtml;
 
     const totals = getCheckoutTotals();
     const bundleDiscount = totals.displayBundleDiscount;
@@ -8088,9 +8081,13 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
             await applyMerchCouponFromCart({ silent: true });
           }
 
-          // 5. Immediately update Order Summary, item count, subtotal, discounts, total
-          renderCheckoutPage();
-          showCheckoutToast(`Added ${quantity} × ${product.name} to order`);
+          // 5. Immediately update Order Summary or Cart Drawer
+          if (state.currentView === 'checkout') {
+            renderCheckoutPage();
+          } else {
+            renderCart();
+          }
+          showCheckoutToast(`Added ${quantity} × ${product.name} to cart`);
         } else {
           btn.disabled = false;
           btn.innerHTML = '<span>+ Add to Order</span>';
@@ -8301,7 +8298,14 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
               <input id="checkoutCouponCode" value="${escapeHtml(state.merchCouponCode || '')}" placeholder="Enter coupon code" autocomplete="off" aria-label="Coupon code" />
             </label>
             <div class="shopify-coupon__actions">
-              <button id="checkoutCouponApplyBtn" class="shopify-coupon__apply" type="button" ${state.merchCouponLoading ? 'disabled' : ''}>${state.merchCouponLoading ? 'APPLYING' : 'APPLY'}</button>
+              ${(() => {
+                const isApplied = Boolean(
+                  state.merchCouponPreview &&
+                  !state.merchCouponError &&
+                  normalizeCouponCode(state.merchCouponCode) === normalizeCouponCode(state.merchCouponPreview.code)
+                );
+                return `<button id="checkoutCouponApplyBtn" class="shopify-coupon__apply${isApplied ? ' is-applied' : ''}" type="button" ${state.merchCouponLoading ? 'disabled' : ''}>${state.merchCouponLoading ? 'APPLYING' : (isApplied ? 'APPLIED ✓' : 'APPLY')}</button>`;
+              })()}
               ${state.merchCouponPreview ? `<button id="checkoutCouponRemoveBtn" class="shopify-coupon__remove" type="button" aria-label="Remove coupon">✕ REMOVE</button>` : ''}
             </div>
           </div>
@@ -8623,6 +8627,14 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     els.checkoutPage?.querySelector('#checkoutCouponRemoveBtn')?.addEventListener('click', () => {
       clearMerchCoupon();
       renderCheckoutPage();
+    });
+    els.checkoutPage?.querySelector('#checkoutCouponCode')?.addEventListener('input', (event) => {
+      const nextCode = normalizeCouponCode(event.target.value);
+      const applyBtn = els.checkoutPage?.querySelector('#checkoutCouponApplyBtn');
+      if (applyBtn && (!state.merchCouponPreview || nextCode !== normalizeCouponCode(state.merchCouponPreview.code))) {
+        applyBtn.textContent = 'APPLY';
+        applyBtn.classList.remove('is-applied');
+      }
     });
     els.checkoutPage?.querySelector('#checkoutCouponCode')?.addEventListener('change', (event) => {
       state.merchCouponCode = normalizeCouponCode(event.target.value);
@@ -9289,6 +9301,9 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         categoriesSection?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       });
     });
+    document.getElementById('cartAddMoreBtn')?.addEventListener('click', () => {
+      openCheckoutAddProductsDrawer();
+    });
 
     // Checkout button — Razorpay integration
     els.checkoutBtn.addEventListener('click', () => {
@@ -9301,6 +9316,13 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       applyMerchCouponFromCart();
     });
 
+    els.cartCouponCode?.addEventListener('input', (event) => {
+      const nextCode = normalizeCouponCode(event.target.value);
+      if (els.cartCouponApplyBtn && (!state.merchCouponPreview || nextCode !== normalizeCouponCode(state.merchCouponPreview.code))) {
+        els.cartCouponApplyBtn.textContent = 'APPLY COUPON';
+        els.cartCouponApplyBtn.classList.remove('is-applied');
+      }
+    });
     els.cartCouponCode?.addEventListener('keydown', (event) => {
       if (event.key === 'Enter') {
         event.preventDefault();
@@ -9938,13 +9960,6 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
 
     if (isFirstTrackingVisit) {
       markTrackingLinkProcessed(trackingSessionKey);
-      if (addedViaTracking > 0) {
-        state.sharedOfferBanner = attribution.couponCode
-          ? `Added ${addedViaTracking} ${addedViaTracking === 1 ? 'product' : 'products'} with coupon ${attribution.couponCode}.`
-          : `Added ${addedViaTracking} ${addedViaTracking === 1 ? 'product' : 'products'} from your shared offer.`;
-      } else if (attribution.couponCode && (shouldOpenCart || paramTrackSlug || paramFfSlug)) {
-        state.sharedOfferBanner = `Offer ${attribution.couponCode} is active on your cart.`;
-      }
       if (shouldOpenCart && state.currentView !== 'checkout' && typeof openCart === 'function') {
         openCart();
       }
