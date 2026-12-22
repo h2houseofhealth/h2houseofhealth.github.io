@@ -5,10 +5,11 @@
 // with an in-memory cache (4-hour TTL) and fall back to env vars or FALLBACK_RATES.
 
 const DEFAULT_CURRENCY = 'INR';
-const SUPPORTED_CURRENCIES = ['INR', 'USD', 'AED', 'GBP', 'SGD', 'AUD'];
+const SUPPORTED_CURRENCIES = ['INR', 'USD', 'EUR', 'AED', 'GBP', 'SGD', 'AUD'];
 const FALLBACK_RATES = {
   INR: 1,
   USD: 92.5,
+  EUR: 100,
   AED: 25.2,
   GBP: 118,
   SGD: 71,

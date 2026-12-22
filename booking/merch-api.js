@@ -9944,6 +9944,40 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     })));
   });
 
+  app.get('/api/ryan/products/:idOrSlug', (req, res) => {
+    const rawKey = String(req.params.idOrSlug || '').trim();
+    if (!rawKey) return res.status(400).json({ error: 'Product identifier is required' });
+    const normalizedKey = rawKey.toLowerCase();
+    const hypeByProductId = new Map(
+      getMerchHypeRows().map((row) => [Number(row.productId), getMerchHypeLabel(row)])
+    );
+    const catalog = loadMerchProductCatalog({ includeInactive: false });
+    let matched = catalog.find((p) => {
+      if (/^\d+$/.test(rawKey) && Number(p.id) === Number(rawKey)) return true;
+      return String(p.slug || '').trim().toLowerCase() === normalizedKey;
+    });
+    if (!matched && (normalizedKey === 'bottle' || normalizedKey === 'mist')) {
+      matched = catalog.find((p) => {
+        const cat = String(p.category || '').toLowerCase();
+        const name = String(p.name || '').toLowerCase();
+        const slug = String(p.slug || '').toLowerCase();
+        const isCombo = Number(p.isCombo || p.is_combo || 0) === 1;
+        if (isCombo) return false;
+        if (normalizedKey === 'bottle') return cat.includes('bottle') || name.includes('bottle') || slug.includes('bottle');
+        return cat.includes('mist') || cat.includes('spray') || name.includes('mist') || slug.includes('mist');
+      });
+    }
+    if (!matched) {
+      return res.status(404).json({ error: 'Product not found' });
+    }
+    return res.json({
+      product: {
+        ...matched,
+        hypeLabel: hypeByProductId.get(Number(matched.id)) || '',
+      },
+    });
+  });
+
   // Public promotional catalog. HYPE is deliberately separate from sales and
   // order statistics: admins control this merchandising section directly.
   app.get('/api/merch/trending-products', (req, res) => {
