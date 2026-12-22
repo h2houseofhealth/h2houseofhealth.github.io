@@ -34,7 +34,8 @@
     <link rel="icon" type="image/png" href="assets/H2_Logo_brand.png" />
 
     <!-- Styles -->
-    <link rel="stylesheet" href="styles.css?v=2" />
+    <link rel="stylesheet" href="styles.css?v=20261222-single-cart" />
+    <link rel="stylesheet" href="/merch/product-detail.css?v=20261222-shared" />
     <link rel="stylesheet" href="navbar.css" />
   </head>
 
@@ -514,20 +515,31 @@
                   </div>
                 </div>
 
-                <button
-                  class="btn btn-card-cta"
-                  id="bottleAddToCartBtn"
-                  type="button"
-                  data-product-name="H2 Molecular Hydrogen Water Bottle"
-                  data-price="22990"
-                >
-                  <span class="cta-text">Add to Cart</span>
-                  <span class="cta-arrow" aria-hidden="true">&rarr;</span>
-                </button>
+                <div class="product-card-actions">
+                  <button
+                    class="btn btn-card-cta"
+                    id="bottleAddToCartBtn"
+                    type="button"
+                    data-product-name="H2 Molecular Hydrogen Water Bottle"
+                    data-price="22990"
+                  >
+                    <span class="cta-text">Add to Cart</span>
+                    <span class="cta-arrow" aria-hidden="true">&rarr;</span>
+                  </button>
+                  <a
+                    class="btn btn-card-buy-now"
+                    id="bottleBuyNowBtn"
+                    href="#checkout"
+                    data-buy-now-product="bottle"
+                  >
+                    <span class="cta-text">Buy Now</span>
+                    <span class="cta-arrow" aria-hidden="true">&rarr;</span>
+                  </a>
+                </div>
 
                 <!-- Compact Product Features Gallery inside Bottle Card -->
                 <div class="card-features-container">
-                  <h4 class="card-features-label">Product Features</h4>
+                  <h4 class="card-features-label">Product Design and Build</h4>
                   <div class="card-features-grid" id="bottleCardFeaturesGrid" role="list"></div>
                 </div>
               </div>
@@ -595,20 +607,31 @@
                   </div>
                 </div>
 
-                <button
-                  class="btn btn-card-cta"
-                  id="mistAddToCartBtn"
-                  type="button"
-                  data-product-name="H2 Hydrogen Mist Spray"
-                  data-price="11990"
-                >
-                  <span class="cta-text">Add to Cart</span>
-                  <span class="cta-arrow" aria-hidden="true">&rarr;</span>
-                </button>
+                <div class="product-card-actions">
+                  <button
+                    class="btn btn-card-cta"
+                    id="mistAddToCartBtn"
+                    type="button"
+                    data-product-name="H2 Hydrogen Mist Spray"
+                    data-price="11990"
+                  >
+                    <span class="cta-text">Add to Cart</span>
+                    <span class="cta-arrow" aria-hidden="true">&rarr;</span>
+                  </button>
+                  <a
+                    class="btn btn-card-buy-now"
+                    id="mistBuyNowBtn"
+                    href="#checkout"
+                    data-buy-now-product="mist"
+                  >
+                    <span class="cta-text">Buy Now</span>
+                    <span class="cta-arrow" aria-hidden="true">&rarr;</span>
+                  </a>
+                </div>
 
                 <!-- Compact Product Features Gallery inside Mist Card -->
                 <div class="card-features-container">
-                  <h4 class="card-features-label">Product Features</h4>
+                  <h4 class="card-features-label">Product Design and Build</h4>
                   <div class="card-features-grid" id="mistCardFeaturesGrid" role="list"></div>
                 </div>
               </div>
@@ -663,7 +686,7 @@
 
                 <!-- Compact Product Features Gallery inside Hoodie Card -->
                 <div class="card-features-container">
-                  <h4 class="card-features-label">Product Features</h4>
+                  <h4 class="card-features-label">Product Design and Build</h4>
                   <div class="card-features-grid" id="hoodieCardFeaturesGrid" role="list"></div>
                 </div>
               </div>
@@ -671,6 +694,16 @@
           </div>
         </div>
     </main>
+
+    <!-- Shared H2 Product Detail View (stays on /ryan/) -->
+    <section id="productDetail" class="product-detail" hidden>
+      <button id="backToShopBtn" class="back-btn" type="button">&larr; Back to Shop</button>
+      <div class="product-detail__layout">
+        <div class="product-detail__gallery" id="productGallery"></div>
+        <div class="product-detail__info" id="productInfo"></div>
+      </div>
+      <div id="productDetailFaq" class="product-detail-faq" hidden></div>
+    </section>
 
     <!-- Dedicated Shopify-Style Checkout Page with Razorpay Gateway Section -->
     <section id="checkoutPage" class="shopify-checkout" hidden aria-labelledby="checkoutPageTitle"></section>
@@ -1192,6 +1225,7 @@
 
     <!-- Interactive Scripts -->
     <script src="navbar.js?v=1" defer></script>
-    <script src="main.js?v=3"></script>
+    <script src="/merch/product-detail.js?v=20261222-shared"></script>
+    <script src="main.js?v=20261222-autoscroll"></script>
   </body>
 </html>

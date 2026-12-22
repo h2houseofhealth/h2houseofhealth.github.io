@@ -3488,7 +3488,7 @@ function getWishlistProductPrice(item) {
               ${bundleDiscountAmount > 0 ? `<span style="text-decoration:line-through;color:var(--text-muted);font-size:0.85em;margin-left:6px;">${formatPrice(bundleRegularLineTotal)}</span>` : ''}
             </p>
           </div>
-          <button class="cart-item__remove" data-cart-remove-bundle="H2BUNDLE15" aria-label="Remove bundle" style="align-self:flex-start;border:none;background:none;cursor:pointer;padding:2px 4px;">✕</button>
+          <button class="cart-item__remove" data-cart-remove-bundle="H2BUNDLE15" title="Remove bundle" aria-label="Remove bundle" style="align-self:flex-start;border:none;background:none;cursor:pointer;padding:4px;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg></button>
         </div>
       `;
     }
@@ -3540,7 +3540,7 @@ function getWishlistProductPrice(item) {
               ${renderComboCouponPillsHtml(item, itemCouponDisc, activeCouponCodeLabel, formatPrice)}
             </div>
           </div>
-          <button class="cart-item__remove" data-cart-remove-variant="${item.variantId}" aria-label="Remove" style="align-self:flex-start;border:none;background:none;cursor:pointer;padding:2px 4px;">✕</button>
+          <button class="cart-item__remove" data-cart-remove-variant="${item.variantId}" title="Remove item" aria-label="Remove" style="align-self:flex-start;border:none;background:none;cursor:pointer;padding:4px;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg></button>
         </div>
         `;
       }
@@ -3581,7 +3581,7 @@ function getWishlistProductPrice(item) {
             </div>
           ` : ''}
         </div>
-        <button class="cart-item__remove" data-cart-remove-variant="${item.variantId}" aria-label="Remove">✕</button>
+        <button class="cart-item__remove" data-cart-remove-variant="${item.variantId}" title="Remove item" aria-label="Remove"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg></button>
       </div>
     `;
     }).join('');
@@ -6844,9 +6844,48 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     if (els.orderTracking) els.orderTracking.hidden = true;
     els.productDetail.hidden = false;
 
-    renderProductGallery(product);
-    renderProductInfo(product);
-    renderProductDetailFaq(product);
+    if (globalThis.H2ProductDetail?.render) {
+      globalThis.H2ProductDetail.render({
+        product,
+        selectedVariant: state.selectedVariant,
+        quantity: state.quantity,
+        products: state.products,
+        galleryEl: els.productGallery,
+        infoEl: els.productInfo,
+        faqEl: document.getElementById('productDetailFaq'),
+        getVariantOfferDetails,
+        getComboProductOfferBreakdown,
+        isProductWishlisted,
+        showWishlist: true,
+        onVariantChange: (variant, prod) => {
+          state.selectedVariant = variant;
+          state.quantity = 1;
+          try {
+            history.replaceState(null, '', `${window.location.pathname}#product=${prod.id}&variant=${variant.id}`);
+          } catch {}
+        },
+        onAddToCart: (prod, variant, qty) => {
+          state.selectedVariant = variant;
+          state.quantity = qty;
+          addToCart(variant.id, qty, prod);
+        },
+        onBuyNow: (prod, variant, qty) => {
+          state.selectedVariant = variant;
+          state.quantity = qty;
+          buyNow(variant.id, qty, prod);
+        },
+        onWishlist: (btn, prod, variant) => {
+          handleWishlistAction(btn, prod, variant);
+        },
+        afterInfoRender: () => {
+          syncWishlistControls();
+        },
+      });
+    } else {
+      renderProductGallery(product);
+      renderProductInfo(product);
+      renderProductDetailFaq(product);
+    }
 
     if (state.selectedVariant?.id) {
       try {
@@ -8190,7 +8229,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
           <div class="shopify-summary-product__right">
             <strong class="shopify-summary-product__price">${formatCheckoutMoney(bundleChargedLineTotal)}</strong>
             ${bundleDiscountAmount > 0 ? `<del class="shopify-summary-product__orig-price">${formatCheckoutMoney(bundleRegularLineTotal)}</del>` : ''}
-            <button type="button" class="shopify-summary-product__remove" data-checkout-remove-bundle="H2BUNDLE15" title="Remove bundle" aria-label="Remove Bottle + Mist Bundle">✕</button>
+            <button type="button" class="shopify-summary-product__remove" data-checkout-remove-bundle="H2BUNDLE15" title="Remove bundle" aria-label="Remove Bottle + Mist Bundle"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg></button>
           </div>
         </div>
       `;
@@ -8248,7 +8287,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
           <div class="shopify-summary-product__right">
             <strong class="shopify-summary-product__price">${formatCheckoutMoney(comboNetTotal)}</strong>
             <del class="shopify-summary-product__orig-price">${formatCheckoutMoney(comboBreakdown.regularLineTotal)}</del>
-            <button type="button" class="shopify-summary-product__remove" data-checkout-remove-variant="${item.variantId}" title="Remove item" aria-label="Remove ${escapeHtml(item.productName)}">✕</button>
+            <button type="button" class="shopify-summary-product__remove" data-checkout-remove-variant="${item.variantId}" title="Remove item" aria-label="Remove ${escapeHtml(item.productName)}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg></button>
           </div>
         </div>
         `;
@@ -8285,7 +8324,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         <div class="shopify-summary-product__right">
           <strong class="shopify-summary-product__price">${formatCheckoutMoney(netLineTotal)}</strong>
           ${itemCouponDisc > 0 ? `<del class="shopify-summary-product__orig-price">${formatCheckoutMoney(lineTotal)}</del>` : ''}
-          <button type="button" class="shopify-summary-product__remove" data-checkout-remove-variant="${item.variantId}" title="Remove item" aria-label="Remove ${escapeHtml(item.productName)}">✕</button>
+          <button type="button" class="shopify-summary-product__remove" data-checkout-remove-variant="${item.variantId}" title="Remove item" aria-label="Remove ${escapeHtml(item.productName)}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg></button>
         </div>
       </div>
     `;
