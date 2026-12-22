@@ -524,7 +524,7 @@ const MEMBERSHIP_PLANS = [
     name: '1 Person Membership',
     peopleCount: 1,
     priceInr: 84000,
-    validityDays: 90,
+    validityDays: 365,
     h2SessionsIncluded: 16,
     perks:
       'Includes lab tests, oxidative stress marker test, radiology services, concierge primary care, and 16 H2 sessions.',
@@ -534,7 +534,7 @@ const MEMBERSHIP_PLANS = [
     name: '2 Person Membership',
     peopleCount: 2,
     priceInr: 160000,
-    validityDays: 90,
+    validityDays: 365,
     h2SessionsIncluded: 32,
     perks: '',
   },
@@ -543,7 +543,7 @@ const MEMBERSHIP_PLANS = [
     name: '4 Person Membership',
     peopleCount: 4,
     priceInr: 288000,
-    validityDays: 90,
+    validityDays: 365,
     h2SessionsIncluded: 64,
     perks: '',
   },
@@ -552,13 +552,13 @@ const MEMBERSHIP_PLANS = [
     name: 'Add Person',
     peopleCount: 1,
     priceInr: 78000,
-    validityDays: 90,
+    validityDays: 365,
     h2SessionsIncluded: 16,
     perks:
       'Add one more member to an existing plan with lab tests, oxidative stress marker test, radiology services, and hydrogen pricing benefits.',
   },
 ];
-const MEMBERSHIP_VALIDITY_DAYS = Number(MEMBERSHIP_PLANS.find((plan) => plan.id === 'h2_single')?.validityDays || 90);
+const MEMBERSHIP_VALIDITY_DAYS = Number(MEMBERSHIP_PLANS.find((plan) => plan.id === 'h2_single')?.validityDays || 365);
 const HYDROGEN_FREE_SESSIONS_PER_USER = 16;
 
 const app = express();
@@ -15848,6 +15848,12 @@ function normalizeMembershipMembers(rawMembers, expectedCount) {
 
     if (!name || !place || !email || !contactNumber) {
       return { error: `Member ${i + 1}: name, place, email, and contact number are required.` };
+    }
+    if (!/^[A-Za-z][A-Za-z\s.'-]{1,}$/.test(name)) {
+      return { error: `Member ${i + 1}: please enter a valid full name (letters only).` };
+    }
+    if (!/^[A-Za-z0-9\s,.'-]{2,}$/.test(place) || !/[A-Za-z]{2,}/.test(place)) {
+      return { error: `Member ${i + 1}: please enter a valid place.` };
     }
     if (!isValidEmail(email)) {
       return { error: `Member ${i + 1}: valid email is required.` };

@@ -573,6 +573,7 @@ const elements = {
   membershipQuickAddPersonBtn: document.getElementById('membershipQuickAddPersonBtn'),
   membershipQuickHistoryBtn: document.getElementById('membershipQuickHistoryBtn'),
   membershipBackBtn: document.getElementById('membershipBackBtn'),
+  membershipDashboardBackBtn: document.getElementById('membershipDashboardBackBtn'),
   membershipNextBtn: document.getElementById('membershipNextBtn'),
   membershipPeopleCard: document.getElementById('membershipPeopleCard'),
   membershipAddPersonBtn: document.getElementById('membershipAddPersonBtn'),
@@ -872,7 +873,7 @@ function getUserTabFromHash(hash) {
     .replace(/^#/, '')
     .toLowerCase();
   if (normalized === 'services') return 'services';
-  if (normalized === 'membership') return 'membership';
+  if (normalized === 'membership' || normalized === 'member-choice-plans' || normalized === 'membership-plans') return 'membership';
   if (normalized === 'bookings') return 'bookings';
   if (normalized === 'cart') return 'cart';
   return '';
@@ -1200,6 +1201,8 @@ async function bootstrap() {
       ...incomingReturnState,
     });
   }
+  const rawInitHash = String(window.location.hash || '').trim().toLowerCase();
+  const wantsMembershipPlans = rawInitHash === '#member-choice-plans' || rawInitHash === '#membership-plans';
   if (initialTab) state.activeUserTab = initialTab;
   attachEvents()
   syncAdminRescheduleSearchPlaceholder();
@@ -1248,11 +1251,11 @@ async function bootstrap() {
           window.history.replaceState({}, '', '/booking/#services');
         } catch {}
       }
-      if (state.user.role === 'user' && !initialTab) {
-        state.membershipBrowseVisible = false;
+      if (state.user.role === 'user' && (!initialTab || wantsMembershipPlans)) {
+        state.membershipBrowseVisible = wantsMembershipPlans;
         if (!launchGuestBooking) {
           state.activeUserTab = 'membership';
-          window.location.hash = '#membership';
+          window.location.hash = wantsMembershipPlans ? '#member-choice-plans' : '#membership';
         }
       }
     }
@@ -1287,6 +1290,16 @@ async function bootstrap() {
     }
   });
   render();
+  if (wantsMembershipPlans) {
+    requestAnimationFrame(() => {
+      const target = state.user?.role === 'user'
+        ? (elements.membershipBrowsePanel && !elements.membershipBrowsePanel.hidden
+            ? elements.membershipBrowsePanel
+            : document.querySelector('[aria-label="Membership"]'))
+        : document.getElementById('member-choice-plans');
+      target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
 }
 
 function attachEvents() {
@@ -1425,6 +1438,18 @@ function attachEvents() {
 
   elements.authResendOtpBtn?.addEventListener('click', async () => {
     await resendAuthOtp();
+  });
+
+  elements.authMobile?.addEventListener('input', (e) => {
+    const code = elements.authMobileCountry?.value || '+91';
+    const maxDigits = (code === '+91' || code === '+1') ? 10 : 15;
+    e.target.value = e.target.value.replace(/\D/g, '').slice(0, maxDigits);
+  });
+
+  elements.mobileAuthNumber?.addEventListener('input', (e) => {
+    const code = elements.mobileAuthCountry?.value || '+91';
+    const maxDigits = (code === '+91' || code === '+1') ? 10 : 15;
+    e.target.value = e.target.value.replace(/\D/g, '').slice(0, maxDigits);
   });
 
   elements.sendWhatsappOtpBtn?.addEventListener('click', async () => {
@@ -1866,6 +1891,16 @@ function attachEvents() {
     state.memberSessionDisplayCount = Math.min(64, Math.max(0, current + 1));
     render();
   });
+  elements.membershipDashboardBackBtn?.addEventListener('click', () => {
+    state.postLoginChoice = '';
+    state.membershipBrowseVisible = false;
+    state.activeUserTab = 'services';
+    window.location.hash = '#services';
+    render();
+    requestAnimationFrame(() => {
+      elements.memberChoiceGate?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
   elements.membershipBackBtn?.addEventListener('click', () => {
     if (state.user?.role === 'user' && state.membershipBrowseVisible) {
       state.membershipBrowseVisible = false;
@@ -2028,11 +2063,11 @@ function attachEvents() {
   });
   elements.bookingsBackBtn?.addEventListener('click', () => {
     resetServiceBrowserState();
-    state.activeUserTab = 'services';
-    window.location.hash = '#services';
+    state.activeUserTab = 'cart';
+    window.location.hash = '#cart';
     render();
     requestAnimationFrame(() => {
-      elements.servicesSection?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      elements.userCartSection?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
   });
   elements.cartContinueShoppingBtn?.addEventListener('click', () => {
@@ -12752,7 +12787,7 @@ function openMembershipCheckoutDialog(plan, additionalPeople) {
       name: i === 0 ? state.user?.name || '' : '',
       place: '',
       email: i === 0 ? state.user?.email || '' : '',
-      contactNumber: i === 0 ? state.user?.mobile || '' : '',
+      contactNumber: i === 0 ? normalizeTenDigitMobile(state.user?.mobile || '') : '',
     });
   }
 
@@ -12797,12 +12832,13 @@ function openMembershipCheckoutDialog(plan, additionalPeople) {
         </label>
         <label>
           Contact Number
-          <input type="tel" required maxlength="10" inputmode="numeric" pattern="\\d{10}" data-member-index="${i}" data-member-field="contactNumber" value="${escapeHtml(member.contactNumber)}" />
+          <input type="tel" required maxlength="10" inputmode="numeric" pattern="[0-9]{10}" title="Enter a 10-digit mobile number" data-member-index="${i}" data-member-field="contactNumber" value="${escapeHtml(member.contactNumber)}" />
         </label>
       </div>
     `;
     elements.membershipMembersGrid.appendChild(row);
   }
+  bindMembershipMemberInputSanitizers(elements.membershipMembersGrid);
 
   elements.membershipDialog.showModal();
 }
@@ -13041,7 +13077,7 @@ function openMembershipAddPersonUpgradeCheckoutDialog() {
         </label>
         <label>
           Contact Number
-          <input type="tel" required maxlength="10" inputmode="numeric" pattern="\\d{10}" data-member-index="${i}" data-member-field="contactNumber" value="${escapeHtml(member.contactNumber)}" />
+          <input type="tel" required maxlength="10" inputmode="numeric" pattern="[0-9]{10}" title="Enter a 10-digit mobile number" data-member-index="${i}" data-member-field="contactNumber" value="${escapeHtml(member.contactNumber)}" />
         </label>
       </div>
     `;
@@ -13056,6 +13092,7 @@ function openMembershipAddPersonUpgradeCheckoutDialog() {
       });
     }
   }
+  bindMembershipMemberInputSanitizers(elements.membershipMembersGrid);
 
   elements.membershipDialog.showModal();
 }
@@ -13405,6 +13442,54 @@ async function previewCartCoupon() {
   }
 }
 
+function bindMembershipMemberInputSanitizers(container) {
+  if (!container) return;
+  container.querySelectorAll('[data-member-field="contactNumber"]').forEach((input) => {
+    input.addEventListener('input', (e) => {
+      e.target.value = String(e.target.value || '').replace(/\D/g, '').slice(0, 10);
+    });
+  });
+  container.querySelectorAll('[data-member-field="name"]').forEach((input) => {
+    input.addEventListener('input', (e) => {
+      e.target.value = String(e.target.value || '').replace(/[^A-Za-z\s.'-]/g, '');
+    });
+  });
+}
+
+function validateMembershipMemberDetails(memberDetails = []) {
+  const seenEmails = new Set();
+  const namePattern = /^[A-Za-z][A-Za-z\s.'-]{1,}$/;
+  const placePattern = /^[A-Za-z0-9\s,.'-]{2,}$/;
+  const emailPattern = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+
+  for (let i = 0; i < memberDetails.length; i += 1) {
+    const member = memberDetails[i] || {};
+    const label = `Person ${i + 1}`;
+    const name = String(member.name || '').trim();
+    const place = String(member.place || '').trim();
+    const email = String(member.email || '').trim().toLowerCase();
+    const contact = String(member.contactNumber || '').trim();
+
+    if (!name || !namePattern.test(name)) {
+      return { index: i, field: 'name', message: `${label}: Please enter a valid full name (letters only, at least 2 characters).` };
+    }
+    if (!place || !placePattern.test(place) || !/[A-Za-z]{2,}/.test(place)) {
+      return { index: i, field: 'place', message: `${label}: Please enter a valid city/place name.` };
+    }
+    if (!email || !emailPattern.test(email)) {
+      return { index: i, field: 'email', message: `${label}: Please enter a valid email address.` };
+    }
+    if (seenEmails.has(email)) {
+      return { index: i, field: 'email', message: `${label}: Duplicate email addresses are not allowed.` };
+    }
+    seenEmails.add(email);
+    if (!/^\d{10}$/.test(contact)) {
+      return { index: i, field: 'contactNumber', message: `${label}: Contact number must be a valid 10-digit mobile number.` };
+    }
+  }
+  return null;
+}
+
 async function submitMembershipCheckout() {
   if (!state.membershipCheckout) return;
   const plan = (state.membership.plans || []).find((item) => String(item.id) === String(state.membershipCheckout.planId));
@@ -13415,15 +13500,17 @@ async function submitMembershipCheckout() {
 
   try {
     const memberDetails = collectMembershipMemberDetails();
-    memberDetails.forEach((member) => {
-      if (!member?.contactNumber) return;
-      if (String(member.contactNumber).trim().length !== 10) {
-        throw new Error('Contact number must be 10 digits.');
-      }
-    });
+    const validationError = validateMembershipMemberDetails(memberDetails);
+    if (validationError) {
+      const invalidInput = elements.membershipMembersGrid?.querySelector(
+        `[data-member-index="${validationError.index}"][data-member-field="${validationError.field}"]`
+      );
+      invalidInput?.focus();
+      throw new Error(validationError.message);
+    }
     await activateMembershipWithPayment(plan, state.membershipCheckout.additionalPeople, memberDetails);
   } catch (error) {
-    showNotice({ title: 'Error', body: error.message || 'Unable to continue with membership payment.' });
+    showNotice({ title: 'Invalid Details', body: error.message || 'Unable to continue with membership payment.' });
   }
 }
 
