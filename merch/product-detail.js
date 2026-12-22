@@ -709,7 +709,7 @@
             ${variant.stock <= 0 ? 'Unavailable' : 'Buy Now'}
           </button>
           ${showWishlist ? `
-            <button id="addToWishlistBtn" class="btn btn-outline btn-lg${wishlisted ? ' is-selected' : ''}" type="button" aria-pressed="${wishlisted}">${wishlisted ? '♥ Wishlisted' : '♡ Wishlist'}</button>
+            <button id="addToWishlistBtn" class="btn btn-outline btn-lg${wishlisted ? ' is-selected' : ''}" type="button" aria-pressed="${wishlisted}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 8.8c0 5.2-8.8 10.1-8.8 10.1S3.2 14 3.2 8.8A4.7 4.7 0 0 1 12 6.2a4.7 4.7 0 0 1 8.8 2.6Z" stroke-linejoin="round"/></svg><span>${wishlisted ? 'Wishlisted' : 'Add to Wishlist'}</span></button>
           ` : ''}
         </div>
       `;

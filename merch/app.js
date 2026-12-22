@@ -1939,8 +1939,11 @@ function getWishlistProductPrice(item) {
 
   function syncWishlistControls() {
     document.querySelectorAll('.product-card__wishlist').forEach((button) => {
-      const product = state.products.find((item) => Number(item.id) === Number(button.closest('.product-card')?.dataset.productId));
-      const variant = product ? getDefaultPurchasableVariant(product) : null;
+      const card = button.closest('.product-card');
+      const product = state.products.find((item) => Number(item.id) === Number(card?.dataset.productId));
+      const variant = product
+        ? (product.variants.find((item) => String(item.id) === String(card?.dataset.variantId)) || getDefaultPurchasableVariant(product))
+        : null;
       const selected = product && variant ? isProductWishlisted(product, variant) : false;
       button.classList.toggle('is-selected', selected);
       button.setAttribute('aria-pressed', String(selected));
@@ -1952,7 +1955,7 @@ function getWishlistProductPrice(item) {
       const selected = isProductWishlisted(state.selectedProduct, state.selectedVariant);
       detailButton.classList.toggle('is-selected', selected);
       detailButton.setAttribute('aria-pressed', String(selected));
-      detailButton.textContent = selected ? '♥ Wishlisted' : '♡ Wishlist';
+      detailButton.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 8.8c0 5.2-8.8 10.1-8.8 10.1S3.2 14 3.2 8.8A4.7 4.7 0 0 1 12 6.2a4.7 4.7 0 0 1 8.8 2.6Z" stroke-linejoin="round"/></svg><span>${selected ? 'Wishlisted' : 'Add to Wishlist'}</span>`;
     }
   }
 
@@ -6612,7 +6615,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
             ${isSoldOut ? '<span class="product-card__badge product-card__badge--sold-out">Sold out</span>' : ''}
           </div>
           <button class="product-card__wishlist${isProductWishlisted(product, displayVariant) ? ' is-selected' : ''}" type="button" aria-label="${isProductWishlisted(product, displayVariant) ? 'Remove' : 'Add'} ${escapeHtml(product.name)} ${isProductWishlisted(product, displayVariant) ? 'from' : 'to'} wishlist" title="Wishlist" aria-pressed="${isProductWishlisted(product, displayVariant)}">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 8.8c0 5.2-8.8 10.1-8.8 10.1S3.2 14 3.2 8.8A4.7 4.7 0 0 1 12 6.2a4.7 4.7 0 0 1 8.8 2.6Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 8.8c0 5.2-8.8 10.1-8.8 10.1S3.2 14 3.2 8.8A4.7 4.7 0 0 1 12 6.2a4.7 4.7 0 0 1 8.8 2.6Z" stroke-linejoin="round"/></svg>
           </button>
           <div class="product-card__annotation" aria-hidden="true">
             <span>${escapeHtml(presentation.annotation)}</span>
@@ -7162,7 +7165,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         <button id="buyNowBtn" class="btn btn-secondary btn-lg" type="button" ${variant.stock <= 0 ? 'disabled' : ''}>
           ${variant.stock <= 0 ? 'Unavailable' : 'Buy Now'}
         </button>
-        <button id="addToWishlistBtn" class="btn btn-outline btn-lg${isProductWishlisted(product, variant) ? ' is-selected' : ''}" type="button" aria-pressed="${isProductWishlisted(product, variant)}">${isProductWishlisted(product, variant) ? '♥ Wishlisted' : '♡ Wishlist'}</button>
+        <button id="addToWishlistBtn" class="btn btn-outline btn-lg${isProductWishlisted(product, variant) ? ' is-selected' : ''}" type="button" aria-pressed="${isProductWishlisted(product, variant)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 8.8c0 5.2-8.8 10.1-8.8 10.1S3.2 14 3.2 8.8A4.7 4.7 0 0 1 12 6.2a4.7 4.7 0 0 1 8.8 2.6Z" stroke-linejoin="round"/></svg><span>${isProductWishlisted(product, variant) ? 'Wishlisted' : 'Add to Wishlist'}</span></button>
       </div>
 
     `;
