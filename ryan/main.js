@@ -1669,7 +1669,6 @@ function returnToShop() {
 const RYAN_CURRENCY_META = {
   INR: { symbol: '₹', locale: 'en-IN', label: '₹ INR', fullName: 'Indian Rupee' },
   USD: { symbol: '$', locale: 'en-US', label: '$ USD', fullName: 'US Dollar' },
-  EUR: { symbol: '€', locale: 'de-DE', label: '€ EUR', fullName: 'Euro' },
   AED: { symbol: 'د.إ ', locale: 'en-AE', label: 'د.إ AED', fullName: 'UAE Dirham' },
   GBP: { symbol: '£', locale: 'en-GB', label: '£ GBP', fullName: 'British Pound' },
   SGD: { symbol: 'S$', locale: 'en-SG', label: 'S$ SGD', fullName: 'Singapore Dollar' },
@@ -1687,9 +1686,9 @@ let ryanCurrency = (() => {
 
 let ryanCurrencyConfig = {
   defaultCurrency: 'INR',
-  supportedCurrencies: ['INR', 'USD', 'EUR', 'AED', 'GBP', 'SGD', 'AUD'],
+  supportedCurrencies: ['INR', 'USD', 'AED', 'GBP', 'SGD', 'AUD'],
   inrPerUsd: 92.5,
-  rates: { INR: 1, USD: 92.5, EUR: 100, AED: 25.2, GBP: 118, SGD: 71, AUD: 60 },
+  rates: { INR: 1, USD: 92.5, AED: 25.2, GBP: 118, SGD: 71, AUD: 60 },
 };
 
 async function loadRyanCurrencyConfig() {
