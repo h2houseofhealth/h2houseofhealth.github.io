@@ -355,11 +355,14 @@ function findStandaloneRyanCatalogProduct(products, { productId, slug, category,
  * Bottle and mist prices are owned by the database (edited in the admin portal). Read them once on load
  * so the page shows exactly what the server will charge; the hard-coded values above are only a fallback.
  */
+let serverCatalogProducts = [];
+
 async function syncPricesFromServer() {
   try {
     const res = await fetch('/api/merch/products', { credentials: 'include' });
     if (!res.ok) return;
     const products = await res.json();
+    if (Array.isArray(products)) serverCatalogProducts = products;
     const priceOf = (spec) => {
       const product = findStandaloneRyanCatalogProduct(products, spec);
       const prices = ((product && product.variants) || [])
@@ -409,6 +412,174 @@ async function syncPricesFromServer() {
   }
 }
 
+async function showRyanProductDetailPage(key, preferredColor = '') {
+  const detailPage = document.getElementById('productDetail');
+  const galleryEl = document.getElementById('productGallery');
+  const infoEl = document.getElementById('productInfo');
+  const faqEl = document.getElementById('productDetailFaq');
+  const backBtn = document.getElementById('backToShopBtn');
+  const mainContent = document.getElementById('mainContent');
+  const checkoutPage = document.getElementById('checkoutPage');
+  const bookingConfirmation = document.getElementById('bookingConfirmation');
+  if (!detailPage || !galleryEl || !infoEl || !window.H2ProductDetail?.render) return;
+
+  const specs = {
+    bottle: { productId: 11, slug: 'h2-water-bottle', category: 'bottles', namePattern: /bottle/i },
+    mist: { productId: 12, slug: 'h2-mist-spray', category: 'sprays', namePattern: /(mist|spray)/i },
+  };
+  const spec = specs[key];
+  if (!spec) return;
+
+  let rawProduct = null;
+  try {
+    const res = await fetch(`/api/ryan/products/${encodeURIComponent(key)}`, { credentials: 'include' });
+    if (res.ok) {
+      const data = await res.json();
+      rawProduct = data?.product || null;
+    }
+  } catch {}
+
+  if (!rawProduct) {
+    if (!serverCatalogProducts.length) {
+      try {
+        const res = await fetch('/api/merch/products', { credentials: 'include' });
+        if (res.ok) serverCatalogProducts = await res.json();
+      } catch {}
+    }
+    rawProduct = findStandaloneRyanCatalogProduct(serverCatalogProducts, spec);
+  }
+  if (!rawProduct) return;
+
+  const localItem = H2_CATALOGUE.find((item) => item.id === key);
+  const activeVariants = (rawProduct.variants || []).filter((v) => Number(v.isActive ?? 1) === 1 && !v.deletedAt);
+  const defaultColor = preferredColor || localItem?.defaultVariant || 'Silver';
+  const initialVariant = activeVariants.find(
+    (v) => String(v.color || '').trim().toLowerCase() === String(defaultColor).trim().toLowerCase()
+  ) || activeVariants[0] || rawProduct.variants?.[0] || null;
+
+  const addDetailToRyanCart = (product, variant, qty) => {
+    const color = variant?.color || defaultColor;
+    const priceInr = variant?.price != null
+      ? Number(variant.price)
+      : (localItem?.price || 0);
+    const img = variant?.imageUrl || variant?.image || localItem?.image || '';
+    const existing = currentCart.find((it) => it.id === key && it.color === color && !it.isPreMadeBundle);
+    if (existing) {
+      existing.quantity = (existing.quantity || 1) + qty;
+    } else {
+      currentCart.push({
+        id: key,
+        productId: Number(product.id) || spec.productId,
+        variantId: variant?.id ? Number(variant.id) : undefined,
+        name: product.name || localItem?.name || 'H2 Product',
+        color,
+        price: priceInr,
+        quantity: qty,
+        image: img,
+      });
+    }
+    saveCart(currentCart);
+    updateCartCounters();
+  };
+
+  window.H2ProductDetail.render({
+    product: rawProduct,
+    priceUnit: 'paise',
+    variantId: initialVariant?.id,
+    products: serverCatalogProducts,
+    galleryEl,
+    infoEl,
+    faqEl,
+    backBtn,
+    showWishlist: false,
+    onAddToCart: (product, variant, qty) => {
+      addDetailToRyanCart(product, variant, qty);
+      openCartDrawer();
+    },
+    onBuyNow: (product, variant, qty) => {
+      addDetailToRyanCart(product, variant, qty);
+      showCheckoutPage();
+    },
+    onBack: () => {
+      returnToShop();
+    },
+  });
+
+  if (mainContent) mainContent.hidden = true;
+  if (checkoutPage) checkoutPage.hidden = true;
+  if (bookingConfirmation) bookingConfirmation.hidden = true;
+  detailPage.hidden = false;
+  window.location.hash = `product-detail-${key}`;
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function getSelectedCardProductPayload(card, key) {
+  const activeSwatch = card?.querySelector('.swatch-btn.active');
+  const isBottle = key === 'bottle';
+  const defaultVariant = isBottle ? 'Silver' : 'White';
+  const defaultImg = isBottle ? 'assets/products/card-bottle-silver.jpg' : 'assets/products/card-mist-white.jpg';
+  const variant = String(
+    activeSwatch?.dataset?.variant ||
+    activeSwatch?.getAttribute('aria-label') ||
+    defaultVariant
+  ).trim();
+  const img = activeSwatch?.dataset?.img || defaultImg;
+  const catalogEntry = isBottle ? H2_CATALOGUE[0] : H2_CATALOGUE[1];
+  return {
+    id: `${key}-${variant}`,
+    productId: key,
+    name: catalogEntry?.name || (isBottle ? 'H2 Molecular Hydrogen Water Bottle' : 'H2 Hydrogen Mist Spray'),
+    variant,
+    price: catalogEntry?.price || (isBottle ? 22990 : 11990),
+    quantity: 1,
+    image: img,
+  };
+}
+
+function initBuyNowActions() {
+  // Clicking product card (outside buttons, swatches, and feature gallery) opens in-page product detail
+  document.querySelectorAll('.product-card[data-product]').forEach((card) => {
+    const key = card.dataset.product;
+    if (key !== 'bottle' && key !== 'mist') return;
+    const clickableParts = [
+      card.querySelector('.product-image-box'),
+      card.querySelector('.product-title'),
+    ].filter(Boolean);
+    clickableParts.forEach((el) => {
+      el.style.cursor = 'pointer';
+      el.addEventListener('click', (e) => {
+        if (e.target.closest('button, a, .swatch-btn')) return;
+        e.preventDefault();
+        const activeSwatch = card.querySelector('.swatch-btn.active');
+        const selectedColor = String(
+          activeSwatch?.dataset?.variant ||
+          activeSwatch?.getAttribute('aria-label') ||
+          ''
+        ).trim();
+        showRyanProductDetailPage(key, selectedColor);
+      });
+    });
+  });
+
+  // Clicking Buy Now on product card adds to cart and navigates directly to checkout
+  document.querySelectorAll('[data-buy-now-product]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const key = btn.dataset.buyNowProduct;
+      if (key !== 'bottle' && key !== 'mist') return;
+      const card = btn.closest('.product-card');
+      const payload = getSelectedCardProductPayload(card, key);
+      addToCart(payload);
+      showCheckoutPage();
+    });
+  });
+
+  document.getElementById('backToShopBtn')?.addEventListener('click', () => {
+    returnToShop();
+  });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   initCartStore();
   initCartCounter();
@@ -417,15 +588,22 @@ document.addEventListener('DOMContentLoaded', () => {
   initCartDrawer();
   initVariantSelectors();
   initAddToCartActions();
+  initBuyNowActions();
   initFeatureGalleries();
   initFeatureLightbox();
   initRazorpayCheckout();
   initAuthSystem();
   syncPricesFromServer();
+  loadRyanCurrencyConfig();
 
   if (window.location.hash) {
     const hash = window.location.hash;
-    if (hash.startsWith('#product-')) {
+    if (hash === '#checkout' && currentCart.length > 0) {
+      showCheckoutPage();
+    } else if (hash === '#product-detail-bottle' || hash === '#product-detail-mist') {
+      const key = hash.replace('#product-detail-', '');
+      showRyanProductDetailPage(key);
+    } else if (hash.startsWith('#product-')) {
       setTimeout(() => navigateToProductCard(hash), 100);
     } else {
       const target = document.querySelector(hash);
@@ -434,6 +612,19 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
   }
+
+  window.addEventListener('hashchange', () => {
+    const hash = window.location.hash;
+    const checkoutPage = document.getElementById('checkoutPage');
+    const detailPage = document.getElementById('productDetail');
+    if (hash === '#checkout' && currentCart.length > 0) {
+      if (checkoutPage && checkoutPage.hidden) showCheckoutPage();
+    } else if (hash === '#product-detail-bottle' || hash === '#product-detail-mist') {
+      showRyanProductDetailPage(hash.replace('#product-detail-', ''));
+    } else if ((checkoutPage && !checkoutPage.hidden) || (detailPage && !detailPage.hidden)) {
+      returnToShop();
+    }
+  });
 
   const urlParams = new URLSearchParams(window.location.search);
   if (urlParams.get('openCart') === 'true' || urlParams.get('openCart') === '1') {
@@ -813,7 +1004,7 @@ function initCartDrawer() {
     });
   }
 
-  // Best Offers Carousel Navigation
+  // Best Offers Carousel Navigation & Auto-Scroll
   if (bestOffersPrevBtn && bestOffersCarousel) {
     bestOffersPrevBtn.addEventListener('click', () => {
       bestOffersCarousel.scrollBy({ left: -190, behavior: 'smooth' });
@@ -824,9 +1015,46 @@ function initCartDrawer() {
       bestOffersCarousel.scrollBy({ left: 190, behavior: 'smooth' });
     });
   }
+  initBestOffersAutoScroll(bestOffersCarousel);
 
   renderCartDrawer();
   renderBestOffers();
+}
+
+function initBestOffersAutoScroll(carousel) {
+  if (!carousel) return;
+  if (window.__ryanBestOffersAutoScrollTimer) {
+    clearInterval(window.__ryanBestOffersAutoScrollTimer);
+    window.__ryanBestOffersAutoScrollTimer = null;
+  }
+  if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    return;
+  }
+
+  let isPaused = false;
+  const pause = () => { isPaused = true; };
+  const resume = () => { isPaused = false; };
+  if (!carousel.dataset.autoScrollBound) {
+    carousel.dataset.autoScrollBound = '1';
+    carousel.addEventListener('mouseenter', pause);
+    carousel.addEventListener('mouseleave', resume);
+    carousel.addEventListener('focusin', pause);
+    carousel.addEventListener('focusout', resume);
+    carousel.addEventListener('touchstart', pause, { passive: true });
+    carousel.addEventListener('touchend', resume, { passive: true });
+  }
+
+  window.__ryanBestOffersAutoScrollTimer = setInterval(() => {
+    const drawer = document.getElementById('cartDrawer');
+    if (isPaused || !drawer || drawer.hidden || !drawer.classList.contains('open')) return;
+    const maxScroll = carousel.scrollWidth - carousel.clientWidth;
+    if (maxScroll <= 4) return;
+    if (carousel.scrollLeft >= maxScroll - 4) {
+      carousel.scrollTo({ left: 0, behavior: 'smooth' });
+    } else {
+      carousel.scrollBy({ left: 190, behavior: 'smooth' });
+    }
+  }, 2600);
 }
 
 function openCartDrawer() {
@@ -1403,10 +1631,12 @@ function showCheckoutPage() {
   closeCartDrawer();
 
   const mainContent = document.getElementById('mainContent');
+  const detailPage = document.getElementById('productDetail');
   const checkoutPage = document.getElementById('checkoutPage');
   const bookingConfirmation = document.getElementById('bookingConfirmation');
 
   if (mainContent) mainContent.hidden = true;
+  if (detailPage) detailPage.hidden = true;
   if (bookingConfirmation) bookingConfirmation.hidden = true;
   if (checkoutPage) checkoutPage.hidden = false;
 
@@ -1417,9 +1647,11 @@ function showCheckoutPage() {
 
 function returnToShop() {
   const mainContent = document.getElementById('mainContent');
+  const detailPage = document.getElementById('productDetail');
   const checkoutPage = document.getElementById('checkoutPage');
   const bookingConfirmation = document.getElementById('bookingConfirmation');
 
+  if (detailPage) detailPage.hidden = true;
   if (checkoutPage) checkoutPage.hidden = true;
   if (bookingConfirmation) bookingConfirmation.hidden = true;
   if (mainContent) mainContent.hidden = false;
@@ -1434,6 +1666,70 @@ function returnToShop() {
 /**
  * Render Complete Dedicated Checkout Page with Razorpay Payment Section
  */
+const RYAN_CURRENCY_META = {
+  INR: { symbol: '₹', locale: 'en-IN', label: '₹ INR', fullName: 'Indian Rupee' },
+  USD: { symbol: '$', locale: 'en-US', label: '$ USD', fullName: 'US Dollar' },
+  EUR: { symbol: '€', locale: 'de-DE', label: '€ EUR', fullName: 'Euro' },
+  AED: { symbol: 'د.إ ', locale: 'en-AE', label: 'د.إ AED', fullName: 'UAE Dirham' },
+  GBP: { symbol: '£', locale: 'en-GB', label: '£ GBP', fullName: 'British Pound' },
+  SGD: { symbol: 'S$', locale: 'en-SG', label: 'S$ SGD', fullName: 'Singapore Dollar' },
+  AUD: { symbol: 'A$', locale: 'en-AU', label: 'A$ AUD', fullName: 'Australian Dollar' },
+};
+
+let ryanCurrency = (() => {
+  try {
+    const saved = String(localStorage.getItem('h2_currency') || 'INR').toUpperCase();
+    return RYAN_CURRENCY_META[saved] ? saved : 'INR';
+  } catch {
+    return 'INR';
+  }
+})();
+
+let ryanCurrencyConfig = {
+  defaultCurrency: 'INR',
+  supportedCurrencies: ['INR', 'USD', 'EUR', 'AED', 'GBP', 'SGD', 'AUD'],
+  inrPerUsd: 92.5,
+  rates: { INR: 1, USD: 92.5, EUR: 100, AED: 25.2, GBP: 118, SGD: 71, AUD: 60 },
+};
+
+async function loadRyanCurrencyConfig() {
+  try {
+    const res = await fetch('/api/currency/config', { credentials: 'include' });
+    if (!res.ok) return;
+    const cfg = await res.json();
+    if (cfg && (cfg.rates || cfg.inrPerUsd)) {
+      ryanCurrencyConfig = {
+        ...ryanCurrencyConfig,
+        ...cfg,
+        rates: { ...(ryanCurrencyConfig.rates || {}), ...(cfg.rates || {}) },
+      };
+      const checkoutPage = document.getElementById('checkoutPage');
+      if (checkoutPage && !checkoutPage.hidden) {
+        renderCheckoutPage();
+      }
+    }
+  } catch {}
+}
+
+function convertInrToSelectedCurrency(amountInr) {
+  const code = RYAN_CURRENCY_META[ryanCurrency] ? ryanCurrency : 'INR';
+  const raw = Number(amountInr || 0);
+  if (code === 'INR') return raw;
+  const rates = ryanCurrencyConfig?.rates || {};
+  const rate = Number(rates[code]) || (code === 'USD' ? Number(ryanCurrencyConfig?.inrPerUsd || 92.5) : 1);
+  return Math.round((raw / rate) * 100) / 100;
+}
+
+function formatCheckoutMoney(amountInr) {
+  const code = RYAN_CURRENCY_META[ryanCurrency] ? ryanCurrency : 'INR';
+  const meta = RYAN_CURRENCY_META[code];
+  const converted = convertInrToSelectedCurrency(amountInr);
+  return meta.symbol + Number(converted || 0).toLocaleString(meta.locale, {
+    minimumFractionDigits: code === 'INR' && Number.isInteger(converted) ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+}
+
 function renderCheckoutPage() {
   const container = document.getElementById('checkoutPage');
   if (!container) return;
@@ -1508,8 +1804,11 @@ function renderCheckoutPage() {
             <button class="shopify-summary-product__step-btn" type="button" data-action="checkout-qty-plus" data-idx="${idx}" aria-label="Increase quantity">+</button>
           </div>
         </div>
-        <div class="shopify-summary-product__price">
-          ₹${formatRs((linePrice * qty))}
+        <div class="shopify-summary-product__right">
+          <div class="shopify-summary-product__price">
+            ${formatCheckoutMoney(linePrice * qty)}
+          </div>
+          <button type="button" class="shopify-summary-product__remove" data-action="checkout-remove-item" data-idx="${idx}" title="Remove item" aria-label="Remove ${escapeHtml(item.name || 'item')}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg></button>
         </div>
       </div>
     `;
@@ -1671,7 +1970,7 @@ function renderCheckoutPage() {
 
         <div class="shopify-checkout-actions">
           <button type="submit" class="shopify-pay-button" id="shopifyPayBtn">
-            <span>CONTINUE TO PAYMENT (₹${formatRs(payable)})</span>
+            <span>CONTINUE TO PAYMENT (${formatCheckoutMoney(payable)})</span>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
               <line x1="5" y1="12" x2="19" y2="12"></line>
               <polyline points="12 5 19 12 12 19"></polyline>
@@ -1692,7 +1991,29 @@ function renderCheckoutPage() {
 
       <!-- Right Column: Order Summary Aside -->
       <aside class="shopify-summary" aria-label="Order Summary">
-        <h2>Order summary</h2>
+        <div class="shopify-summary__header">
+          <h2>Order summary</h2>
+          <div class="checkout-currency-dropdown" id="checkoutCurrencyDropdown">
+            <button type="button" class="checkout-currency-trigger" id="checkoutCurrencyTrigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Select display currency">
+              <span class="checkout-currency-trigger__code">${escapeHtml((RYAN_CURRENCY_META[ryanCurrency] || RYAN_CURRENCY_META.INR).label)}</span>
+              <svg class="checkout-currency-trigger__chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+            <div class="checkout-currency-menu" id="checkoutCurrencyMenu" role="listbox" aria-label="Currency options" hidden>
+              ${(ryanCurrencyConfig.supportedCurrencies || Object.keys(RYAN_CURRENCY_META)).filter((code) => Boolean(RYAN_CURRENCY_META[code])).map((code) => {
+                const meta = RYAN_CURRENCY_META[code];
+                const isActive = ryanCurrency === code;
+                return `
+                  <button type="button" role="option" aria-selected="${isActive ? 'true' : 'false'}" class="checkout-currency-option ${isActive ? 'is-active' : ''}" data-currency="${escapeHtml(code)}">
+                    <span class="checkout-currency-option__text"><strong>${escapeHtml(meta.label)}</strong> – ${escapeHtml(meta.fullName)}</span>
+                    ${isActive ? '<span class="checkout-currency-option__check" aria-hidden="true">✓</span>' : ''}
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        </div>
 
         <div class="shopify-summary-products">
           ${productsHtml}
@@ -1706,23 +2027,23 @@ function renderCheckoutPage() {
           ` : ''}
           <div class="shopify-price-row">
             <span>Original subtotal</span>
-            <strong>₹${formatRs(fullRetailSubtotal)}</strong>
+            <strong>${formatCheckoutMoney(fullRetailSubtotal)}</strong>
           </div>
           ${bundleDiscount > 0 ? `
             <div class="shopify-price-row shopify-price-row--discount">
               <span>Bottle + Mist Bundle discount (${totalBundleCount} bundle${totalBundleCount > 1 ? 's' : ''})</span>
-              <strong>−₹${bundleDiscount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+              <strong>−${formatCheckoutMoney(bundleDiscount)}</strong>
             </div>
           ` : ''}
           ${ryanCustomerDiscount > 0 ? `
             <div class="shopify-price-row shopify-price-row--discount">
               <span>Ryan's offer (${appliedCoupon})</span>
-              <strong>−₹${ryanCustomerDiscount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+              <strong>−${formatCheckoutMoney(ryanCustomerDiscount)}</strong>
             </div>
           ` : (appliedCoupon ? `
             <div class="shopify-price-row shopify-price-row--discount" style="opacity:0.85;">
               <span>Ryan's offer (₹1,149 Bottle / ₹599 Mist / ₹1,748 Bundle)</span>
-              <strong>₹0.00</strong>
+              <strong>${formatCheckoutMoney(0)}</strong>
             </div>
           ` : '')}
           <div class="shopify-price-row">
@@ -1731,7 +2052,7 @@ function renderCheckoutPage() {
           </div>
           <div class="shopify-price-row">
             <span>Tax (GST 18% included)</span>
-            <strong>₹${formatRs(gstIncluded)}</strong>
+            <strong>${formatCheckoutMoney(gstIncluded)}</strong>
           </div>
         </div>
 
@@ -1744,7 +2065,7 @@ function renderCheckoutPage() {
                   <strong>Bottle + Mist Bundle</strong>
                   <small>${BUNDLE_OFFER.savingsPercent || 'Bundle Savings'} (${totalBundleCount} bundle${totalBundleCount > 1 ? 's' : ''})</small>
                 </div>
-                <strong>₹${bundleDiscount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                <strong>${formatCheckoutMoney(bundleDiscount)}</strong>
               </div>
             ` : ''}
             ${ryanCustomerDiscount > 0 ? `
@@ -1753,19 +2074,20 @@ function renderCheckoutPage() {
                   <strong>Ryan Fernando Discount (${appliedCoupon})</strong>
                   <small>₹1,149 off Bottle · ₹599 off Mist · ₹1,748 off Bundle</small>
                 </div>
-                <strong>₹${ryanCustomerDiscount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                <strong>${formatCheckoutMoney(ryanCustomerDiscount)}</strong>
               </div>
             ` : ''}
             <div class="shopify-savings-breakdown__total">
               <span>Total Savings</span>
-              <strong>₹${formatRs(totalSavings)}</strong>
+              <strong>${formatCheckoutMoney(totalSavings)}</strong>
             </div>
           </div>
         ` : ''}
 
         <div class="shopify-total">
           <span>Total</span>
-          <strong><small>INR</small>₹${formatRs(payable)}</strong>
+          <strong><small>${escapeHtml(ryanCurrency)}</small>${formatCheckoutMoney(payable)}</strong>
+          ${ryanCurrency !== 'INR' ? `<p class="shopify-total__fx">${ryanCurrency === 'USD' ? `Approx. ${formatCheckoutMoney(payable)} USD · Base ₹${formatRs(payable)}` : `Approx. ${formatCheckoutMoney(payable)} ${escapeHtml(ryanCurrency)} · Final payment will be charged in INR (₹${formatRs(payable)})`}</p>` : ''}
         </div>
 
         <div class="shopify-trust">
@@ -1807,6 +2129,53 @@ function renderCheckoutPage() {
 function bindCheckoutPageEvents() {
   const container = document.getElementById('checkoutPage');
   if (!container) return;
+
+  // Currency Dropdown
+  const currencyDropdown = container.querySelector('#checkoutCurrencyDropdown');
+  const currencyTrigger = container.querySelector('#checkoutCurrencyTrigger');
+  const currencyMenu = container.querySelector('#checkoutCurrencyMenu');
+  const closeCurrencyMenu = () => {
+    if (!currencyMenu || !currencyTrigger || !currencyDropdown) return;
+    currencyMenu.hidden = true;
+    currencyTrigger.setAttribute('aria-expanded', 'false');
+    currencyDropdown.classList.remove('is-open');
+  };
+  currencyTrigger?.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!currencyMenu) return;
+    const willOpen = currencyMenu.hidden;
+    currencyMenu.hidden = !willOpen;
+    currencyTrigger.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    currencyDropdown?.classList.toggle('is-open', willOpen);
+  });
+  container.querySelectorAll('.checkout-currency-option').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const curr = String(btn.dataset.currency || '').toUpperCase();
+      closeCurrencyMenu();
+      if (curr && RYAN_CURRENCY_META[curr]) {
+        ryanCurrency = curr;
+        try { localStorage.setItem('h2_currency', curr); } catch {}
+        renderCheckoutPage();
+      }
+    });
+  });
+  if (!window.__ryanCurrencyDropdownOutsideBound) {
+    window.__ryanCurrencyDropdownOutsideBound = true;
+    document.addEventListener('click', (e) => {
+      const activeDropdown = document.getElementById('checkoutCurrencyDropdown');
+      const activeMenu = document.getElementById('checkoutCurrencyMenu');
+      const activeTrigger = document.getElementById('checkoutCurrencyTrigger');
+      if (!activeDropdown || !activeMenu || activeMenu.hidden) return;
+      if (!activeDropdown.contains(e.target)) {
+        activeMenu.hidden = true;
+        activeTrigger?.setAttribute('aria-expanded', 'false');
+        activeDropdown.classList.remove('is-open');
+      }
+    });
+  }
 
   // Return to Shop links
   container.querySelectorAll('[data-action="return-to-shop"]').forEach(btn => {
@@ -1855,6 +2224,23 @@ function bindCheckoutPageEvents() {
           currentCart.splice(idx, 1);
         }
         saveCart(currentCart);
+        updateCartCounters();
+        if (currentCart.length === 0) {
+          returnToShop();
+        } else {
+          renderCheckoutPage();
+        }
+      }
+    });
+  });
+
+  container.querySelectorAll('[data-action="checkout-remove-item"]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = parseInt(btn.dataset.idx, 10);
+      if (currentCart[idx]) {
+        currentCart.splice(idx, 1);
+        saveCart(currentCart);
+        updateCartCounters();
         if (currentCart.length === 0) {
           returnToShop();
         } else {
@@ -1941,7 +2327,8 @@ function bindCheckoutPageEvents() {
 
       if (errorMsg) errorMsg.hidden = true;
 
-      const customer = { name, firstName, lastName, phone, email, address, apartment, city, pincode };
+      const country = document.getElementById('checkoutCountry')?.value || 'India';
+      const customer = { name, firstName, lastName, phone, email, address, apartment, city, pincode, country };
       try {
         localStorage.setItem('h2_customer_details', JSON.stringify(customer));
       } catch (err) {}
@@ -2025,6 +2412,7 @@ async function startRazorpayCheckout(customer, submitBtn, errorMsg) {
       body: JSON.stringify({
         items: checkoutItems,
         landingPage: 'ryan',
+        currency: ryanCurrency || 'INR',
         customer: { name: customer.name, email: customer.email, phone: customer.phone },
         address: {
           recipientName: customer.name,
@@ -2033,7 +2421,7 @@ async function startRazorpayCheckout(customer, submitBtn, errorMsg) {
           line2: customer.apartment || '',
           city: customer.city,
           postalCode: customer.pincode,
-          country: 'India'
+          country: customer.country || 'India'
         }
       })
     });
@@ -2042,7 +2430,9 @@ async function startRazorpayCheckout(customer, submitBtn, errorMsg) {
     if (!orderRes.ok || !orderData.razorpayOrderId) {
       throw new Error(orderData.error || orderData.message || 'Failed to initialize payment.');
     }
-    const payableRupees = Number(orderData.originalInrAmount || orderData.amount || 0) / 100;
+    const payableRupees = orderData.originalInrAmount != null
+      ? Number(orderData.originalInrAmount)
+      : (Number(orderData.amount || 0) / 100);
     orderData.payableRupees = payableRupees;
 
     if (typeof Razorpay === 'undefined') {
@@ -2432,6 +2822,11 @@ const FEATURE_DATA = {
           title: 'Lightweight & Portable',
           caption: 'Understated matte finish built to withstand demanding daily gym and office routines.',
         },
+        {
+          src: 'assets/products/bottle-black.png',
+          title: 'Ergonomic Body & Finish',
+          caption: 'High borosilicate glass cylinder with matte black anodized sleeve and balanced grip.',
+        },
       ],
       Gold: [
         {
@@ -2449,6 +2844,11 @@ const FEATURE_DATA = {
           title: 'Lightweight & Portable',
           caption: 'Refined warm metallic aesthetic designed for effortless portability wherever you go.',
         },
+        {
+          src: 'assets/products/bottle-gold.png',
+          title: 'Ergonomic Body & Finish',
+          caption: 'High borosilicate glass cylinder with brushed gold metallic sleeve and balanced grip.',
+        },
       ],
       Blue: [
         {
@@ -2465,6 +2865,11 @@ const FEATURE_DATA = {
           src: 'assets/features/bottle-blue-portable.png',
           title: 'Lightweight & Portable',
           caption: 'Vibrant blue accents crafted for travel, outdoor fitness, and everyday carry.',
+        },
+        {
+          src: 'assets/products/bottle-blue.png',
+          title: 'Ergonomic Body & Finish',
+          caption: 'High borosilicate glass cylinder with cobalt blue anodized sleeve and balanced grip.',
         },
       ],
     },
@@ -2510,6 +2915,11 @@ const FEATURE_DATA = {
           src: 'assets/features/h2-mist-product-features-front-black.png',
           title: 'Ultrasonic Mist Diffusion',
           caption: 'Matte black handheld profile generating micro-fine hydrogen particles for deeper dermal penetration.',
+        },
+        {
+          src: 'assets/products/mist-black.png',
+          title: 'Ergonomic Handheld Spray',
+          caption: 'Compact matte black silhouette designed for effortless one-handed facial hydration.',
         },
       ],
     },
