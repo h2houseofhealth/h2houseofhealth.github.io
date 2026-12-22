@@ -3537,6 +3537,12 @@ async function initAuthSystem() {
 
   // Sign Up Form (2-step email OTP via /api/auth/register/start -> verify -> complete)
   const signUpForm = document.getElementById('authSignUpForm');
+  const signUpPhoneInput = document.getElementById('signUpPhone');
+  if (signUpPhoneInput) {
+    signUpPhoneInput.addEventListener('input', (e) => {
+      e.target.value = e.target.value.replace(/\D/g, '').slice(0, 10);
+    });
+  }
   let signUpOtpSentEmail = '';
   if (signUpForm) {
     signUpForm.addEventListener('submit', async (e) => {

@@ -3529,7 +3529,7 @@ h1, h2, h3 {
 
 #authCard .mobile-auth-number-row {
   display: grid;
-  grid-template-columns: 6.8rem minmax(0, 1fr);
+  grid-template-columns: minmax(8.5rem, max-content) minmax(0, 1fr);
   min-height: 3rem;
   overflow: hidden;
   border: 1px solid rgba(var(--ink-rgb), 0.12);
@@ -3549,10 +3549,10 @@ h1, h2, h3 {
 }
 
 #authCard .mobile-auth-number-row select {
-  padding: 0 0.8rem;
+  padding: 0 1.5rem 0 0.7rem;
   border-right: 1px solid rgba(var(--ink-rgb), 0.1);
   color: rgba(var(--ink-rgb), 0.72);
-  font-size: 0.9rem;
+  font-size: 0.88rem;
 }
 
 #authCard .mobile-auth-number-row input {

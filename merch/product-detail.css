@@ -614,6 +614,28 @@
   color: var(--pd-primary);
 }
 
+.product-detail .detail-actions .btn-outline.is-selected {
+  border-color: #AE5431;
+  color: #AE5431;
+  background: rgba(174, 84, 49, 0.08);
+}
+
+.product-detail .detail-actions .btn-outline svg {
+  width: 16px;
+  height: 16px;
+  margin-right: 6px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  flex-shrink: 0;
+}
+
+.product-detail .detail-actions .btn-outline.is-selected svg,
+.product-detail .detail-actions .btn-outline.is-selected svg path {
+  fill: #AE5431;
+  stroke: #AE5431;
+}
+
 @media (max-width: 768px) {
   .product-detail .detail-actions {
     grid-template-columns: 1fr;
