@@ -160,16 +160,16 @@
     currency: (function() {
       try {
         const saved = String(localStorage.getItem('h2_currency') || 'INR').toUpperCase();
-        return ['INR', 'USD', 'EUR', 'AED', 'GBP', 'SGD', 'AUD'].includes(saved) ? saved : 'INR';
+        return ['INR', 'USD', 'AED', 'GBP', 'SGD', 'AUD'].includes(saved) ? saved : 'INR';
       } catch {
         return 'INR';
       }
     })(),
     currencyConfig: {
       defaultCurrency: 'INR',
-      supportedCurrencies: ['INR', 'USD', 'EUR', 'AED', 'GBP', 'SGD', 'AUD'],
+      supportedCurrencies: ['INR', 'USD', 'AED', 'GBP', 'SGD', 'AUD'],
       inrPerUsd: 85,
-      rates: { INR: 1, USD: 85, EUR: 100, AED: 23.15, GBP: 108, SGD: 63, AUD: 55 },
+      rates: { INR: 1, USD: 85, AED: 23.15, GBP: 108, SGD: 63, AUD: 55 },
     },
   };
   window.__state = state;
@@ -2755,7 +2755,6 @@ function getWishlistProductPrice(item) {
   const CURRENCY_META = {
     INR: { symbol: '₹', locale: 'en-IN', label: '₹ INR', fullName: 'Indian Rupee' },
     USD: { symbol: '$', locale: 'en-US', label: '$ USD', fullName: 'US Dollar' },
-    EUR: { symbol: '€', locale: 'de-DE', label: '€ EUR', fullName: 'Euro' },
     AED: { symbol: 'د.إ ', locale: 'en-AE', label: 'د.إ AED', fullName: 'UAE Dirham' },
     GBP: { symbol: '£', locale: 'en-GB', label: '£ GBP', fullName: 'British Pound' },
     SGD: { symbol: 'S$', locale: 'en-SG', label: 'S$ SGD', fullName: 'Singapore Dollar' },
@@ -8333,7 +8332,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
 
     const currentCurrency = CURRENCY_META[state.currency] ? state.currency : 'INR';
     const currentCurrencyMeta = CURRENCY_META[currentCurrency];
-    const supportedCurrencies = (state.currencyConfig?.supportedCurrencies || ['INR', 'USD', 'EUR', 'AED', 'GBP', 'SGD', 'AUD'])
+    const supportedCurrencies = (state.currencyConfig?.supportedCurrencies || ['INR', 'USD', 'AED', 'GBP', 'SGD', 'AUD'])
       .filter((code) => Boolean(CURRENCY_META[code]));
 
     return `
