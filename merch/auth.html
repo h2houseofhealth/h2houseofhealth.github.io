@@ -159,7 +159,7 @@
               <div class="mobile-auth-number-row">
                 <select id="authMobileCountry" aria-label="Country code">
                   <option value="+91">India (+91)</option>
-                  <option value="+1">United States / Canada (+1)</option>
+                  <option value="+1">US / Canada (+1)</option>
                   <option value="+44">United Kingdom (+44)</option>
                   <option value="+971">UAE (+971)</option>
                   <option value="+65">Singapore (+65)</option>
@@ -206,6 +206,9 @@
               <span id="authResendOtpHint" class="auth-otp-hint" hidden></span>
             </div>
             <button id="authSubmitBtn" class="btn btn-primary" type="submit">Sign in</button>
+            <p class="auth-forgot">
+              <button type="button" id="forgotPasswordBtn" class="link-btn">Forgot password?</button>
+            </p>
             <p id="authError" class="auth-error"></p>
             <div id="authDivider" class="auth-divider"><span>or</span></div>
             <a id="googleAuthBtn" class="btn auth-google-btn" href="/auth/google">
@@ -228,7 +231,7 @@
                 <div class="mobile-auth-number-row">
                   <select id="mobileAuthCountry" aria-label="Country code">
                     <option value="+91">India (+91)</option>
-                    <option value="+1">United States / Canada (+1)</option>
+                    <option value="+1">US / Canada (+1)</option>
                     <option value="+44">United Kingdom (+44)</option>
                     <option value="+971">UAE (+971)</option>
                     <option value="+65">Singapore (+65)</option>
@@ -248,9 +251,6 @@
               <button id="verifyWhatsappOtpBtn" class="btn btn-primary" type="button" hidden>Verify &amp; Sign In</button>
             </div>
           </form>
-          <p class="auth-forgot">
-            <button type="button" id="forgotPasswordBtn" class="link-btn">Forgot password?</button>
-          </p>
           <p class="auth-switch">
             <span id="authSwitchText">Don't have an account?</span>
             <button type="button" id="authSwitchBtn" class="link-btn">Register</button>

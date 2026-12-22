@@ -4675,7 +4675,8 @@ body.is-auth-loading .merch-auth-cta {
   cursor: pointer;
 }
 
-.product-card__wishlist svg {
+.product-card__wishlist svg,
+.product-card__wishlist svg path {
   width: 18px;
   height: 18px;
   stroke: #34241d;
@@ -4687,7 +4688,8 @@ body.is-auth-loading .merch-auth-cta {
   color: #AE5431;
 }
 
-.product-card__wishlist.is-selected svg {
+.product-card__wishlist.is-selected svg,
+.product-card__wishlist.is-selected svg path {
   fill: #AE5431;
   stroke: #AE5431;
 }
