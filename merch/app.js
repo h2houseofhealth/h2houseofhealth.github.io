@@ -8456,8 +8456,6 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
           })()}
         </div>
 
-        ${renderCheckoutRecommendations()}
-
         ${(() => {
           const summaryLabels = getSummaryBreakdownLabels(totals, activeItems, formatCheckoutMoney);
           const infName = state.merchCouponPreview?.influencerName || state.campaignAttribution?.influencerName || (isRyan ? 'Ryan' : '');
@@ -8501,6 +8499,8 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
           <strong><small>${state.currency || 'INR'}</small> ${formatCheckoutMoney(totals.total)}</strong>
           ${state.currency && state.currency !== 'INR' ? `<p class="shopify-total__fx">${state.currency === 'USD' ? `Approx. ${formatCheckoutMoney(totals.total)} USD · Base ₹${Number(totals.total).toLocaleString('en-IN')}` : `Approx. ${formatCheckoutMoney(totals.total)} ${escapeHtml(state.currency)} · Final payment will be charged in INR (₹${Number(totals.total).toLocaleString('en-IN')})`}</p>` : ''}
         </div>
+
+        ${renderCheckoutRecommendations()}
 
         <div class="shopify-trust">
           <div><span><svg viewBox="0 0 24 24"><path d="M20 4c-8 1-13 6-14 14 6-1 12-6 14-14Z"/><path d="M9 15c2-3 4-5 7-7"/></svg></span><strong>100% Authentic<br>Products</strong></div>
