@@ -1075,6 +1075,18 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
   if (!hasColumn('merch_orders', 'razorpay_mode')) {
     db.exec('ALTER TABLE merch_orders ADD COLUMN razorpay_mode TEXT');
   }
+  if (!hasColumn('merch_orders', 'currency')) {
+    db.exec("ALTER TABLE merch_orders ADD COLUMN currency TEXT NOT NULL DEFAULT 'INR'");
+  }
+  if (!hasColumn('merch_orders', 'exchange_rate')) {
+    db.exec('ALTER TABLE merch_orders ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1');
+  }
+  if (!hasColumn('merch_orders', 'original_inr_amount')) {
+    db.exec('ALTER TABLE merch_orders ADD COLUMN original_inr_amount REAL');
+  }
+  if (!hasColumn('merch_orders', 'charged_amount')) {
+    db.exec('ALTER TABLE merch_orders ADD COLUMN charged_amount REAL');
+  }
   if (!hasColumn('merch_orders', 'stock_deducted')) {
     db.exec('ALTER TABLE merch_orders ADD COLUMN stock_deducted INTEGER NOT NULL DEFAULT 0');
     try {
