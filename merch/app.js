@@ -3380,9 +3380,12 @@ function getWishlistProductPrice(item) {
       els.cartFooter.hidden = true;
       els.cartEmpty.style.display = 'flex';
       const retainedCoupon = state.merchCouponCode || state.campaignAttribution?.couponCode || '';
-      state.merchCouponCode = retainedCoupon;
-      state.merchCouponPreview = null;
-      state.merchCouponError = '';
+      const hasActiveBuyNowCheckout = isBuyNowCheckout() && getActiveCheckoutItems().length > 0;
+      if (!hasActiveBuyNowCheckout) {
+        state.merchCouponCode = retainedCoupon;
+        state.merchCouponPreview = null;
+        state.merchCouponError = '';
+      }
       if (retainedCoupon) {
         let couponMsg = els.cartEmpty.querySelector('.cart-empty__coupon-notice');
         if (!couponMsg) {
