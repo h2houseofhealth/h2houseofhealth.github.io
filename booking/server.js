@@ -12420,6 +12420,10 @@ app.get(['/privacy', '/privacy/', '/privacy-policy', '/privacy-policy/'], (_req,
   res.sendFile(path.join(WEBSITE_ROOT, 'privacy', 'index.html'));
 });
 
+app.get(['/data-deletion', '/data-deletion/', '/data-deletion-request', '/data-deletion-request/'], (_req, res) => {
+  res.sendFile(path.join(WEBSITE_ROOT, 'data-deletion', 'index.html'));
+});
+
 app.get(['/terms', '/terms/', '/terms-of-service', '/terms-of-service/'], (_req, res) => {
   res.sendFile(path.join(WEBSITE_ROOT, 'terms', 'index.html'));
 });

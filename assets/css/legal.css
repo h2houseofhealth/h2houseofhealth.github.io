@@ -62,7 +62,8 @@ p{
     margin-bottom:16px;
 }
 
-ul{
+ul,
+ol{
     margin-left:22px;
     margin-bottom:18px;
 }
