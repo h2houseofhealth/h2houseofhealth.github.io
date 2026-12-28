@@ -2842,6 +2842,11 @@
 						loop: false,
 						speed: 600,
 						autoHeight: true,
+						autoplay: {
+							delay: 3500,
+							disableOnInteraction: false,
+							pauseOnMouseEnter: true
+						},
 						observer: true,
 						observeParents: true,
 						watchOverflow: true,
@@ -2852,18 +2857,7 @@
 						pagination: {
 							el: slider.querySelector('.multicolumn__pagination'),
 							clickable: true,
-							type: 'custom',
-							renderCustom: function(swiper, current, total) {
-								var out = '';
-								for (var i = 1; i <= total; i++) {
-									if (i === current) {
-										out += '<span class="swiper-pagination-bullet swiper-pagination-bullet-active" tabindex="0" role="button" aria-label="Go to slide ' + i + '"></span>';
-									} else {
-										out += '<span class="swiper-pagination-bullet" tabindex="0" role="button" aria-label="Go to slide ' + i + '"></span>';
-									}
-								}
-								return out;
-							}
+							type: 'bullets'
 						},
 						on: {
 							init: function() {
