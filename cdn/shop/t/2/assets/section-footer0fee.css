@@ -81,4 +81,51 @@ a.footer-block__contacts-text:hover {
   }
 }
 
+.footer__content-bottom-container {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+}
+
+.footer__content-bottom-main {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+.footer__copyright {
+  width: 100%;
+  text-align: center;
+}
+
+.footer__copyright .copyright__content {
+  display: block;
+  white-space: normal;
+}
+
+.footer-links {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px 20px;
+  margin-top: 12px;
+  text-align: center;
+}
+
+.footer-links a {
+  color: inherit;
+  text-decoration: none;
+  font-size: 14px;
+  white-space: nowrap;
+  transition: opacity 0.2s ease;
+}
+
+.footer-links a:hover {
+  opacity: 0.7;
+  text-decoration: underline;
+}
+
 /*# sourceMappingURL=/cdn/shop/t/2/assets/section-footer.css.map?v=63140962346552172401767860007 */
