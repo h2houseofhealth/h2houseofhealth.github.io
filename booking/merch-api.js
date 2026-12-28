@@ -11499,11 +11499,13 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       )
       .all(profile.id);
 
+    const includeEnvTestOrders = String(process.env.RAZORPAY_MODE || '').trim().toLowerCase() === 'test';
     const orders = loadMerchOrders({
       customerUserId: Number(req.user.id),
       customerId: Number(profile.id),
       includeUnconfirmed: true,
-    });
+      includeTests: includeEnvTestOrders,
+    }).filter((order) => !order.isInternalTest);
 
     const couponHistory = orders
       .filter((order) => Number(order.couponId || 0) > 0 || String(order.couponCode || '').trim() || String(order.influencerName || '').trim())
@@ -11977,11 +11979,14 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
 
   app.get('/api/merch/orders', requireMerchAuth, (req, res) => {
     const profile = syncMerchGuestOrdersForUser(req.user) || ensureMerchCustomerProfileForUser(req.user);
+    const includeEnvTestOrders = String(process.env.RAZORPAY_MODE || '').trim().toLowerCase() === 'test';
     const orders = loadMerchOrders({
       customerUserId: Number(req.user.id),
       customerId: Number(profile?.id || 0),
       includeUnconfirmed: true,
+      includeTests: includeEnvTestOrders,
     }).filter((order) => {
+      if (order.isInternalTest) return false;
       const status = String(order.status || '').toLowerCase();
       const paymentStatus = String(order.paymentStatus || '').toLowerCase();
       if (status === 'cancelled' && paymentStatus !== 'paid' && paymentStatus !== 'refunded') {
