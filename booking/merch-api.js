@@ -5295,7 +5295,7 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       orderAllocations.set(orderId, {
         orderId,
         fulfillmentStatus,
-        isBlocked: fulfillmentStatus !== 'ready_to_fulfill',
+        isBlocked: ['stock_shortage', 'partially_available', 'needs_review'].includes(fulfillmentStatus),
         items: itemAllocations,
       });
     }
@@ -5625,9 +5625,12 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
     })();
 
     const isCustomerNotified = stockShortageCommunicationStatus === 'sent';
+    const isShortageStatus = ['stock_shortage', 'partially_available', 'awaiting_restock'].includes(baseFulfillmentStatus)
+      || String(order.status || '').toLowerCase() === 'stock_shortage'
+      || activeShortagesList.length > 0;
     const hasUnresolvedShortageDeficit = Boolean(
-      !isCancelled && !isReturned && !isFulfilled &&
-      (isFulfillmentBlocked || (String(order.status || '').toLowerCase() === 'stock_shortage' && alloc?.isBlocked !== false))
+      !isCancelled && !isReturned && !isFulfilled && baseFulfillmentStatus !== 'pending_payment' &&
+      isShortageStatus && (alloc?.isBlocked !== false || activeShortagesList.length > 0)
     );
     const requiresStockShortageAction = Boolean(hasUnresolvedShortageDeficit && !isCustomerNotified);
     const isAwaitingRestock = Boolean(hasUnresolvedShortageDeficit && isCustomerNotified);
