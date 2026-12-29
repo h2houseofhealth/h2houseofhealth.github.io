@@ -7498,7 +7498,12 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       : {};
     const sourceAddress = Object.keys(address || {}).length ? address : savedGuestDetails;
     const savedName = [savedGuestDetails.firstName, savedGuestDetails.lastName].filter(Boolean).join(' ');
-    const nameParts = String(customer?.name || address?.recipientName || savedName).trim().split(/\s+/).filter(Boolean);
+    const rawAddressName = String(address?.recipientName || '').trim();
+    const rawCustomerName = String(customer?.name || '').trim();
+    const preferredName = (rawAddressName.includes(' ') || !rawCustomerName)
+      ? (rawAddressName || rawCustomerName)
+      : (rawCustomerName.includes(' ') ? rawCustomerName : (rawAddressName || rawCustomerName));
+    const nameParts = String(preferredName || savedName).trim().split(/\s+/).filter(Boolean);
     const firstName = nameParts.shift() || '';
     const lastName = nameParts.join(' ');
     const phone = parseCheckoutPhone(customer?.phone || address?.phone || savedGuestDetails.phone || '');
@@ -7579,6 +7584,18 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         body: JSON.stringify(address),
       });
       state.merchAddresses = Array.isArray(result.addresses) ? result.addresses : state.merchAddresses;
+      if (draft.saveInformation && address.recipientName && address.recipientName !== String(state.merchProfile?.fullName || '').trim()) {
+        try {
+          const profRes = await api('/api/merch/profile', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ fullName: address.recipientName }),
+          });
+          if (profRes?.profile) {
+            state.merchProfile = { ...(state.merchProfile || {}), ...profRes.profile };
+          }
+        } catch {}
+      }
       syncCheckoutProfileDetails(address);
       return;
     }
