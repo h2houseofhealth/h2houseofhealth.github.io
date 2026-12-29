@@ -3495,10 +3495,13 @@ async function initAuthSystem() {
     signInForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const identity = document.getElementById('signInIdentity')?.value.trim();
-      const password = document.getElementById('signInPassword')?.value.trim();
+      const password = document.getElementById('signInPassword')?.value || '';
       const submitBtn = document.getElementById('btnSignInSubmit');
 
-      if (!identity || !password) return;
+      if (!identity || !password) {
+        showAuthModalAlert('Email and password are required.', 'error');
+        return;
+      }
       if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Signing in...'; }
 
       try {
@@ -3506,7 +3509,7 @@ async function initAuthSystem() {
           method: 'POST',
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ identity, password })
+          body: JSON.stringify({ email: identity, password })
         });
         const data = await res.json();
         if (res.ok && (data.token || data.user || data.ok)) {
