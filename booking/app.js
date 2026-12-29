@@ -4886,7 +4886,7 @@ function navigateToUserBookings() {
 }
 
 async function handlePublicBookSession() {
-  if (this === elements.publicBookSessionBtn) {
+  if (this === elements.publicBookSessionBtn || Boolean(this?.closest?.('#member-choice-about'))) {
     window.location.href = '/booking/?entry=guest';
     return;
   }
@@ -12840,6 +12840,9 @@ function openMembershipCheckoutDialog(plan, additionalPeople) {
   }
   bindMembershipMemberInputSanitizers(elements.membershipMembersGrid);
 
+  if (elements.membershipDialog.open) {
+    elements.membershipDialog.close();
+  }
   elements.membershipDialog.showModal();
 }
 
@@ -13094,6 +13097,9 @@ function openMembershipAddPersonUpgradeCheckoutDialog() {
   }
   bindMembershipMemberInputSanitizers(elements.membershipMembersGrid);
 
+  if (elements.membershipDialog.open) {
+    elements.membershipDialog.close();
+  }
   elements.membershipDialog.showModal();
 }
 
