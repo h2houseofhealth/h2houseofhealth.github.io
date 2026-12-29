@@ -8646,7 +8646,14 @@ app.post('/api/guest/checkout', async (req, res) => {
     return res.status(400).json({ message: 'Valid guest email is required' });
   }
 
-  if (!guestPhone || typeof guestPhone !== 'string' || !/^[6-9]\d{9}$/.test(guestPhone.trim())) {
+  const rawGuestPhone = typeof guestPhone === 'string' ? guestPhone.trim() : '';
+  const digitsOnlyGuestPhone = rawGuestPhone.replace(/\D+/g, '');
+  const normalizedGuestPhone = rawGuestPhone.startsWith('+91') && digitsOnlyGuestPhone.length === 12
+    ? digitsOnlyGuestPhone.slice(2)
+    : rawGuestPhone;
+  const isValidIndia10 = /^[6-9]\d{9}$/.test(normalizedGuestPhone);
+  const isValidE164 = /^\+[1-9]\d{6,14}$/.test(normalizedGuestPhone) && !normalizedGuestPhone.startsWith('+91');
+  if (!normalizedGuestPhone || (!isValidIndia10 && !isValidE164)) {
     return res.status(400).json({ message: 'Valid 10-digit guest phone number is required' });
   }
 
@@ -8995,6 +9002,9 @@ app.post('/api/public/payments/create-order', async (req, res) => {
             void sendWhatsAppBookingConfirmation(b.id).catch((err) => {
               console.error('[WhatsApp] Group booking confirmation error:', err?.message || err);
             });
+            void sendBookingConfirmationEmail(b.id).catch((err) => {
+              console.error('[Email] Group booking confirmation error:', err?.message || err);
+            });
           });
         } else {
           db.prepare(
@@ -9007,6 +9017,9 @@ app.post('/api/public/payments/create-order', async (req, res) => {
           ).run(booking.id);
           void sendWhatsAppBookingConfirmation(booking.id).catch((err) => {
             console.error('[WhatsApp] Booking confirmation error:', err?.message || err);
+          });
+          void sendBookingConfirmationEmail(booking.id).catch((err) => {
+            console.error('[Email] Booking confirmation error:', err?.message || err);
           });
         }
         return res.json({
@@ -9030,6 +9043,9 @@ app.post('/api/public/payments/create-order', async (req, res) => {
         ).run(booking.id);
         void sendWhatsAppBookingConfirmation(booking.id).catch((err) => {
           console.error('[WhatsApp] Guest booking confirmation error:', err?.message || err);
+        });
+        void sendBookingConfirmationEmail(booking.id).catch((err) => {
+          console.error('[Email] Guest booking confirmation error:', err?.message || err);
         });
       }
       return res.json({
@@ -11754,6 +11770,9 @@ app.post('/api/payments/verify', requireAuth, async (req, res) => {
       void sendWhatsAppBookingConfirmation(gb.id).catch((err) => {
         console.error('[WhatsApp] Group booking confirmation error:', err?.message || err);
       });
+      void sendBookingConfirmationEmail(gb.id).catch((err) => {
+        console.error('[Email] Group booking confirmation error:', err?.message || err);
+      });
     }
 
     return res.json({ bookingId, paid: true, bookingCount: groupBookings.length });
@@ -11889,6 +11908,9 @@ app.post('/api/payments/verify-cart', requireAuth, async (req, res) => {
     for (const mb of matchedBookings) {
       void sendWhatsAppBookingConfirmation(mb.id).catch((err) => {
         console.error('[WhatsApp] Cart booking confirmation error:', err?.message || err);
+      });
+      void sendBookingConfirmationEmail(mb.id).catch((err) => {
+        console.error('[Email] Cart booking confirmation error:', err?.message || err);
       });
     }
   }
@@ -13885,6 +13907,9 @@ function createSingleBookingResponse(req, res, { targetUser, defaultNotes = '', 
     }).catch((error) => {
       console.error('Booking WhatsApp confirmation failed:', String(error?.message || error));
     });
+    void sendBookingConfirmationEmail(booking).catch((error) => {
+      console.error('Booking confirmation email failed:', String(error?.message || error));
+    });
   }
 
   if (!includeAdminMeta) {
@@ -15083,6 +15108,9 @@ function markBookingPaid(bookingId, paymentOrderId, paymentRef, paymentMethod = 
       }
     }).catch((err) => {
       console.error('[WhatsApp] Booking confirmation error:', err?.message || err);
+    });
+    void sendBookingConfirmationEmail(booking.id).catch((err) => {
+      console.error('[Email] Booking confirmation error:', err?.message || err);
     });
   }
 }
@@ -16775,6 +16803,7 @@ function getBookingForWhatsApp(bookingId) {
       `SELECT b.id,
               b.user_id AS userId,
               COALESCE(NULLIF(TRIM(b.client_name), ''), NULLIF(TRIM(u.name), ''), NULLIF(TRIM(b.guest_name), ''), 'Valued Guest') AS clientName,
+              COALESCE(NULLIF(TRIM(b.client_email), ''), NULLIF(TRIM(u.email), ''), NULLIF(TRIM(b.guest_email), ''), '') AS clientEmail,
               COALESCE(NULLIF(TRIM(b.client_phone), ''), NULLIF(TRIM(u.mobile), ''), NULLIF(TRIM(b.guest_phone), ''), '') AS clientPhone,
               b.service_name AS serviceName,
               b.booking_date AS bookingDate,
@@ -16786,6 +16815,103 @@ function getBookingForWhatsApp(bookingId) {
        WHERE b.id = ?`
     )
     .get(Number(bookingId));
+}
+
+const sentBookingConfirmationEmailIds = new Set();
+
+async function sendBookingConfirmationEmail(bookingOrId) {
+  let booking = bookingOrId;
+  const bookingId = Number(typeof bookingOrId === 'object' ? bookingOrId?.id : bookingOrId);
+  if (!booking || typeof booking !== 'object' || !booking.serviceName || !booking.clientEmail) {
+    booking = getBookingForWhatsApp(bookingId);
+  }
+  if (!booking) {
+    return { ok: false, message: 'Booking not found for confirmation email.' };
+  }
+
+  let paymentStatus = String(booking.paymentStatus || booking.payment_status || '').trim().toLowerCase();
+  if (paymentStatus !== 'paid' && Number.isInteger(bookingId) && bookingId > 0) {
+    const dbBooking = getBookingForWhatsApp(bookingId);
+    if (dbBooking) {
+      paymentStatus = String(dbBooking.paymentStatus || '').trim().toLowerCase();
+      booking = { ...dbBooking, ...booking, paymentStatus };
+    }
+  }
+  if (paymentStatus !== 'paid') {
+    return { ok: false, message: `Booking confirmation email skipped: payment status is '${paymentStatus || 'unpaid'}'.` };
+  }
+  if (String(booking.status || '').trim().toLowerCase() === 'cancelled') {
+    return { ok: false, message: 'Booking is cancelled. Confirmation email not sent.' };
+  }
+
+  const recipientEmail = String(booking.clientEmail || booking.guestEmail || '').trim().toLowerCase();
+  if (!recipientEmail || !isValidEmail(recipientEmail) || recipientEmail.endsWith('@whatsapp.local')) {
+    return { ok: false, message: 'No valid recipient email found for booking.' };
+  }
+  if (Number.isInteger(bookingId) && bookingId > 0 && sentBookingConfirmationEmailIds.has(bookingId)) {
+    return { ok: true, skipped: true };
+  }
+
+  const clientName = String(booking.clientName || 'Valued Guest').trim();
+  const serviceName = String(booking.serviceName || 'Wellness Session').trim();
+  const dateFormatted = formatWhatsAppBookingDate(booking.bookingDate);
+  const timeFormatted = formatWhatsAppBookingTime(booking.bookingTime);
+  const formattedBookingId = booking.id ? `BK${booking.id}` : 'BK-REF';
+  const subject = `Booking Confirmed: ${serviceName} (${formattedBookingId})`;
+  const greeting = clientName ? `Hi ${clientName},` : 'Hi,';
+
+  const text =
+    `${greeting}\n\n` +
+    `Your session at H2 House Of Health is confirmed.\n\n` +
+    `Booking ID: ${formattedBookingId}\n` +
+    `Service: ${serviceName}\n` +
+    `Date: ${dateFormatted}\n` +
+    `Time: ${timeFormatted}\n\n` +
+    `Location: 47A, Journalist's Colony, Road No. 70, Jubilee Hills, Hyderabad - 500033\n` +
+    `View your bookings: https://www.h2houseofhealth.com/booking/#bookings\n\n` +
+    `We look forward to welcoming you!`;
+
+  const html = `
+    <div style="font-family: 'Segoe UI', Tahoma, Arial, sans-serif; line-height: 1.6; color: #1f2937; background: #f9fafb; padding: 24px;">
+      <div style="max-width: 560px; margin: 0 auto; background: #ffffff; border: 1px solid #e5e7eb; border-radius: 14px; overflow: hidden;">
+        <div style="padding: 16px 20px; background: linear-gradient(135deg, #fff7ed, #ffedd5); border-bottom: 1px solid #fed7aa;">
+          <h2 style="margin: 0; font-size: 18px; color: #7c2d12;">H2 House Of Health</h2>
+          <p style="margin: 6px 0 0; font-size: 13px; color: #9a3412;">Your booking is confirmed</p>
+        </div>
+        <div style="padding: 18px 20px 20px;">
+          <p style="margin: 0 0 12px;">${escapeHtml(greeting)}</p>
+          <p style="margin: 0 0 14px;">Thank you for booking with us. Your session details are below:</p>
+          <div style="background: #fffaf5; border: 1px solid #fed7aa; border-radius: 10px; padding: 12px 14px; margin-bottom: 16px;">
+            <p style="margin: 0 0 4px;"><strong>Booking ID:</strong> ${escapeHtml(formattedBookingId)}</p>
+            <p style="margin: 0 0 4px;"><strong>Service:</strong> ${escapeHtml(serviceName)}</p>
+            <p style="margin: 0 0 4px;"><strong>Date:</strong> ${escapeHtml(dateFormatted)}</p>
+            <p style="margin: 0;"><strong>Time:</strong> ${escapeHtml(timeFormatted)}</p>
+          </div>
+          <p style="margin: 0 0 14px; font-size: 13px; color: #4b5563;"><strong>Location:</strong> 47A, Journalist's Colony, Road No. 70, Jubilee Hills, Hyderabad - 500033</p>
+          <a href="https://www.h2houseofhealth.com/booking/#bookings" style="display: inline-block; background: #c96a2d; color: #ffffff; text-decoration: none; padding: 11px 18px; border-radius: 8px; font-weight: 700;">View My Bookings</a>
+        </div>
+      </div>
+    </div>
+  `;
+
+  if (Number.isInteger(bookingId) && bookingId > 0) {
+    sentBookingConfirmationEmailIds.add(bookingId);
+  }
+  try {
+    await sendConfiguredEmail({
+      to: recipientEmail,
+      from: MAIL_FROM || 'noreply@h2houseofhealth.com',
+      subject,
+      text,
+      html,
+    });
+    return { ok: true };
+  } catch (err) {
+    if (Number.isInteger(bookingId) && bookingId > 0) {
+      sentBookingConfirmationEmailIds.delete(bookingId);
+    }
+    throw err;
+  }
 }
 
 async function sendWhatsAppBookingConfirmation(bookingOrId) {
