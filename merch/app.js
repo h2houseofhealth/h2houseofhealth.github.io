@@ -6187,7 +6187,10 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       return;
     }
     if (!profile.hasRealEmail && emailVal) {
-      if (!isValidEmail(emailVal) || !hasRealEmail(emailVal)) {
+      const emailCheck = typeof isValidEmail === 'function'
+        ? isValidEmail(emailVal)
+        : /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(emailVal);
+      if (!emailCheck || !hasRealEmail(emailVal)) {
         state.accountProfileMessage = 'Please enter a valid email address.';
         state.accountProfileIsError = true;
         renderAccountDrawer();
@@ -7528,7 +7531,14 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     const firstName = nameParts.shift() || '';
     const lastName = nameParts.join(' ');
     const phone = parseCheckoutPhone(customer?.phone || address?.phone || savedGuestDetails.phone || '');
-    const altPhone = parseCheckoutPhone(address?.alternatePhone || savedGuestDetails.alternatePhone || '');
+    const rawSavedAltPhone = String(address?.alternatePhone || '').trim();
+    const guestAltPhone = String(savedGuestDetails.alternatePhone || '').trim();
+    const guestAltCode = String(savedGuestDetails.altPhoneCountryCode || '+91').trim();
+    const altPhone = rawSavedAltPhone
+      ? parseCheckoutPhone(rawSavedAltPhone)
+      : (guestAltPhone
+        ? parseCheckoutPhone(/^\+/.test(guestAltPhone) ? guestAltPhone : `${guestAltCode}${guestAltPhone}`)
+        : { countryCode: guestAltCode || '+91', localNumber: '' });
     const addressType = normalizeAddressType(sourceAddress?.addressType, sourceAddress?.label) || 'Home';
     const email = hasRealEmail(customer?.email)
       ? String(customer.email).trim()
@@ -7538,7 +7548,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       phone: phone.localNumber,
       phoneCountryCode: phone.countryCode,
       alternatePhone: altPhone.localNumber,
-      altPhoneCountryCode: altPhone.countryCode || savedGuestDetails.altPhoneCountryCode || '+91',
+      altPhoneCountryCode: altPhone.countryCode || guestAltCode || '+91',
       addressType,
       firstName,
       lastName,
@@ -7582,7 +7592,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     const addressType = normalizeAddressType(draft.addressType) || 'Home';
     const altPhoneRaw = String(draft.alternatePhone || '').trim();
     const alternatePhone = altPhoneRaw
-      ? `${String(draft.altPhoneCountryCode || '+91').trim()}${altPhoneRaw.replace(/\D/g, '')}`
+      ? formatE164Phone(altPhoneRaw, String(draft.altPhoneCountryCode || '+91').trim())
       : '';
     return {
       customer: {
@@ -7785,10 +7795,10 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       <div class="shopify-field shopify-field--wide">
         <span>Address label</span>
         <div class="account-address-type-options" role="radiogroup" aria-label="Address label" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px;">
-          ${['Home', 'Office', 'Other'].map((typeOpt) => `
-            <label style="display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border:1px solid #d7c7b8;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;background:${selectedType === typeOpt ? '#fff7ed' : '#ffffff'};border-color:${selectedType === typeOpt ? '#ae5431' : '#d7c7b8'};">
-              <input type="radio" name="addressType" value="${typeOpt}" ${selectedType === typeOpt ? 'checked' : ''} />
-              <span>${typeOpt}</span>
+          ${ADDRESS_TYPE_OPTIONS.map((option) => `
+            <label style="display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border:1px solid #d7c7b8;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;background:${selectedType === option.value ? '#fff7ed' : '#ffffff'};border-color:${selectedType === option.value ? '#ae5431' : '#d7c7b8'};">
+              <input type="radio" name="addressType" value="${escapeHtml(option.value)}" ${selectedType === option.value ? 'checked' : ''} />
+              <span>${escapeHtml(option.label)}</span>
             </label>
           `).join('')}
         </div>

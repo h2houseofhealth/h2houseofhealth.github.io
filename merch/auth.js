@@ -88,15 +88,15 @@ function isValidPhoneNumber(phone, countryCode = '+91') {
 
   if (trimmed.startsWith('+')) {
     const digits = trimmed.slice(1).replace(/[\s\-]/g, '');
-    if (trimmed.startsWith('+91')) {
+    if (digits.startsWith('91')) {
       const local = digits.slice(2);
       return /^[6-9]\d{9}$/.test(local) && !/^(\d)\1{9}$/.test(local);
     }
-    if (trimmed.startsWith('+1')) {
+    if (digits.startsWith('1')) {
       const local = digits.slice(1);
       return /^\d{10}$/.test(local) && !/^(\d)\1{9}$/.test(local);
     }
-    if (trimmed.startsWith('+44')) {
+    if (digits.startsWith('44')) {
       const local = digits.slice(2).replace(/^0/, '');
       return /^\d{9,10}$/.test(local) && !/^(\d)\1+$/.test(local);
     }

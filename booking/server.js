@@ -14337,7 +14337,8 @@ function validateHydrogenDailySessionLimit(userId, slots, excludeBookingIds = []
 function findHydrogenDuplicateTimeSlotConflict(userId, slots, excludeBookingIds = []) {
   const hydrogenServiceNames = SERVICE_CATALOG
     .filter((item) => String(item.category || '').toUpperCase() === 'HYDROGEN SESSION')
-    .map((item) => item.name);
+    .map((item) => String(item.name || '').trim().toLowerCase())
+    .filter(Boolean);
   if (!hydrogenServiceNames.length) return null;
 
   const normalizedSlots = [];
@@ -14366,7 +14367,7 @@ function findHydrogenDuplicateTimeSlotConflict(userId, slots, excludeBookingIds 
        AND booking_date = ?
        AND booking_time = ?
        AND (status = 'completed' OR ${activeBookingSql()})
-       AND service_name IN (${placeholders})
+       AND LOWER(TRIM(service_name)) IN (${placeholders})
        ${exclusion.clause}
      LIMIT 1`
   );
@@ -16000,7 +16001,7 @@ function validateBookingPayload(body, user, options = {}) {
 
   return {
     data: {
-      serviceName,
+      serviceName: service.name,
       bookingDate,
       bookingTime: normalizedBookingTime,
       notes,
@@ -17259,7 +17260,14 @@ async function validateSignupEmail(email) {
       dns.promises.resolveMx(domain),
       new Promise((_, reject) => setTimeout(() => reject(new Error('DNS_TIMEOUT')), 2500)),
     ]);
-    if (!Array.isArray(mxRecords) || mxRecords.length === 0) {
+    const usableMxRecords = Array.isArray(mxRecords)
+      ? mxRecords.filter((rec) => {
+          const exchange = String(rec?.exchange || '').trim();
+          // RFC 7505 null MX has priority 0 and root exchange "." (or empty in some resolvers)
+          return Boolean(exchange && exchange !== '.');
+        })
+      : [];
+    if (usableMxRecords.length === 0) {
       return { valid: false, message: 'Email domain cannot receive emails. Please enter a valid email address.' };
     }
   } catch (err) {
