@@ -8789,13 +8789,13 @@ app.post('/api/guest/checkout', async (req, res) => {
       const slotCheck = db
         .prepare(
           `SELECT COUNT(*) as total FROM bookings
-           WHERE service_name = ? AND booking_date = ? AND booking_time = ? 
+           WHERE LOWER(TRIM(service_name)) = LOWER(TRIM(?)) AND booking_date = ? AND booking_time = ? 
            AND status IN ('booked', 'confirmed') AND payment_status = 'paid'`
         )
-        .get(serviceName, bookingDate, normalizedTime);
+        .get(service.name, bookingDate, normalizedTime);
 
       if (Number(slotCheck.total || 0) >= getSlotCapacityForServiceName(service.name)) {
-        errors.push(`Slot full for ${serviceName} on ${bookingDate} at ${normalizedTime}`);
+        errors.push(`Slot full for ${service.name} on ${bookingDate} at ${normalizedTime}`);
         continue;
       }
 
@@ -8814,7 +8814,7 @@ app.post('/api/guest/checkout', async (req, res) => {
         guestName.trim(),
         guestEmail.trim(),
         guestPhone.trim(),
-        serviceName,
+        service.name,
         bookingDate,
         normalizedTime,
         'pending',
@@ -14066,7 +14066,7 @@ function getSlotCapacityStatus(serviceName, bookingDate, bookingTime, excludeBoo
           SUM(CASE WHEN ${activeBookingSql()} THEN 1 ELSE 0 END) AS activeTotal,
           SUM(CASE WHEN ${holdBookingSql()} THEN 1 ELSE 0 END) AS holdTotal
        FROM bookings
-       WHERE service_name = ?
+       WHERE LOWER(TRIM(service_name)) = LOWER(TRIM(?))
          AND booking_date = ?
          AND booking_time = ?
          AND status IN ('pending', 'booked', 'confirmed')
