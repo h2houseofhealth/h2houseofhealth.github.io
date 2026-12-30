@@ -11635,9 +11635,13 @@ module.exports = function mountMerchApi(app, { db, razorpay, RAZORPAY_KEY_ID, RA
       if (!isValidMerchPhone(mobile)) {
         return res.status(400).json({ message: 'Enter a valid phone number' });
       }
-      const existingMobileOwner = findUserByMobile(mobile, req.user.id);
-      if (existingMobileOwner) {
-        return res.status(409).json({ message: 'Mobile number is already linked to another account' });
+      const incomingMobileNormalized = normalizeWhatsAppMobile(mobile) || mobile;
+      const currentMobileNormalized = normalizeWhatsAppMobile(req.user?.mobile || profile?.phone || '') || String(req.user?.mobile || profile?.phone || '').trim();
+      if (!currentMobileNormalized || incomingMobileNormalized !== currentMobileNormalized) {
+        const existingMobileOwner = findUserByMobile(mobile, req.user.id);
+        if (existingMobileOwner) {
+          return res.status(409).json({ message: 'Mobile number is already linked to another account' });
+        }
       }
     }
     if (hasEmailField && email) {

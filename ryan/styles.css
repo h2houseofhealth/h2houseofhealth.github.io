@@ -4339,6 +4339,7 @@ button {
 
 .booking-confirmation__inner {
   width: min(640px, 100%);
+  box-sizing: border-box;
   background: #FFFFFF;
   border-radius: 16px;
   padding: 40px 36px;
@@ -4378,6 +4379,8 @@ button {
   border: 1px solid #EDE5D8;
   border-radius: 10px;
   padding: 18px 20px;
+  box-sizing: border-box;
+  width: 100%;
   text-align: left;
   display: grid;
   gap: 12px;
@@ -4387,23 +4390,48 @@ button {
 .booking-order-row {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: flex-start;
+  gap: 16px;
   font-size: 13px;
+  min-width: 0;
 }
 
 .booking-order-row span.label {
   color: #756D69;
   font-weight: 500;
+  flex-shrink: 0;
 }
 
 .booking-order-row span.val {
   color: #1A1A1A;
   font-weight: 700;
   text-align: right;
-  max-width: 60%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: 68%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.45;
+}
+
+@media (max-width: 540px) {
+  .booking-confirmation {
+    padding: 28px 14px;
+  }
+  .booking-confirmation__inner {
+    padding: 28px 18px;
+  }
+  .booking-order-card {
+    padding: 14px 16px;
+  }
+  .booking-order-row {
+    flex-direction: column;
+    gap: 3px;
+  }
+  .booking-order-row span.val {
+    max-width: 100%;
+    text-align: left;
+  }
 }
 
 .booking-confirmation .btn-primary {
@@ -4929,6 +4957,13 @@ button {
   color: #756D69;
 }
 
+.h2-order-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
 .h2-order-status-badge {
   font-size: 10.5px;
   font-weight: 800;
@@ -4941,6 +4976,53 @@ button {
 .h2-order-status-badge.paid {
   background: #EAF7ED;
   color: #1B7A42;
+}
+
+.h2-order-status-badge.pending {
+  background: #FEF3C7;
+  color: #92400E;
+}
+
+.h2-order-status-badge.cancelled {
+  background: #FEE2E2;
+  color: #B91C1C;
+}
+
+.h2-order-status-badge.status {
+  background: #F4EFE8;
+  color: #4A423D;
+}
+
+.h2-order-detail-section {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #EFEAE1;
+}
+
+.h2-order-detail-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #756D69;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 6px;
+}
+
+.h2-order-detail-item,
+.h2-order-detail-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  font-size: 13px;
+  color: #2D2622;
+  margin-bottom: 6px;
+}
+
+.h2-order-detail-sub {
+  font-size: 12px;
+  color: #756D69;
+  line-height: 1.45;
 }
 
 .h2-order-items {

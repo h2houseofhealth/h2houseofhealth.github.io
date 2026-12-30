@@ -1,4 +1,5 @@
 const fs = require('fs');
+const dns = require('dns');
 const https = require('https');
 const path = require('path');
 const crypto = require('crypto');
@@ -1279,6 +1280,10 @@ app.post('/api/auth/register/start', async (req, res) => {
   if (!isValidEmail(email)) {
     return res.status(400).json({ message: 'Please enter a valid email address.' });
   }
+  const emailPolicyCheck = await validateSignupEmail(email);
+  if (!emailPolicyCheck.valid) {
+    return res.status(400).json({ message: emailPolicyCheck.message });
+  }
 
   const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
   if (existing) {
@@ -1460,7 +1465,7 @@ app.post('/api/auth/register/verify', (req, res) => {
   });
 });
 
-app.post('/api/auth/register/complete', (req, res) => {
+app.post('/api/auth/register/complete', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
   if (!email || !password) {
@@ -1468,6 +1473,10 @@ app.post('/api/auth/register/complete', (req, res) => {
   }
   if (!isValidEmail(email)) {
     return res.status(400).json({ message: 'Please enter a valid email address.' });
+  }
+  const emailPolicyCheck = await validateSignupEmail(email);
+  if (!emailPolicyCheck.valid) {
+    return res.status(400).json({ message: emailPolicyCheck.message });
   }
 
   if (String(password).length < 8) {
@@ -1733,6 +1742,10 @@ app.post('/api/auth/password/forgot', async (req, res) => {
 
   if (!isValidEmail(email)) {
     return res.status(400).json({ message: 'Please enter a valid email address.' });
+  }
+  const emailPolicyCheck = await validateSignupEmail(email);
+  if (!emailPolicyCheck.valid) {
+    return res.status(400).json({ message: emailPolicyCheck.message });
   }
 
   const user = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
@@ -2037,9 +2050,13 @@ app.put('/api/profile', requireAuth, (req, res) => {
     if (!/^[0-9+\-\s()]{7,20}$/.test(mobile)) {
       return res.status(400).json({ message: 'invalid mobile number' });
     }
-    const mobileOwner = findUserByMobile(mobile, req.user.id);
-    if (mobileOwner) {
-      return res.status(409).json({ message: 'Mobile number is already linked to another account' });
+    const incomingMobileNormalized = normalizeWhatsAppMobile(mobile) || mobile;
+    const currentMobileNormalized = normalizeWhatsAppMobile(req.user?.mobile || '') || String(req.user?.mobile || '').trim();
+    if (!currentMobileNormalized || incomingMobileNormalized !== currentMobileNormalized) {
+      const mobileOwner = findUserByMobile(mobile, req.user.id);
+      if (mobileOwner) {
+        return res.status(409).json({ message: 'Mobile number is already linked to another account' });
+      }
     }
   }
 
@@ -2185,6 +2202,10 @@ app.post('/api/admin/ses/verify-recipient', requireAuth, requireAdmin, async (re
   const email = String(req.body?.email || '').trim().toLowerCase();
   if (!isValidEmail(email)) {
     return res.status(400).json({ message: 'Please enter a valid email address.' });
+  }
+  const emailPolicyCheck = await validateSignupEmail(email);
+  if (!emailPolicyCheck.valid) {
+    return res.status(400).json({ message: emailPolicyCheck.message });
   }
 
   const verification = await requestSesRecipientVerification(email);
@@ -5398,6 +5419,12 @@ app.post('/api/hydrogen/create-order', requireAuth, async (req, res) => {
   });
   const pricingSummary = finalizeSummaryWithGst(pricing.summary || { totalAmountInr: pricing.totalAmountInr || 0 });
   const totalAmountInr = Number(pricingSummary.totalAmountInr || 0);
+  const duplicateHydrogenTimeSlot = findHydrogenDuplicateTimeSlotConflict(req.user.id, normalizedSlots);
+  if (duplicateHydrogenTimeSlot) {
+    return res.status(409).json({
+      message: `You already have a Hydrogen Session booked on ${duplicateHydrogenTimeSlot.bookingDate} at ${duplicateHydrogenTimeSlot.bookingTime}. Please choose a different time slot.`,
+    });
+  }
   const hydrogenDailyLimitConflict = validateHydrogenDailySessionLimit(req.user.id, normalizedSlots);
   if (hydrogenDailyLimitConflict) {
     return res.status(409).json({
@@ -5648,6 +5675,12 @@ app.post('/api/hydrogen/book-pack', requireAuth, (req, res) => {
   const pricingSummary = finalizeSummaryWithGst(pricing.summary || { totalAmountInr: pricing.totalAmountInr || 0 });
   const totalAmountInr = Number(pricingSummary.totalAmountInr || 0);
   const freeHydrogenSessionsApplied = Number(pricingSummary.freeSessionsApplied || 0);
+  const duplicateHydrogenTimeSlot = findHydrogenDuplicateTimeSlotConflict(req.user.id, normalizedSlots);
+  if (duplicateHydrogenTimeSlot) {
+    return res.status(409).json({
+      message: `You already have a Hydrogen Session booked on ${duplicateHydrogenTimeSlot.bookingDate} at ${duplicateHydrogenTimeSlot.bookingTime}. Please choose a different time slot.`,
+    });
+  }
   const hydrogenDailyLimitConflict = validateHydrogenDailySessionLimit(req.user.id, normalizedSlots);
   if (hydrogenDailyLimitConflict) {
     return res.status(409).json({
@@ -5904,6 +5937,12 @@ app.post('/api/admin/hydrogen/book-pack', requireAuth, requireAdmin, (req, res) 
   const pricingSummary = finalizeSummaryWithGst(pricing.summary || { totalAmountInr: pricing.totalAmountInr || 0 });
   const totalAmountInr = Number(pricingSummary.totalAmountInr || 0);
   const freeHydrogenSessionsApplied = Number(pricingSummary.freeSessionsApplied || 0);
+  const duplicateHydrogenTimeSlot = findHydrogenDuplicateTimeSlotConflict(targetUser.id, normalizedSlots);
+  if (duplicateHydrogenTimeSlot) {
+    return res.status(409).json({
+      message: `You already have a Hydrogen Session booked on ${duplicateHydrogenTimeSlot.bookingDate} at ${duplicateHydrogenTimeSlot.bookingTime}. Please choose a different time slot.`,
+    });
+  }
   const hydrogenDailyLimitConflict = validateHydrogenDailySessionLimit(targetUser.id, normalizedSlots);
   if (hydrogenDailyLimitConflict) {
     return res.status(409).json({
@@ -6253,6 +6292,12 @@ app.put('/api/hydrogen/packages/:groupId', requireAuth, (req, res) => {
   }
 
   const excludeIds = existingBookings.map((entry) => Number(entry.id)).filter((id) => Number.isInteger(id));
+  const duplicateHydrogenTimeSlot = findHydrogenDuplicateTimeSlotConflict(req.user.id, normalizedSlots, excludeIds);
+  if (duplicateHydrogenTimeSlot) {
+    return res.status(409).json({
+      message: `You already have a Hydrogen Session booked on ${duplicateHydrogenTimeSlot.bookingDate} at ${duplicateHydrogenTimeSlot.bookingTime}. Please choose a different time slot.`,
+    });
+  }
   const hydrogenDailyLimitConflict = validateHydrogenDailySessionLimit(req.user.id, normalizedSlots, excludeIds);
   if (hydrogenDailyLimitConflict) {
     return res.status(409).json({
@@ -6707,6 +6752,16 @@ app.put('/api/bookings/:id', requireAuth, (req, res) => {
     }
     addOnAmountInr = Number(getEffectiveServicePriceInr(addOnService, bookingOwner || req.user) || 0);
     if (isHydrogenAddOn && !nextBookingGroupId) {
+      const duplicateHydrogenTimeSlot = findHydrogenDuplicateTimeSlotConflict(
+        existing.userId,
+        [{ bookingDate: effectiveAddOnBookingDate, bookingTime: effectiveAddOnBookingTime }],
+        [bookingId]
+      );
+      if (duplicateHydrogenTimeSlot) {
+        return res.status(409).json({
+          message: `You already have a Hydrogen Session booked on ${duplicateHydrogenTimeSlot.bookingDate} at ${duplicateHydrogenTimeSlot.bookingTime}. Please choose a different time slot.`,
+        });
+      }
       const dailyLimitConflict = validateHydrogenDailySessionLimit(
         existing.userId,
         [{ bookingDate: effectiveAddOnBookingDate, bookingTime: effectiveAddOnBookingTime }],
@@ -6787,6 +6842,14 @@ app.put('/api/bookings/:id', requireAuth, (req, res) => {
     });
   }
   if (selectedService && String(selectedService.category || '').toUpperCase() === 'HYDROGEN SESSION') {
+    const duplicateHydrogenTimeSlot = findHydrogenDuplicateTimeSlotConflict(existing.userId, [
+      { bookingDate: payload.data.bookingDate, bookingTime: payload.data.bookingTime },
+    ], [bookingId]);
+    if (duplicateHydrogenTimeSlot) {
+      return res.status(409).json({
+        message: `You already have a Hydrogen Session booked on ${duplicateHydrogenTimeSlot.bookingDate} at ${duplicateHydrogenTimeSlot.bookingTime}. Please choose a different time slot.`,
+      });
+    }
     const dailyLimitConflict = validateHydrogenDailySessionLimit(existing.userId, [
       { bookingDate: payload.data.bookingDate, bookingTime: payload.data.bookingTime },
     ], [bookingId]);
@@ -6810,6 +6873,14 @@ app.put('/api/bookings/:id', requireAuth, (req, res) => {
     const addOnCategory = String(addOnService.category || '').toUpperCase();
     const isHydrogenAddOn = addOnCategory === 'HYDROGEN SESSION';
     if (isHydrogenAddOn) {
+      const addOnDuplicateSlot = findHydrogenDuplicateTimeSlotConflict(existing.userId, [
+        { bookingDate: effectiveAddOnBookingDate, bookingTime: effectiveAddOnBookingTime },
+      ], excludeIds);
+      if (addOnDuplicateSlot) {
+        return res.status(409).json({
+          message: `You already have a Hydrogen Session booked on ${addOnDuplicateSlot.bookingDate} at ${addOnDuplicateSlot.bookingTime}. Please choose a different time slot.`,
+        });
+      }
       const addOnDailyLimitConflict = validateHydrogenDailySessionLimit(existing.userId, [
         { bookingDate: effectiveAddOnBookingDate, bookingTime: effectiveAddOnBookingTime },
       ], excludeIds);
@@ -8704,17 +8775,30 @@ app.post('/api/guest/checkout', async (req, res) => {
       }
       const bookingGroupId = String(booking.bookingGroupId || booking.booking_group_id || '').trim() || null;
 
+      if (String(service.category || '').toUpperCase() === 'HYDROGEN SESSION') {
+        const duplicateHydrogenTimeSlot = findHydrogenDuplicateTimeSlotConflict(guestUserId, [
+          { bookingDate, bookingTime: normalizedTime },
+        ]);
+        if (duplicateHydrogenTimeSlot) {
+          errors.push(`You already have a Hydrogen Session booked on ${bookingDate} at ${normalizedTime}`);
+          continue;
+        }
+      }
+
       // Check slot availability
+      const slotLookupNames = getServiceLookupNames(service.name);
+      const slotPlaceholders = slotLookupNames.map(() => '?').join(', ');
       const slotCheck = db
         .prepare(
           `SELECT COUNT(*) as total FROM bookings
-           WHERE service_name = ? AND booking_date = ? AND booking_time = ? 
-           AND status IN ('booked', 'confirmed') AND payment_status = 'paid'`
+           WHERE LOWER(TRIM(service_name, ' ' || char(9) || char(10) || char(13))) IN (${slotPlaceholders})
+             AND booking_date = ? AND booking_time = ? 
+             AND status IN ('booked', 'confirmed') AND payment_status = 'paid'`
         )
-        .get(serviceName, bookingDate, normalizedTime);
+        .get(...slotLookupNames, bookingDate, normalizedTime);
 
       if (Number(slotCheck.total || 0) >= getSlotCapacityForServiceName(service.name)) {
-        errors.push(`Slot full for ${serviceName} on ${bookingDate} at ${normalizedTime}`);
+        errors.push(`Slot full for ${service.name} on ${bookingDate} at ${normalizedTime}`);
         continue;
       }
 
@@ -8733,7 +8817,7 @@ app.post('/api/guest/checkout', async (req, res) => {
         guestName.trim(),
         guestEmail.trim(),
         guestPhone.trim(),
-        serviceName,
+        service.name,
         bookingDate,
         normalizedTime,
         'pending',
@@ -12217,6 +12301,17 @@ function validateAdminRescheduleTarget(booking, body) {
 
   const selectedService = getServiceByName(booking.serviceName);
   if (selectedService && String(selectedService.category || '').toUpperCase() === 'HYDROGEN SESSION') {
+    const duplicateHydrogenTimeSlot = findHydrogenDuplicateTimeSlotConflict(
+      booking.userId,
+      [{ bookingDate: payload.data.bookingDate, bookingTime: payload.data.bookingTime }],
+      [booking.id]
+    );
+    if (duplicateHydrogenTimeSlot) {
+      return {
+        error: `You already have a Hydrogen Session booked on ${duplicateHydrogenTimeSlot.bookingDate} at ${duplicateHydrogenTimeSlot.bookingTime}. Please choose a different time slot.`,
+        statusCode: 409,
+      };
+    }
     const dailyLimitConflict = validateHydrogenDailySessionLimit(
       booking.userId,
       [{ bookingDate: payload.data.bookingDate, bookingTime: payload.data.bookingTime }],
@@ -13713,6 +13808,12 @@ function createSingleBookingResponse(req, res, { targetUser, defaultNotes = '', 
           message: `Duplicate/conflicting session slot selected for ${duplicateHydrogenSlot.bookingDate} ${duplicateHydrogenSlot.bookingTime}.`,
         });
       }
+      const duplicateHydrogenTimeSlot = findHydrogenDuplicateTimeSlotConflict(targetUser.id, normalizedHydrogenSlots);
+      if (duplicateHydrogenTimeSlot) {
+        return res.status(409).json({
+          message: `You already have a Hydrogen Session booked on ${duplicateHydrogenTimeSlot.bookingDate} at ${duplicateHydrogenTimeSlot.bookingTime}. Please choose a different time slot.`,
+        });
+      }
       const hydrogenLimitConflict = validateHydrogenDailySessionLimit(targetUser.id, normalizedHydrogenSlots);
       if (hydrogenLimitConflict) {
         return res.status(409).json({
@@ -13779,6 +13880,14 @@ function createSingleBookingResponse(req, res, { targetUser, defaultNotes = '', 
     }
   }
   if (selectedService && String(selectedService.category || '').toUpperCase() === 'HYDROGEN SESSION') {
+    const duplicateHydrogenTimeSlot = findHydrogenDuplicateTimeSlotConflict(targetUser.id, [
+      { bookingDate: payload.data.bookingDate, bookingTime: payload.data.bookingTime },
+    ]);
+    if (duplicateHydrogenTimeSlot) {
+      return res.status(409).json({
+        message: `You already have a Hydrogen Session booked on ${duplicateHydrogenTimeSlot.bookingDate} at ${duplicateHydrogenTimeSlot.bookingTime}. Please choose a different time slot.`,
+      });
+    }
     const dailyLimitConflict = validateHydrogenDailySessionLimit(targetUser.id, [
       { bookingDate: payload.data.bookingDate, bookingTime: payload.data.bookingTime },
     ]);
@@ -13948,7 +14057,12 @@ function requireDoctor(req, res, next) {
 
 function getSlotCapacityStatus(serviceName, bookingDate, bookingTime, excludeBookingId = null) {
   const maxPerSlot = getSlotCapacityForServiceName(serviceName);
-  const params = [serviceName, bookingDate, bookingTime];
+  const lookupNames = getServiceLookupNames(serviceName);
+  if (!lookupNames.length) {
+    return { maxPerSlot, activeTotal: 0, holdTotal: 0, reached: false };
+  }
+  const placeholders = lookupNames.map(() => '?').join(', ');
+  const params = [...lookupNames, bookingDate, bookingTime];
   let excludeClause = '';
   if (excludeBookingId) {
     excludeClause = 'AND id <> ?';
@@ -13960,7 +14074,7 @@ function getSlotCapacityStatus(serviceName, bookingDate, bookingTime, excludeBoo
           SUM(CASE WHEN ${activeBookingSql()} THEN 1 ELSE 0 END) AS activeTotal,
           SUM(CASE WHEN ${holdBookingSql()} THEN 1 ELSE 0 END) AS holdTotal
        FROM bookings
-       WHERE service_name = ?
+       WHERE LOWER(TRIM(service_name, ' ' || char(9) || char(10) || char(13))) IN (${placeholders})
          AND booking_date = ?
          AND booking_time = ?
          AND status IN ('pending', 'booked', 'confirmed')
@@ -14219,6 +14333,63 @@ function validateHydrogenDailySessionLimit(userId, slots, excludeBookingIds = []
         requestedTotal,
         maxAllowed,
       };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Prevent the same user from booking two Hydrogen Sessions on the exact same date and time.
+ */
+function findHydrogenDuplicateTimeSlotConflict(userId, slots, excludeBookingIds = []) {
+  const hydrogenServiceNames = SERVICE_CATALOG
+    .filter((item) => String(item.category || '').toUpperCase() === 'HYDROGEN SESSION')
+    .map((item) => String(item.name || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (!hydrogenServiceNames.length) return null;
+
+  const normalizedSlots = [];
+  const seenInRequest = new Set();
+  for (const slot of Array.isArray(slots) ? slots : []) {
+    const bookingDate = String(slot?.bookingDate || '').trim();
+    const bookingTime = normalizeSlotStartTime(String(slot?.bookingTime || '').trim());
+    if (!bookingDate || !bookingTime) continue;
+    const key = `${bookingDate}|${bookingTime}`;
+    if (seenInRequest.has(key)) {
+      return { bookingDate, bookingTime, source: 'request' };
+    }
+    seenInRequest.add(key);
+    normalizedSlots.push({ bookingDate, bookingTime });
+  }
+  if (!normalizedSlots.length || !Number.isInteger(Number(userId)) || Number(userId) <= 0) {
+    return null;
+  }
+
+  const exclusion = buildExcludedBookingIdsClause(excludeBookingIds);
+  const placeholders = hydrogenServiceNames.map(() => '?').join(', ');
+  const checkStmt = db.prepare(
+    `SELECT id
+     FROM bookings
+     WHERE user_id = ?
+       AND booking_date = ?
+       AND booking_time = ?
+       AND (status = 'completed' OR ${activeBookingSql()})
+       AND LOWER(TRIM(service_name, ' ' || char(9) || char(10) || char(13))) IN (${placeholders})
+       ${exclusion.clause}
+     LIMIT 1`
+  );
+
+  for (const slot of normalizedSlots) {
+    const existing = checkStmt.get(
+      Number(userId),
+      slot.bookingDate,
+      slot.bookingTime,
+      ...hydrogenServiceNames,
+      ...exclusion.params
+    );
+    if (existing) {
+      return { bookingDate: slot.bookingDate, bookingTime: slot.bookingTime, source: 'existing' };
     }
   }
 
@@ -15838,7 +16009,7 @@ function validateBookingPayload(body, user, options = {}) {
 
   return {
     data: {
-      serviceName,
+      serviceName: service.name,
       bookingDate,
       bookingTime: normalizedBookingTime,
       notes,
@@ -16203,6 +16374,16 @@ function getServiceByName(name) {
   return null;
 }
 
+function getServiceLookupNames(name) {
+  const service = getServiceByName(name);
+  const canonical = String(service?.name || name || '').trim().toLowerCase();
+  if (!canonical) return [];
+  if (canonical === 'demo session') {
+    return ['demo session', 'experience session', 'demo hydrogen session'];
+  }
+  return [canonical];
+}
+
 function ensureGuestBookingOwnerUser() {
   const guestEmail = 'guest-bookings@h2hbooking.local';
   const existingUser = db
@@ -16408,6 +16589,27 @@ function hashOtp(otp) {
   return crypto.createHash('sha256').update(String(otp)).digest('hex');
 }
 
+function validateNormalizedMobile(e164) {
+  if (!e164 || !e164.startsWith('+')) return '';
+  const digits = e164.slice(1);
+  if (digits.startsWith('91')) {
+    if (!/^91[6-9]\d{9}$/.test(digits) || /^91(\d)\1{9}$/.test(digits)) return '';
+    return e164;
+  }
+  if (digits.startsWith('1')) {
+    if (!/^1\d{10}$/.test(digits) || /^1(\d)\1{9}$/.test(digits)) return '';
+    return e164;
+  }
+  if (digits.startsWith('44')) {
+    if (!/^44\d{9,10}$/.test(digits) || /^44(\d)\1+$/.test(digits)) return '';
+    return e164;
+  }
+  if (digits.length >= 7 && digits.length <= 15 && !/^(\d)\1+$/.test(digits)) {
+    return e164;
+  }
+  return '';
+}
+
 function normalizeWhatsAppMobile(value) {
   const raw = String(value || '').trim();
   if (!raw) return '';
@@ -16417,30 +16619,30 @@ function normalizeWhatsAppMobile(value) {
     const digits = raw.slice(1).replace(/[\s\-]/g, '');
     if (digits.length >= 7 && digits.length <= 15) {
       if (digits.startsWith('440')) {
-        return `+44${digits.slice(3)}`;
+        return validateNormalizedMobile(`+44${digits.slice(3)}`);
       }
-      return `+${digits}`;
+      return validateNormalizedMobile(`+${digits}`);
     }
     return '';
   }
 
   const digits = raw.replace(/[\s\-]/g, '');
   if (digits.length === 12 && digits.startsWith('91')) {
-    return `+${digits}`;
+    return validateNormalizedMobile(`+${digits}`);
   }
   if (digits.length === 11 && digits.startsWith('1')) {
-    return `+${digits}`;
+    return validateNormalizedMobile(`+${digits}`);
   }
   if ((digits.length === 12 || digits.length === 13) && digits.startsWith('44')) {
     let local = digits.slice(2);
     if (local.startsWith('0')) local = local.slice(1);
-    return `+44${local}`;
+    return validateNormalizedMobile(`+44${local}`);
   }
   if (/^\d{10}$/.test(digits)) {
-    return `+91${digits}`;
+    return validateNormalizedMobile(`+91${digits}`);
   }
   if (digits.length >= 7 && digits.length <= 15) {
-    return `+${digits}`;
+    return validateNormalizedMobile(`+${digits}`);
   }
   return '';
 }
@@ -16584,6 +16786,27 @@ function sendWhatsAppText(to, message) {
 }
 
 
+function validateNormalizedMobile(e164) {
+  if (!e164 || !e164.startsWith('+')) return '';
+  const digits = e164.slice(1);
+  if (digits.startsWith('91')) {
+    if (!/^91[6-9]\d{9}$/.test(digits) || /^91(\d)\1{9}$/.test(digits)) return '';
+    return e164;
+  }
+  if (digits.startsWith('1')) {
+    if (!/^1\d{10}$/.test(digits) || /^1(\d)\1{9}$/.test(digits)) return '';
+    return e164;
+  }
+  if (digits.startsWith('44')) {
+    if (!/^44\d{9,10}$/.test(digits) || /^44(\d)\1+$/.test(digits)) return '';
+    return e164;
+  }
+  if (digits.length >= 7 && digits.length <= 15 && !/^(\d)\1+$/.test(digits)) {
+    return e164;
+  }
+  return '';
+}
+
 function normalizeWhatsAppMobile(value) {
   const raw = String(value || '').trim();
   if (!raw) return '';
@@ -16593,30 +16816,30 @@ function normalizeWhatsAppMobile(value) {
     const digits = raw.slice(1).replace(/[\s\-]/g, '');
     if (digits.length >= 7 && digits.length <= 15) {
       if (digits.startsWith('440')) {
-        return `+44${digits.slice(3)}`;
+        return validateNormalizedMobile(`+44${digits.slice(3)}`);
       }
-      return `+${digits}`;
+      return validateNormalizedMobile(`+${digits}`);
     }
     return '';
   }
 
   const digits = raw.replace(/[\s\-]/g, '');
   if (digits.length === 12 && digits.startsWith('91')) {
-    return `+${digits}`;
+    return validateNormalizedMobile(`+${digits}`);
   }
   if (digits.length === 11 && digits.startsWith('1')) {
-    return `+${digits}`;
+    return validateNormalizedMobile(`+${digits}`);
   }
   if ((digits.length === 12 || digits.length === 13) && digits.startsWith('44')) {
     let local = digits.slice(2);
     if (local.startsWith('0')) local = local.slice(1);
-    return `+44${local}`;
+    return validateNormalizedMobile(`+44${local}`);
   }
   if (/^\d{10}$/.test(digits)) {
-    return `+91${digits}`;
+    return validateNormalizedMobile(`+91${digits}`);
   }
   if (digits.length >= 7 && digits.length <= 15) {
-    return `+${digits}`;
+    return validateNormalizedMobile(`+${digits}`);
   }
   return '';
 }
@@ -17018,6 +17241,60 @@ function isValidEmail(email) {
   }
   const tld = labels[labels.length - 1];
   return /^[a-z]{2,}$/i.test(tld);
+}
+
+const DISPOSABLE_EMAIL_DOMAINS = new Set([
+  'mailinator.com', 'tempmail.com', 'temp-mail.org', 'guerrillamail.com',
+  'yopmail.com', '10minutemail.com', 'trashmail.com', 'datingbomb.com',
+  'getnada.com', 'sharklasers.com', 'dispostable.com', 'maildrop.cc',
+  'throwawaymail.com', 'fakeinbox.com', 'mintemail.com',
+]);
+
+const TYPO_EMAIL_DOMAINS = {
+  'gamil.com': 'gmail.com',
+  'gmial.com': 'gmail.com',
+  'gmal.com': 'gmail.com',
+  'gnail.com': 'gmail.com',
+  'yaho.com': 'yahoo.com',
+  'yahooo.com': 'yahoo.com',
+  'hotmal.com': 'hotmail.com',
+  'outlok.com': 'outlook.com',
+};
+
+async function validateSignupEmail(email) {
+  const normalized = String(email || '').trim().toLowerCase();
+  if (!isValidEmail(normalized)) {
+    return { valid: false, message: 'Please enter a valid email address.' };
+  }
+  const domain = normalized.split('@')[1] || '';
+  if (DISPOSABLE_EMAIL_DOMAINS.has(domain)) {
+    return { valid: false, message: 'Disposable or temporary email addresses are not allowed.' };
+  }
+  if (TYPO_EMAIL_DOMAINS[domain]) {
+    return { valid: false, message: `Did you mean @${TYPO_EMAIL_DOMAINS[domain]}? Please check your email address.` };
+  }
+  try {
+    const mxRecords = await Promise.race([
+      dns.promises.resolveMx(domain),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('DNS_TIMEOUT')), 2500)),
+    ]);
+    const usableMxRecords = Array.isArray(mxRecords)
+      ? mxRecords.filter((rec) => {
+          const exchange = String(rec?.exchange || '').trim();
+          // RFC 7505 null MX has priority 0 and root exchange "." (or empty in some resolvers)
+          return Boolean(exchange && exchange !== '.');
+        })
+      : [];
+    if (usableMxRecords.length === 0) {
+      return { valid: false, message: 'Email domain cannot receive emails. Please enter a valid email address.' };
+    }
+  } catch (err) {
+    const code = String(err?.code || err?.message || '').toUpperCase();
+    if (['ENOTFOUND', 'ENODATA', 'NXDOMAIN', 'ENOENT'].includes(code)) {
+      return { valid: false, message: 'Email domain does not exist or cannot receive emails.' };
+    }
+  }
+  return { valid: true };
 }
 
 function regionFromSmtpHost(host) {
