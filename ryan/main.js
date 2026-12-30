@@ -1902,6 +1902,20 @@ function renderCheckoutPage() {
               <input type="tel" id="checkoutCustPhone" name="phone" value="${escapeHtml(draft.phone || '')}" placeholder="10-digit mobile number" maxlength="10" inputmode="numeric" required autocomplete="tel" />
               <span class="shopify-field-hint">Required for order verification and courier delivery tracking.</span>
             </div>
+            <div class="shopify-field shopify-field--wide">
+              <label class="shopify-field-label" for="checkoutCustAltPhone">Alternate Mobile Number (optional)</label>
+              <input type="tel" id="checkoutCustAltPhone" name="alternatePhone" value="${escapeHtml(draft.alternatePhone || '')}" placeholder="Alternate 10-digit mobile number (optional)" maxlength="10" inputmode="numeric" autocomplete="tel" />
+            </div>
+            <div class="shopify-field shopify-field--wide">
+              <span class="shopify-field-label">Address Label</span>
+              <div role="radiogroup" aria-label="Address label" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px;">
+                ${['Home', 'Office', 'Other'].map((labelOpt) => {
+                  const activeLabel = ['Home', 'Office', 'Other'].includes(draft.addressType) ? draft.addressType : 'Home';
+                  const checked = activeLabel === labelOpt;
+                  return `<label style="display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border:1px solid ${checked ? '#AE5431' : '#D8CFC2'};background:${checked ? '#FFF7ED' : '#FFFFFF'};border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;"><input type="radio" name="addressType" value="${labelOpt}" ${checked ? 'checked' : ''} /><span>${labelOpt}</span></label>`;
+                }).join('')}
+              </div>
+            </div>
           </div>
           <label class="shopify-check">
             <input type="checkbox" id="checkoutSaveInfo" name="saveInfo" checked />
@@ -2300,12 +2314,14 @@ function bindCheckoutPageEvents() {
         });
       }
     });
-    const phoneInp = form.querySelector('#checkoutCustPhone');
-    if (phoneInp) {
-      phoneInp.addEventListener('input', (e) => {
-        e.target.value = String(e.target.value || '').replace(/\D/g, '').slice(0, 10);
-      });
-    }
+    ['#checkoutCustPhone', '#checkoutCustAltPhone'].forEach((sel) => {
+      const phoneInp = form.querySelector(sel);
+      if (phoneInp) {
+        phoneInp.addEventListener('input', (e) => {
+          e.target.value = String(e.target.value || '').replace(/\D/g, '').slice(0, 10);
+        });
+      }
+    });
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -2322,6 +2338,8 @@ function bindCheckoutPageEvents() {
       const city = container.querySelector('#checkoutCustCity')?.value.trim() || '';
       const pincode = container.querySelector('#checkoutCustPincode')?.value.trim() || '';
       const phone = container.querySelector('#checkoutCustPhone')?.value.trim() || '';
+      const alternatePhone = container.querySelector('#checkoutCustAltPhone')?.value.trim() || '';
+      const addressType = container.querySelector('input[name="addressType"]:checked')?.value || 'Home';
 
       if (!firstName || !lastName || !email || !address || !city || !pincode || !phone) {
         if (errorMsg) {
@@ -2339,9 +2357,19 @@ function bindCheckoutPageEvents() {
         return;
       }
 
-      if (!/^\d{10}$/.test(phone.replace(/\D/g, ''))) {
+      const cleanPhone = phone.replace(/\D/g, '');
+      if (!/^[6-9]\d{9}$/.test(cleanPhone) || /^(\d)\1{9}$/.test(cleanPhone)) {
         if (errorMsg) {
-          errorMsg.textContent = 'Please enter a valid 10-digit mobile number.';
+          errorMsg.textContent = 'Please enter a valid 10-digit Indian mobile number.';
+          errorMsg.hidden = false;
+        }
+        return;
+      }
+
+      const cleanAltPhone = alternatePhone.replace(/\D/g, '');
+      if (cleanAltPhone && (!/^[6-9]\d{9}$/.test(cleanAltPhone) || /^(\d)\1{9}$/.test(cleanAltPhone))) {
+        if (errorMsg) {
+          errorMsg.textContent = 'Please enter a valid 10-digit alternate mobile number.';
           errorMsg.hidden = false;
         }
         return;
@@ -2358,7 +2386,7 @@ function bindCheckoutPageEvents() {
       if (errorMsg) errorMsg.hidden = true;
 
       const country = document.getElementById('checkoutCountry')?.value || 'India';
-      const customer = { name, firstName, lastName, phone, email, address, apartment, city, pincode, country };
+      const customer = { name, firstName, lastName, phone: cleanPhone, alternatePhone: cleanAltPhone, addressType, email, address, apartment, city, pincode, country };
       try {
         localStorage.setItem('h2_customer_details', JSON.stringify(customer));
       } catch (err) {}
@@ -2448,8 +2476,11 @@ async function startRazorpayCheckout(customer, submitBtn, errorMsg) {
         currency: ryanCurrency || 'INR',
         customer: { name: customer.name, email: customer.email, phone: customer.phone },
         address: {
+          label: customer.addressType || 'Home',
+          addressType: customer.addressType || 'Home',
           recipientName: customer.name,
           phone: customer.phone,
+          alternatePhone: customer.alternatePhone || '',
           line1: customer.address,
           line2: customer.apartment || '',
           city: customer.city,
@@ -3347,7 +3378,7 @@ async function initAuthSystem() {
   if (myOrdersBackdrop) myOrdersBackdrop.addEventListener('click', closeMyOrdersModal);
   if (myOrdersModal) {
     myOrdersModal.addEventListener('click', (e) => {
-      if (!e.target.closest('.h2-orders-panel')) closeMyOrdersModal();
+      if (e.target === myOrdersModal) closeMyOrdersModal();
     });
   }
   document.addEventListener('keydown', (e) => {
@@ -3446,12 +3477,35 @@ async function initAuthSystem() {
     }
   }
 
+  function isValidRyanAuthEmail(value) {
+    const normalized = String(value || '').trim().toLowerCase();
+    if (!normalized || normalized.length > 254 || /\s/.test(normalized)) return false;
+    const parts = normalized.split('@');
+    if (parts.length !== 2) return false;
+    const [local, domain] = parts;
+    if (!local || local.length > 64 || local.startsWith('.') || local.endsWith('.') || local.includes('..')) return false;
+    if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i.test(local)) return false;
+    if (!domain || domain.length < 3 || domain.length > 253 || !domain.includes('.') || domain.startsWith('.') || domain.endsWith('.') || domain.includes('..')) return false;
+    const labels = domain.split('.');
+    if (labels.some((label) => !label || label.length > 63 || !/^[a-z0-9-]+$/i.test(label) || label.startsWith('-') || label.endsWith('-'))) return false;
+    return /^[a-z]{2,}$/i.test(labels[labels.length - 1]);
+  }
+
+  function isValidRyanAuthPhone(value) {
+    const digits = String(value || '').replace(/\D/g, '');
+    const local = digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits;
+    return /^[6-9]\d{9}$/.test(local) && !/^(\d)\1{9}$/.test(local);
+  }
+
   if (authSendOtpForm) {
     authSendOtpForm.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const email = otpEmailInput ? otpEmailInput.value.trim() : '';
-      if (!email) return;
-      await triggerSendOtp(email);
+      const mobile = otpEmailInput ? otpEmailInput.value.trim() : '';
+      if (!isValidRyanAuthPhone(mobile)) {
+        showAuthModalAlert('Please enter a valid 10-digit Indian mobile number.', 'error');
+        return;
+      }
+      await triggerSendOtp(mobile);
     });
   }
 
@@ -3539,6 +3593,10 @@ async function initAuthSystem() {
         showAuthModalAlert('Email and password are required.', 'error');
         return;
       }
+      if (!isValidRyanAuthEmail(identity)) {
+        showAuthModalAlert('Please enter a valid email address.', 'error');
+        return;
+      }
       if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Signing in...'; }
 
       try {
@@ -3589,12 +3647,24 @@ async function initAuthSystem() {
       e.preventDefault();
       const name = document.getElementById('signUpName')?.value.trim();
       const email = document.getElementById('signUpEmail')?.value.trim().toLowerCase();
+      const phone = document.getElementById('signUpPhone')?.value.trim() || '';
       const password = document.getElementById('signUpPassword')?.value.trim();
       const otpGroup = document.getElementById('signUpOtpGroup');
       const otpInput = document.getElementById('signUpOtpInput');
       const submitBtn = document.getElementById('btnSignUpSubmit');
 
-      if (!name || !email || !password) return;
+      if (!name || !email || !password) {
+        showAuthModalAlert('Name, email, and password are required.', 'error');
+        return;
+      }
+      if (!isValidRyanAuthEmail(email)) {
+        showAuthModalAlert('Please enter a valid email address.', 'error');
+        return;
+      }
+      if (phone && !isValidRyanAuthPhone(phone)) {
+        showAuthModalAlert('Please enter a valid 10-digit Indian mobile number.', 'error');
+        return;
+      }
       if (password.length < 8) {
         showAuthModalAlert('Password must be at least 8 characters.', 'error');
         return;
@@ -3927,14 +3997,165 @@ async function openMyOrdersModal() {
     });
     const data = await res.json();
     if (res.ok && Array.isArray(data.orders) && data.orders.length > 0) {
+      const formatPayStatus = (raw) => {
+        const key = String(raw || 'pending').trim().toLowerCase();
+        if (key === 'paid') return { label: 'Paid', cls: 'paid' };
+        if (key === 'refunded') return { label: 'Refunded', cls: 'paid' };
+        if (key === 'cod_pending') return { label: 'COD Pending', cls: 'pending' };
+        if (key === 'cancelled' || key === 'failed') return { label: key.charAt(0).toUpperCase() + key.slice(1), cls: 'cancelled' };
+        return { label: 'Pending Payment', cls: 'pending' };
+      };
+      const formatOrderStatusLabel = (raw) => {
+        const label = String(raw || 'processing').replace(/_/g, ' ').trim();
+        return label ? label.replace(/\b\w/g, (c) => c.toUpperCase()) : 'Processing';
+      };
+      const toInr = (paise) => Math.round(Number(paise || 0) / 100);
+
+      const renderOrderDetails = (order) => {
+        if (!order) return renderOrdersList();
+        const dateStr = order.createdAt ? new Date(order.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'Recent';
+        const payInfo = formatPayStatus(order.paymentStatus);
+        const orderStatusLabel = formatOrderStatusLabel(order.status || 'Confirmed');
+        const rawStatus = String(order.status || '').toLowerCase();
+        const rawPayStatus = String(order.paymentStatus || '').toLowerCase();
+        const isPendingPayment = (rawStatus === 'pending' || rawPayStatus === 'pending') && rawStatus !== 'cancelled';
+        const items = Array.isArray(order.items) ? order.items : [];
+        const subtotalInr = order.subtotal != null ? toInr(order.subtotal) : toInr(order.totalAmount);
+        const discountInr = toInr(order.discountAmount);
+        const shippingInr = toInr(order.shippingCharge);
+        const gstInr = toInr(order.gstAmount);
+        const totalInr = order.totalAmount != null ? toInr(order.totalAmount) : (order.pricing?.payable || order.amount || 0);
+        const couponCode = order.influencerCoupon || order.couponCode || order.coupon_code || '';
+
+        listEl.innerHTML = `
+          <div class="h2-order-details-view">
+            <button type="button" class="h2-order-action-btn" id="ryanOrdersBackToListBtn">← Back to My Orders</button>
+            <div class="h2-order-card" style="margin-top:12px;">
+              <div class="h2-order-head">
+                <div>
+                  <div class="h2-order-id">Order #${escapeHtml(order.orderNumber || order.orderId || order.receipt || String(order.id || ''))}</div>
+                  <div class="h2-order-date">Placed on ${dateStr}</div>
+                </div>
+                <div class="h2-order-badges">
+                  <span class="h2-order-status-badge ${payInfo.cls}">${escapeHtml(payInfo.label)}</span>
+                  <span class="h2-order-status-badge status">${escapeHtml(orderStatusLabel)}</span>
+                </div>
+              </div>
+
+              <div class="h2-order-detail-section">
+                <div class="h2-order-detail-title">Items Ordered (${items.length})</div>
+                ${items.length ? items.map((item) => {
+                  const qty = Number(item.quantity || item.qty || 1);
+                  const lineTotalPaise = item.lineTotal != null ? Number(item.lineTotal) : (Number(item.unitPrice || item.price || 0) * qty);
+                  return `
+                    <div class="h2-order-detail-item">
+                      <div>
+                        <strong>${escapeHtml(item.productName || item.name || 'Item')}</strong>
+                        <div class="h2-order-detail-sub">${item.variantLabel ? `${escapeHtml(item.variantLabel)} · ` : ''}Qty: ${qty}</div>
+                      </div>
+                      <strong>₹${formatRs(toInr(lineTotalPaise))}</strong>
+                    </div>
+                  `;
+                }).join('') : '<div class="h2-order-detail-sub">Hydrogen Wellness Pack</div>'}
+              </div>
+
+              <div class="h2-order-detail-section">
+                <div class="h2-order-detail-row"><span>Subtotal</span><span>₹${formatRs(subtotalInr)}</span></div>
+                ${discountInr > 0 ? `<div class="h2-order-detail-row"><span>Discount${couponCode ? ` (${escapeHtml(couponCode)})` : ''}</span><span>-₹${formatRs(discountInr)}</span></div>` : ''}
+                <div class="h2-order-detail-row"><span>Shipping</span><span>${shippingInr > 0 ? `₹${formatRs(shippingInr)}` : 'Free'}</span></div>
+                ${gstInr > 0 ? `<div class="h2-order-detail-row"><span>GST (Included)</span><span>₹${formatRs(gstInr)}</span></div>` : ''}
+                <div class="h2-order-total" style="margin-top:6px;">
+                  <span>${payInfo.cls === 'paid' ? 'Paid Amount' : 'Total Amount'}</span>
+                  <span>₹${formatRs(totalInr)}</span>
+                </div>
+              </div>
+
+              ${order.shippingAddress ? `
+                <div class="h2-order-detail-section">
+                  <div class="h2-order-detail-title">Delivery Address</div>
+                  <div class="h2-order-detail-sub">${escapeHtml(order.shippingAddress)}</div>
+                </div>
+              ` : ''}
+
+              ${!isPendingPayment && order.id ? `
+                <div class="h2-order-actions">
+                  <button type="button" class="h2-order-action-btn" id="ryanDetailTrackBtn" data-order-id="${escapeHtml(String(order.id))}">Track Order</button>
+                  <button type="button" class="h2-order-action-btn h2-order-action-btn--primary" id="ryanDetailInvoiceBtn" data-order-id="${escapeHtml(String(order.id))}">Invoice</button>
+                </div>
+              ` : ''}
+            </div>
+          </div>
+        `;
+        document.getElementById('ryanOrdersBackToListBtn')?.addEventListener('click', renderOrdersList);
+        document.getElementById('ryanDetailTrackBtn')?.addEventListener('click', () => openRyanOrderTracking(order.id));
+        document.getElementById('ryanDetailInvoiceBtn')?.addEventListener('click', () => openRyanOrderInvoice(order.id));
+      };
+
+      const openRyanOrderTracking = async (orderId) => {
+        if (!orderId) return;
+        listEl.innerHTML = '<div class="h2-orders-loading">Loading tracking details...</div>';
+        try {
+          const trackRes = await fetch(`/api/merch/orders/${encodeURIComponent(orderId)}/tracking`, {
+            credentials: 'include',
+            headers: currentAuthToken ? { 'Authorization': `Bearer ${currentAuthToken}` } : {}
+          });
+          const trackData = await trackRes.json();
+          const tracked = trackData?.order || data.orders.find(o => String(o.id) === String(orderId));
+          if (!trackRes.ok || !tracked) {
+            throw new Error(trackData?.error || trackData?.message || 'Unable to load tracking details.');
+          }
+          const trackingEvents = Array.isArray(tracked.trackingTimeline) && tracked.trackingTimeline.length
+            ? tracked.trackingTimeline
+            : (Array.isArray(tracked.timeline) ? tracked.timeline : []);
+          const awb = tracked.trackingNumber || tracked.shiprocketAwbCode || '';
+          const courier = tracked.carrierName || tracked.shiprocketCourierName || '';
+          listEl.innerHTML = `
+            <div class="h2-order-tracking-view">
+              <button type="button" class="h2-order-action-btn" id="ryanOrdersBackToListBtn">← Back to My Orders</button>
+              <div class="h2-order-card" style="margin-top:12px;">
+                <div class="h2-order-head">
+                  <div>
+                    <div class="h2-order-id">Order #${escapeHtml(tracked.orderNumber || String(tracked.id || ''))}</div>
+                    <div class="h2-order-date">Status: ${escapeHtml(formatOrderStatusLabel(tracked.status || 'Confirmed'))}</div>
+                  </div>
+                  <button type="button" class="h2-order-action-btn h2-order-action-btn--primary" id="ryanTrackingInvoiceBtn" data-order-id="${escapeHtml(String(tracked.id || orderId))}">Invoice</button>
+                </div>
+                ${awb || courier ? `
+                  <div class="h2-order-items" style="margin-top:8px;">
+                    ${courier ? `<div><strong>Courier:</strong> ${escapeHtml(courier)}</div>` : ''}
+                    ${awb ? `<div><strong>Tracking / AWB:</strong> ${escapeHtml(awb)}</div>` : ''}
+                  </div>
+                ` : `<div class="h2-order-items" style="margin-top:8px;">Your order is being prepared for dispatch.</div>`}
+                ${trackingEvents.length ? `
+                  <div class="h2-order-tracking-steps">
+                    ${trackingEvents.map(step => `
+                      <div class="h2-order-tracking-step">
+                        <strong>${escapeHtml(step.label || step.status || 'Update')}</strong>
+                        ${step.note ? `<span>${escapeHtml(step.note)}</span>` : ''}
+                      </div>
+                    `).join('')}
+                  </div>
+                ` : ''}
+              </div>
+            </div>
+          `;
+          document.getElementById('ryanOrdersBackToListBtn')?.addEventListener('click', renderOrdersList);
+          document.getElementById('ryanTrackingInvoiceBtn')?.addEventListener('click', () => openRyanOrderInvoice(orderId));
+        } catch (err) {
+          showAuthToast(err?.message || 'Unable to load tracking details.', 'error');
+          renderOrdersList();
+        }
+      };
+
       const renderOrdersList = () => {
         listEl.innerHTML = data.orders.map(order => {
           const dateStr = order.createdAt ? new Date(order.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'Recent';
           const itemsSummary = (order.items || []).map(i => `${i.quantity || 1}× ${escapeHtml(i.productName || i.name || 'Item')}${i.variantLabel ? ` (${escapeHtml(i.variantLabel)})` : ''}`).join(', ');
-          const totalInr = order.totalAmount != null ? Math.round(Number(order.totalAmount) / 100) : (order.pricing?.payable || order.amount || 0);
+          const totalInr = order.totalAmount != null ? toInr(order.totalAmount) : (order.pricing?.payable || order.amount || 0);
           const rawStatus = String(order.status || '').toLowerCase();
           const rawPayStatus = String(order.paymentStatus || '').toLowerCase();
-          const statusLabel = String(order.status || order.paymentStatus || 'Confirmed').replace(/_/g, ' ');
+          const statusLabel = formatOrderStatusLabel(order.status || order.paymentStatus || 'Confirmed');
+          const payInfo = formatPayStatus(order.paymentStatus);
           const isPendingPayment = (rawStatus === 'pending' || rawPayStatus === 'pending') && rawStatus !== 'cancelled';
           return `
             <div class="h2-order-card">
@@ -3943,81 +4164,43 @@ async function openMyOrdersModal() {
                   <div class="h2-order-id">Order #${escapeHtml(order.orderNumber || order.orderId || order.receipt || String(order.id || ''))}</div>
                   <div class="h2-order-date">Placed on ${dateStr}</div>
                 </div>
-                <span class="h2-order-status-badge paid">${escapeHtml(statusLabel)}</span>
+                <div class="h2-order-badges">
+                  <span class="h2-order-status-badge ${payInfo.cls}">${escapeHtml(payInfo.label)}</span>
+                  <span class="h2-order-status-badge status">${escapeHtml(statusLabel)}</span>
+                </div>
               </div>
               <div class="h2-order-items">
                 <strong>Items:</strong> ${itemsSummary || 'Hydrogen Wellness Pack'}
               </div>
               <div class="h2-order-total">
-                <span>Paid Amount:</span>
+                <span>${payInfo.cls === 'paid' ? 'Paid Amount:' : 'Total Amount:'}</span>
                 <span>₹${formatRs(totalInr)}</span>
               </div>
-              ${!isPendingPayment && order.id ? `
+              ${order.id ? `
                 <div class="h2-order-actions">
-                  <button type="button" class="h2-order-action-btn" data-ryan-order-action="track" data-order-id="${escapeHtml(String(order.id))}">Track Order</button>
-                  <button type="button" class="h2-order-action-btn h2-order-action-btn--primary" data-ryan-order-action="invoice" data-order-id="${escapeHtml(String(order.id))}">Invoice</button>
+                  <button type="button" class="h2-order-action-btn" data-ryan-order-action="details" data-order-id="${escapeHtml(String(order.id))}">View Details</button>
+                  ${!isPendingPayment ? `
+                    <button type="button" class="h2-order-action-btn" data-ryan-order-action="track" data-order-id="${escapeHtml(String(order.id))}">Track Order</button>
+                    <button type="button" class="h2-order-action-btn h2-order-action-btn--primary" data-ryan-order-action="invoice" data-order-id="${escapeHtml(String(order.id))}">Invoice</button>
+                  ` : ''}
                 </div>
               ` : ''}
             </div>
           `;
         }).join('');
 
-        listEl.querySelectorAll('[data-ryan-order-action="track"]').forEach((btn) => {
-          btn.addEventListener('click', async () => {
+        listEl.querySelectorAll('[data-ryan-order-action="details"]').forEach((btn) => {
+          btn.addEventListener('click', () => {
             const orderId = btn.getAttribute('data-order-id');
-            if (!orderId) return;
-            listEl.innerHTML = '<div class="h2-orders-loading">Loading tracking details...</div>';
-            try {
-              const trackRes = await fetch(`/api/merch/orders/${encodeURIComponent(orderId)}/tracking`, {
-                credentials: 'include',
-                headers: currentAuthToken ? { 'Authorization': `Bearer ${currentAuthToken}` } : {}
-              });
-              const trackData = await trackRes.json();
-              const tracked = trackData?.order || data.orders.find(o => String(o.id) === String(orderId));
-              if (!trackRes.ok || !tracked) {
-                throw new Error(trackData?.error || trackData?.message || 'Unable to load tracking details.');
-              }
-              const trackingEvents = Array.isArray(tracked.trackingTimeline) && tracked.trackingTimeline.length
-                ? tracked.trackingTimeline
-                : (Array.isArray(tracked.timeline) ? tracked.timeline : []);
-              const awb = tracked.trackingNumber || tracked.shiprocketAwbCode || '';
-              const courier = tracked.carrierName || tracked.shiprocketCourierName || '';
-              listEl.innerHTML = `
-                <div class="h2-order-tracking-view">
-                  <button type="button" class="h2-order-action-btn" id="ryanOrdersBackToListBtn">← Back to My Orders</button>
-                  <div class="h2-order-card" style="margin-top:12px;">
-                    <div class="h2-order-head">
-                      <div>
-                        <div class="h2-order-id">Order #${escapeHtml(tracked.orderNumber || String(tracked.id || ''))}</div>
-                        <div class="h2-order-date">Status: ${escapeHtml(String(tracked.status || 'Confirmed').replace(/_/g, ' '))}</div>
-                      </div>
-                      <button type="button" class="h2-order-action-btn h2-order-action-btn--primary" id="ryanTrackingInvoiceBtn" data-order-id="${escapeHtml(String(tracked.id || orderId))}">Invoice</button>
-                    </div>
-                    ${awb || courier ? `
-                      <div class="h2-order-items" style="margin-top:8px;">
-                        ${courier ? `<div><strong>Courier:</strong> ${escapeHtml(courier)}</div>` : ''}
-                        ${awb ? `<div><strong>Tracking / AWB:</strong> ${escapeHtml(awb)}</div>` : ''}
-                      </div>
-                    ` : `<div class="h2-order-items" style="margin-top:8px;">Your order is being prepared for dispatch.</div>`}
-                    ${trackingEvents.length ? `
-                      <div class="h2-order-tracking-steps">
-                        ${trackingEvents.map(step => `
-                          <div class="h2-order-tracking-step">
-                            <strong>${escapeHtml(step.label || step.status || 'Update')}</strong>
-                            ${step.note ? `<span>${escapeHtml(step.note)}</span>` : ''}
-                          </div>
-                        `).join('')}
-                      </div>
-                    ` : ''}
-                  </div>
-                </div>
-              `;
-              document.getElementById('ryanOrdersBackToListBtn')?.addEventListener('click', renderOrdersList);
-              document.getElementById('ryanTrackingInvoiceBtn')?.addEventListener('click', () => openRyanOrderInvoice(orderId));
-            } catch (err) {
-              showAuthToast(err?.message || 'Unable to load tracking details.', 'error');
-              renderOrdersList();
-            }
+            const matched = data.orders.find(o => String(o.id) === String(orderId));
+            if (matched) renderOrderDetails(matched);
+          });
+        });
+
+        listEl.querySelectorAll('[data-ryan-order-action="track"]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const orderId = btn.getAttribute('data-order-id');
+            if (orderId) openRyanOrderTracking(orderId);
           });
         });
 
