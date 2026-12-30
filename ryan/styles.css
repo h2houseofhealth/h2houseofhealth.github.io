@@ -4961,6 +4961,58 @@ button {
   padding-top: 8px;
 }
 
+.h2-order-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #EFEAE1;
+}
+
+.h2-order-action-btn {
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid #D8CFC2;
+  background: #FFFFFF;
+  color: #2D2622;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.h2-order-action-btn:hover {
+  border-color: #AE5431;
+  color: #AE5431;
+}
+
+.h2-order-action-btn--primary {
+  background: #AE5431;
+  border-color: #AE5431;
+  color: #FFFFFF;
+}
+
+.h2-order-action-btn--primary:hover {
+  background: #944424;
+  color: #FFFFFF;
+}
+
+.h2-order-tracking-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed #DDD5C9;
+}
+
+.h2-order-tracking-step {
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+  color: #4A423D;
+}
+
 .h2-orders-empty,
 .h2-orders-loading {
   text-align: center;

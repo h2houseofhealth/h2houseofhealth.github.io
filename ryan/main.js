@@ -2284,14 +2284,29 @@ function bindCheckoutPageEvents() {
   // Form Submit -> Initiate Razorpay Checkout
   const form = container.querySelector('#shopifyCheckoutForm');
   if (form) {
+    ['#checkoutCustFirstName', '#checkoutCustLastName'].forEach((sel) => {
+      const inp = form.querySelector(sel);
+      if (inp) {
+        inp.addEventListener('input', (e) => {
+          e.target.value = String(e.target.value || '').replace(/[^A-Za-z\s]/g, '');
+        });
+      }
+    });
+    const phoneInp = form.querySelector('#checkoutCustPhone');
+    if (phoneInp) {
+      phoneInp.addEventListener('input', (e) => {
+        e.target.value = String(e.target.value || '').replace(/\D/g, '').slice(0, 10);
+      });
+    }
+
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
 
       const errorMsg = container.querySelector('#checkoutFormErrorMessage');
       const submitBtn = container.querySelector('#shopifyPayBtn');
 
-      const firstName = container.querySelector('#checkoutCustFirstName')?.value.trim() || '';
-      const lastName = container.querySelector('#checkoutCustLastName')?.value.trim() || '';
+      const firstName = (container.querySelector('#checkoutCustFirstName')?.value || '').replace(/[^A-Za-z\s]/g, '').trim();
+      const lastName = (container.querySelector('#checkoutCustLastName')?.value || '').replace(/[^A-Za-z\s]/g, '').trim();
       const name = `${firstName} ${lastName}`.trim();
       const email = container.querySelector('#checkoutCustEmail')?.value.trim() || '';
       const address = container.querySelector('#checkoutCustAddress')?.value.trim() || '';
@@ -2303,6 +2318,14 @@ function bindCheckoutPageEvents() {
       if (!firstName || !lastName || !email || !address || !city || !pincode || !phone) {
         if (errorMsg) {
           errorMsg.textContent = 'Please fill in all required delivery fields.';
+          errorMsg.hidden = false;
+        }
+        return;
+      }
+
+      if (!/^[A-Za-z]+(?:\s+[A-Za-z]+)*$/.test(firstName) || !/^[A-Za-z]+(?:\s+[A-Za-z]+)*$/.test(lastName)) {
+        if (errorMsg) {
+          errorMsg.textContent = 'First and last name should contain alphabetic characters only.';
           errorMsg.hidden = false;
         }
         return;
@@ -3850,30 +3873,128 @@ async function openMyOrdersModal() {
     });
     const data = await res.json();
     if (res.ok && Array.isArray(data.orders) && data.orders.length > 0) {
-      listEl.innerHTML = data.orders.map(order => {
-        const dateStr = order.createdAt ? new Date(order.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'Recent';
-        const itemsSummary = (order.items || []).map(i => `${i.quantity || 1}× ${escapeHtml(i.productName || i.name || 'Item')}${i.variantLabel ? ` (${escapeHtml(i.variantLabel)})` : ''}`).join(', ');
-        const totalInr = order.totalAmount != null ? Math.round(Number(order.totalAmount) / 100) : (order.pricing?.payable || order.amount || 0);
-        const statusLabel = String(order.status || order.paymentStatus || 'Confirmed').replace(/_/g, ' ');
-        return `
-          <div class="h2-order-card">
-            <div class="h2-order-head">
-              <div>
-                <div class="h2-order-id">Order #${escapeHtml(order.orderNumber || order.orderId || order.receipt || String(order.id || ''))}</div>
-                <div class="h2-order-date">Placed on ${dateStr}</div>
+      const renderOrdersList = () => {
+        listEl.innerHTML = data.orders.map(order => {
+          const dateStr = order.createdAt ? new Date(order.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'Recent';
+          const itemsSummary = (order.items || []).map(i => `${i.quantity || 1}× ${escapeHtml(i.productName || i.name || 'Item')}${i.variantLabel ? ` (${escapeHtml(i.variantLabel)})` : ''}`).join(', ');
+          const totalInr = order.totalAmount != null ? Math.round(Number(order.totalAmount) / 100) : (order.pricing?.payable || order.amount || 0);
+          const rawStatus = String(order.status || '').toLowerCase();
+          const rawPayStatus = String(order.paymentStatus || '').toLowerCase();
+          const statusLabel = String(order.status || order.paymentStatus || 'Confirmed').replace(/_/g, ' ');
+          const isPendingPayment = (rawStatus === 'pending' || rawPayStatus === 'pending') && rawStatus !== 'cancelled';
+          return `
+            <div class="h2-order-card">
+              <div class="h2-order-head">
+                <div>
+                  <div class="h2-order-id">Order #${escapeHtml(order.orderNumber || order.orderId || order.receipt || String(order.id || ''))}</div>
+                  <div class="h2-order-date">Placed on ${dateStr}</div>
+                </div>
+                <span class="h2-order-status-badge paid">${escapeHtml(statusLabel)}</span>
               </div>
-              <span class="h2-order-status-badge paid">${escapeHtml(statusLabel)}</span>
+              <div class="h2-order-items">
+                <strong>Items:</strong> ${itemsSummary || 'Hydrogen Wellness Pack'}
+              </div>
+              <div class="h2-order-total">
+                <span>Paid Amount:</span>
+                <span>₹${formatRs(totalInr)}</span>
+              </div>
+              ${!isPendingPayment && order.id ? `
+                <div class="h2-order-actions">
+                  <button type="button" class="h2-order-action-btn" data-ryan-order-action="track" data-order-id="${escapeHtml(String(order.id))}">Track Order</button>
+                  <button type="button" class="h2-order-action-btn h2-order-action-btn--primary" data-ryan-order-action="invoice" data-order-id="${escapeHtml(String(order.id))}">Invoice</button>
+                </div>
+              ` : ''}
             </div>
-            <div class="h2-order-items">
-              <strong>Items:</strong> ${itemsSummary || 'Hydrogen Wellness Pack'}
-            </div>
-            <div class="h2-order-total">
-              <span>Paid Amount:</span>
-              <span>₹${formatRs(totalInr)}</span>
-            </div>
-          </div>
-        `;
-      }).join('');
+          `;
+        }).join('');
+
+        listEl.querySelectorAll('[data-ryan-order-action="track"]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const orderId = btn.getAttribute('data-order-id');
+            if (!orderId) return;
+            listEl.innerHTML = '<div class="h2-orders-loading">Loading tracking details...</div>';
+            try {
+              const trackRes = await fetch(`/api/merch/orders/${encodeURIComponent(orderId)}/tracking`, {
+                credentials: 'include',
+                headers: currentAuthToken ? { 'Authorization': `Bearer ${currentAuthToken}` } : {}
+              });
+              const trackData = await trackRes.json();
+              const tracked = trackData?.order || data.orders.find(o => String(o.id) === String(orderId));
+              if (!trackRes.ok || !tracked) {
+                throw new Error(trackData?.error || trackData?.message || 'Unable to load tracking details.');
+              }
+              const trackingEvents = Array.isArray(tracked.trackingTimeline) && tracked.trackingTimeline.length
+                ? tracked.trackingTimeline
+                : (Array.isArray(tracked.timeline) ? tracked.timeline : []);
+              const awb = tracked.trackingNumber || tracked.shiprocketAwbCode || '';
+              const courier = tracked.carrierName || tracked.shiprocketCourierName || '';
+              listEl.innerHTML = `
+                <div class="h2-order-tracking-view">
+                  <button type="button" class="h2-order-action-btn" id="ryanOrdersBackToListBtn">← Back to My Orders</button>
+                  <div class="h2-order-card" style="margin-top:12px;">
+                    <div class="h2-order-head">
+                      <div>
+                        <div class="h2-order-id">Order #${escapeHtml(tracked.orderNumber || String(tracked.id || ''))}</div>
+                        <div class="h2-order-date">Status: ${escapeHtml(String(tracked.status || 'Confirmed').replace(/_/g, ' '))}</div>
+                      </div>
+                      <button type="button" class="h2-order-action-btn h2-order-action-btn--primary" id="ryanTrackingInvoiceBtn" data-order-id="${escapeHtml(String(tracked.id || orderId))}">Invoice</button>
+                    </div>
+                    ${awb || courier ? `
+                      <div class="h2-order-items" style="margin-top:8px;">
+                        ${courier ? `<div><strong>Courier:</strong> ${escapeHtml(courier)}</div>` : ''}
+                        ${awb ? `<div><strong>Tracking / AWB:</strong> ${escapeHtml(awb)}</div>` : ''}
+                      </div>
+                    ` : `<div class="h2-order-items" style="margin-top:8px;">Your order is being prepared for dispatch.</div>`}
+                    ${trackingEvents.length ? `
+                      <div class="h2-order-tracking-steps">
+                        ${trackingEvents.map(step => `
+                          <div class="h2-order-tracking-step">
+                            <strong>${escapeHtml(step.label || step.status || 'Update')}</strong>
+                            ${step.note ? `<span>${escapeHtml(step.note)}</span>` : ''}
+                          </div>
+                        `).join('')}
+                      </div>
+                    ` : ''}
+                  </div>
+                </div>
+              `;
+              document.getElementById('ryanOrdersBackToListBtn')?.addEventListener('click', renderOrdersList);
+              document.getElementById('ryanTrackingInvoiceBtn')?.addEventListener('click', () => openRyanOrderInvoice(orderId));
+            } catch (err) {
+              showAuthToast(err?.message || 'Unable to load tracking details.', 'error');
+              renderOrdersList();
+            }
+          });
+        });
+
+        listEl.querySelectorAll('[data-ryan-order-action="invoice"]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const orderId = btn.getAttribute('data-order-id');
+            if (orderId) openRyanOrderInvoice(orderId);
+          });
+        });
+      };
+
+      const openRyanOrderInvoice = async (orderId) => {
+        try {
+          const invRes = await fetch(`/api/merch/orders/${encodeURIComponent(orderId)}/invoice-link`, {
+            credentials: 'include',
+            headers: currentAuthToken ? { 'Authorization': `Bearer ${currentAuthToken}` } : {}
+          });
+          const invData = await invRes.json();
+          if (!invRes.ok || !invData?.invoiceUrl) {
+            throw new Error(invData?.error || invData?.message || 'Invoice unavailable.');
+          }
+          const opened = window.open(invData.invoiceUrl, '_blank');
+          if (!opened || opened.closed || typeof opened.closed === 'undefined') {
+            window.location.assign(invData.invoiceUrl);
+          }
+        } catch (err) {
+          showAuthToast(err?.message || 'Unable to open invoice.', 'error');
+        }
+      };
+
+      renderOrdersList();
     } else {
       listEl.innerHTML = `
         <div class="h2-orders-empty">
