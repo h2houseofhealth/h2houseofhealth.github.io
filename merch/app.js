@@ -6189,7 +6189,7 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     if (!profile.hasRealEmail && emailVal) {
       const emailCheck = typeof isValidEmail === 'function'
         ? isValidEmail(emailVal)
-        : /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(emailVal);
+        : /^[^\s@]+@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,}|xn--[a-z0-9-]{2,59})$/i.test(emailVal);
       if (!emailCheck || !hasRealEmail(emailVal)) {
         state.accountProfileMessage = 'Please enter a valid email address.';
         state.accountProfileIsError = true;
