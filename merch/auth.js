@@ -88,13 +88,19 @@ function isValidPhoneNumber(phone, countryCode = '+91') {
 
   if (trimmed.startsWith('+')) {
     const digits = trimmed.slice(1).replace(/[\s\-]/g, '');
-    if (trimmed.startsWith('+91')) return /^\d{10}$/.test(digits.slice(2));
-    if (trimmed.startsWith('+1')) return /^\d{10}$/.test(digits.slice(1));
-    if (trimmed.startsWith('+44')) {
-      const local = digits.slice(2).replace(/^0/, '');
-      return /^\d{9,10}$/.test(local);
+    if (digits.startsWith('91')) {
+      const local = digits.slice(2);
+      return /^[6-9]\d{9}$/.test(local) && !/^(\d)\1{9}$/.test(local);
     }
-    return digits.length >= 7 && digits.length <= 15;
+    if (digits.startsWith('1')) {
+      const local = digits.slice(1);
+      return /^\d{10}$/.test(local) && !/^(\d)\1{9}$/.test(local);
+    }
+    if (digits.startsWith('44')) {
+      const local = digits.slice(2).replace(/^0/, '');
+      return /^\d{9,10}$/.test(local) && !/^(\d)\1+$/.test(local);
+    }
+    return digits.length >= 7 && digits.length <= 15 && !/^(\d)\1+$/.test(digits);
   }
 
   const digits = trimmed.replace(/[\s\-]/g, '');
@@ -102,19 +108,19 @@ function isValidPhoneNumber(phone, countryCode = '+91') {
 
   if (code === '+1') {
     const local = (digits.length === 11 && digits.startsWith('1')) ? digits.slice(1) : digits;
-    return /^\d{10}$/.test(local);
+    return /^\d{10}$/.test(local) && !/^(\d)\1{9}$/.test(local);
   }
   if (code === '+44') {
     let local = digits.startsWith('44') ? digits.slice(2) : digits;
     if (local.startsWith('0')) local = local.slice(1);
-    return /^\d{9,10}$/.test(local);
+    return /^\d{9,10}$/.test(local) && !/^(\d)\1+$/.test(local);
   }
   if (code === '+91') {
     const local = (digits.length === 12 && digits.startsWith('91')) ? digits.slice(2) : digits;
-    return /^\d{10}$/.test(local);
+    return /^[6-9]\d{9}$/.test(local) && !/^(\d)\1{9}$/.test(local);
   }
 
-  return digits.length >= 7 && digits.length <= 15;
+  return digits.length >= 7 && digits.length <= 15 && !/^(\d)\1+$/.test(digits);
 }
 
 function parseAuthPhone(value = '') {

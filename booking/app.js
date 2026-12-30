@@ -272,10 +272,10 @@ function isValidBookingPhone(rawNumber = '', countryCode = '+91') {
   const e164 = formatBookingE164Phone(rawNumber, countryCode);
   if (!e164) return false;
   const digits = e164.slice(1);
-  if (e164.startsWith('+91')) return /^91[6-9]\d{9}$/.test(digits);
-  if (e164.startsWith('+1')) return /^1\d{10}$/.test(digits);
-  if (e164.startsWith('+44')) return /^44\d{9,10}$/.test(digits);
-  return digits.length >= 7 && digits.length <= 15;
+  if (e164.startsWith('+91')) return /^91[6-9]\d{9}$/.test(digits) && !/^91(\d)\1{9}$/.test(digits);
+  if (e164.startsWith('+1')) return /^1\d{10}$/.test(digits) && !/^1(\d)\1{9}$/.test(digits);
+  if (e164.startsWith('+44')) return /^44\d{9,10}$/.test(digits) && !/^44(\d)\1+$/.test(digits);
+  return digits.length >= 7 && digits.length <= 15 && !/^(\d)\1+$/.test(digits);
 }
 
 function enforceTenDigitMobileInput(input) {

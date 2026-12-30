@@ -4339,6 +4339,7 @@ button {
 
 .booking-confirmation__inner {
   width: min(640px, 100%);
+  box-sizing: border-box;
   background: #FFFFFF;
   border-radius: 16px;
   padding: 40px 36px;
@@ -4378,6 +4379,8 @@ button {
   border: 1px solid #EDE5D8;
   border-radius: 10px;
   padding: 18px 20px;
+  box-sizing: border-box;
+  width: 100%;
   text-align: left;
   display: grid;
   gap: 12px;
@@ -4387,23 +4390,48 @@ button {
 .booking-order-row {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: flex-start;
+  gap: 16px;
   font-size: 13px;
+  min-width: 0;
 }
 
 .booking-order-row span.label {
   color: #756D69;
   font-weight: 500;
+  flex-shrink: 0;
 }
 
 .booking-order-row span.val {
   color: #1A1A1A;
   font-weight: 700;
   text-align: right;
-  max-width: 60%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: 68%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.45;
+}
+
+@media (max-width: 540px) {
+  .booking-confirmation {
+    padding: 28px 14px;
+  }
+  .booking-confirmation__inner {
+    padding: 28px 18px;
+  }
+  .booking-order-card {
+    padding: 14px 16px;
+  }
+  .booking-order-row {
+    flex-direction: column;
+    gap: 3px;
+  }
+  .booking-order-row span.val {
+    max-width: 100%;
+    text-align: left;
+  }
 }
 
 .booking-confirmation .btn-primary {
@@ -4929,6 +4957,13 @@ button {
   color: #756D69;
 }
 
+.h2-order-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
 .h2-order-status-badge {
   font-size: 10.5px;
   font-weight: 800;
@@ -4941,6 +4976,53 @@ button {
 .h2-order-status-badge.paid {
   background: #EAF7ED;
   color: #1B7A42;
+}
+
+.h2-order-status-badge.pending {
+  background: #FEF3C7;
+  color: #92400E;
+}
+
+.h2-order-status-badge.cancelled {
+  background: #FEE2E2;
+  color: #B91C1C;
+}
+
+.h2-order-status-badge.status {
+  background: #F4EFE8;
+  color: #4A423D;
+}
+
+.h2-order-detail-section {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #EFEAE1;
+}
+
+.h2-order-detail-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #756D69;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 6px;
+}
+
+.h2-order-detail-item,
+.h2-order-detail-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  font-size: 13px;
+  color: #2D2622;
+  margin-bottom: 6px;
+}
+
+.h2-order-detail-sub {
+  font-size: 12px;
+  color: #756D69;
+  line-height: 1.45;
 }
 
 .h2-order-items {
@@ -4959,6 +5041,212 @@ button {
   color: #AE5431;
   border-top: 1px dashed #DDD5C9;
   padding-top: 8px;
+}
+
+.h2-order-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #EFEAE1;
+}
+
+.h2-order-action-btn {
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid #D8CFC2;
+  background: #FFFFFF;
+  color: #2D2622;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.h2-order-action-btn:hover {
+  border-color: #AE5431;
+  color: #AE5431;
+}
+
+.h2-order-action-btn--primary {
+  background: #AE5431;
+  border-color: #AE5431;
+  color: #FFFFFF;
+}
+
+.h2-order-action-btn--primary:hover {
+  background: #944424;
+  color: #FFFFFF;
+}
+
+.h2-order-tracking-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed #DDD5C9;
+}
+
+.h2-order-tracking-step {
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+  color: #4A423D;
+}
+
+.ryan-inf-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ryan-inf-stat {
+  background: #FAF7F2;
+  border: 1px solid #EAE2D6;
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ryan-inf-stat span {
+  font-size: 11px;
+  color: #756D69;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.ryan-inf-stat strong {
+  font-size: 18px;
+  color: #2D2622;
+}
+
+/* Footer (Reciprocated from House Merch) */
+.merch-footer {
+  background: #1C1817;
+  color: #FFFFFF;
+  padding: 48px 24px 24px;
+}
+
+.merch-footer__inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+  gap: 48px;
+}
+
+.merch-footer__brand img {
+  margin-bottom: 12px;
+  filter: brightness(10);
+}
+
+.merch-footer__brand p {
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.65);
+  margin: 0;
+  line-height: 1.6;
+}
+
+.merch-footer__contact {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.merch-footer__contact a {
+  color: rgba(255, 255, 255, 0.82);
+  text-decoration: none;
+}
+
+.merch-footer__contact a:hover {
+  color: #FFFFFF;
+  text-decoration: underline;
+}
+
+.merch-footer__links {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 24px;
+}
+
+.footer-col h4 {
+  font-size: 13px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin: 0 0 12px;
+  color: #FFFFFF;
+}
+
+.footer-col a {
+  display: block;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.65);
+  text-decoration: none;
+  margin-bottom: 8px;
+  transition: color 0.2s ease;
+}
+
+.footer-col a:hover {
+  color: #FFFFFF;
+}
+
+.merch-footer__bottom {
+  max-width: 1200px;
+  margin: 32px auto 0;
+  padding-top: 24px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  text-align: center;
+}
+
+.merch-footer__bottom p {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.45);
+  margin: 0;
+}
+
+@media (max-width: 768px) {
+  .merch-footer__inner {
+    grid-template-columns: 1fr;
+    gap: 32px;
+  }
+}
+
+@media (max-width: 480px) {
+  .merch-footer__links {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.ryan-policy-body {
+  font-size: 13px;
+  line-height: 1.7;
+  color: #3D3530;
+}
+
+.ryan-policy-body h2,
+.ryan-policy-body h3 {
+  color: #AE5431;
+  margin: 14px 0 6px;
+  font-size: 15px;
+}
+
+.ryan-policy-body p {
+  margin: 0 0 10px;
+}
+
+.ryan-policy-body ul,
+.ryan-policy-body ol {
+  margin: 0 0 12px 20px;
+  padding: 0;
+}
+
+.ryan-policy-body li {
+  margin-bottom: 4px;
 }
 
 .h2-orders-empty,

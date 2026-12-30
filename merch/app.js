@@ -5825,12 +5825,15 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     if (action === 'edit-profile') {
       state.accountProfileEditing = true;
       state.accountProfileMessage = '';
+      state.accountProfileIsError = false;
       renderAccountDrawer();
       return;
     }
 
     if (action === 'cancel-profile') {
       state.accountProfileEditing = false;
+      state.accountProfileMessage = '';
+      state.accountProfileIsError = false;
       renderAccountDrawer();
       return;
     }
@@ -6158,32 +6161,48 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
 
   async function handleProfileSubmit(event) {
     event.preventDefault();
+    const profile = getMerchantProfile();
     const formData = new FormData(event.currentTarget);
     const emailVal = String(formData.get('email') || '').trim();
     const mobileCountryCode = String(formData.get('mobileCountryCode') || '+91').trim();
     const rawMobile = String(formData.get('mobile') || '').trim();
     const mobile = rawMobile ? formatE164Phone(rawMobile, mobileCountryCode) : '';
+    const currentMobileDigits = String(profile.mobile || '').replace(/\D/g, '');
+    const nextMobileDigits = String(mobile || '').replace(/\D/g, '');
+    const mobileChanged = Boolean(mobile && nextMobileDigits !== currentMobileDigits) || (!rawMobile && Boolean(currentMobileDigits));
     const payload = {
       fullName: String(formData.get('fullName') || '').trim(),
-      mobile,
+      ...(mobileChanged ? { mobile } : {}),
     };
     if (!payload.fullName) {
       state.accountProfileMessage = 'Full name is required.';
+      state.accountProfileIsError = true;
       renderAccountDrawer();
       return;
     }
     if (!isValidName(payload.fullName)) {
       state.accountProfileMessage = 'Name should contain letters and spaces only.';
+      state.accountProfileIsError = true;
       renderAccountDrawer();
       return;
     }
-    if (payload.mobile && !isValidPhoneNumber(payload.mobile, mobileCountryCode)) {
+    if (!profile.hasRealEmail && emailVal) {
+      const emailCheck = typeof isValidEmail === 'function'
+        ? isValidEmail(emailVal)
+        : /^[^\s@]+@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,}|xn--[a-z0-9-]{2,59})$/i.test(emailVal);
+      if (!emailCheck || !hasRealEmail(emailVal)) {
+        state.accountProfileMessage = 'Please enter a valid email address.';
+        state.accountProfileIsError = true;
+        renderAccountDrawer();
+        return;
+      }
+      payload.email = emailVal.toLowerCase();
+    }
+    if (mobileChanged && mobile && !isValidPhoneNumber(mobile, mobileCountryCode)) {
       state.accountProfileMessage = getPhoneErrorMessage(mobileCountryCode);
+      state.accountProfileIsError = true;
       renderAccountDrawer();
       return;
-    }
-    if (emailVal && hasRealEmail(emailVal)) {
-      payload.email = emailVal;
     }
 
     try {
@@ -6400,6 +6419,8 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     state.accountDrawerOpen = true;
     state.accountDrawerTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     state.accountActiveSection = initialSection;
+    state.accountProfileMessage = '';
+    state.accountProfileIsError = false;
     els.accountDrawer.hidden = false;
     els.accountDrawerOverlay.hidden = false;
     requestAnimationFrame(() => {
@@ -7474,6 +7495,9 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       email: String(draft.email || '').trim(),
       phone: String(draft.phone || '').trim(),
       phoneCountryCode: String(draft.phoneCountryCode || '+91').trim(),
+      alternatePhone: String(draft.alternatePhone || '').trim(),
+      altPhoneCountryCode: String(draft.altPhoneCountryCode || '+91').trim(),
+      addressType: normalizeAddressType(draft.addressType) || 'Home',
       firstName: String(draft.firstName || '').trim(),
       lastName: String(draft.lastName || '').trim(),
       country: normalizeCheckoutCountry(draft.country || 'India'),
@@ -7507,6 +7531,15 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     const firstName = nameParts.shift() || '';
     const lastName = nameParts.join(' ');
     const phone = parseCheckoutPhone(customer?.phone || address?.phone || savedGuestDetails.phone || '');
+    const rawSavedAltPhone = String(address?.alternatePhone || '').trim();
+    const guestAltPhone = String(savedGuestDetails.alternatePhone || '').trim();
+    const guestAltCode = String(savedGuestDetails.altPhoneCountryCode || '+91').trim();
+    const altPhone = rawSavedAltPhone
+      ? parseCheckoutPhone(rawSavedAltPhone)
+      : (guestAltPhone
+        ? parseCheckoutPhone(/^\+/.test(guestAltPhone) ? guestAltPhone : `${guestAltCode}${guestAltPhone}`)
+        : { countryCode: guestAltCode || '+91', localNumber: '' });
+    const addressType = normalizeAddressType(sourceAddress?.addressType, sourceAddress?.label) || 'Home';
     const email = hasRealEmail(customer?.email)
       ? String(customer.email).trim()
       : (hasRealEmail(savedGuestDetails.email) ? String(savedGuestDetails.email).trim() : '');
@@ -7514,6 +7547,9 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       email,
       phone: phone.localNumber,
       phoneCountryCode: phone.countryCode,
+      alternatePhone: altPhone.localNumber,
+      altPhoneCountryCode: altPhone.countryCode || guestAltCode || '+91',
+      addressType,
       firstName,
       lastName,
       addressId: sourceAddress?.id || null,
@@ -7535,6 +7571,9 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       email: String(formData.get('email') || '').trim(),
       phone: String(formData.get('phone') || '').trim(),
       phoneCountryCode: String(formData.get('phoneCountryCode') || '+91').trim(),
+      alternatePhone: String(formData.get('alternatePhone') || '').trim(),
+      altPhoneCountryCode: String(formData.get('altPhoneCountryCode') || '+91').trim(),
+      addressType: normalizeAddressType(formData.get('addressType')) || 'Home',
       firstName: String(formData.get('firstName') || '').trim(),
       lastName: String(formData.get('lastName') || '').trim(),
       country: String(formData.get('country') || '').trim(),
@@ -7550,6 +7589,11 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
 
   function getCheckoutPayloadFromDraft(draft = state.checkoutDraft || {}) {
     const fullName = [draft.firstName, draft.lastName].filter(Boolean).join(' ').trim();
+    const addressType = normalizeAddressType(draft.addressType) || 'Home';
+    const altPhoneRaw = String(draft.alternatePhone || '').trim();
+    const alternatePhone = altPhoneRaw
+      ? formatE164Phone(altPhoneRaw, String(draft.altPhoneCountryCode || '+91').trim())
+      : '';
     return {
       customer: {
         name: fullName,
@@ -7558,8 +7602,11 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
       },
       address: {
         id: draft.addressId || null,
+        label: addressType,
+        addressType,
         recipientName: fullName,
         phone: getCheckoutPhonePayload(draft),
+        alternatePhone,
         line1: String(draft.line1 || '').trim(),
         line2: String(draft.line2 || '').trim(),
         city: String(draft.city || '').trim(),
@@ -7658,6 +7705,9 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
     } else if (!isValidPhoneNumber(draft.phone, draft.phoneCountryCode)) {
       errors.phone = getPhoneErrorMessage(draft.phoneCountryCode);
     }
+    if (draft.alternatePhone && !isValidPhoneNumber(draft.alternatePhone, draft.altPhoneCountryCode || '+91')) {
+      errors.alternatePhone = getPhoneErrorMessage(draft.altPhoneCountryCode || '+91');
+    }
 
     return errors;
   }
@@ -7715,6 +7765,44 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
         </div>
         ${fieldError('phone')}
       </label>
+    `;
+  }
+
+  function renderCheckoutAlternatePhoneField(draft = {}) {
+    const error = state.checkoutErrors?.alternatePhone;
+    const selectedCode = CHECKOUT_PHONE_COUNTRY_CODES.some((option) => option.value === draft.altPhoneCountryCode)
+      ? draft.altPhoneCountryCode
+      : '+91';
+    const isIndiaOrUS = selectedCode === '+91' || selectedCode === '+1';
+    const maxLen = isIndiaOrUS ? 10 : (selectedCode === '+44' ? 11 : 15);
+    return `
+      <label class="shopify-field shopify-field--wide checkout-phone-field${error ? ' has-error' : ''}">
+        <span>Alternate phone (optional)</span>
+        <div class="checkout-phone-control">
+          <select name="altPhoneCountryCode" aria-label="Alternate phone country code" autocomplete="tel-country-code">
+            ${CHECKOUT_PHONE_COUNTRY_CODES.map((option) => `<option value="${escapeHtml(option.value)}" ${option.value === selectedCode ? 'selected' : ''}>${escapeHtml(option.label)}</option>`).join('')}
+          </select>
+          <input name="alternatePhone" type="tel" inputmode="numeric" maxlength="${maxLen}" value="${escapeHtml(draft.alternatePhone || '')}" placeholder="Alternate mobile number (optional)" autocomplete="tel-national" ${error ? 'aria-describedby="checkout-alternatePhone-error"' : ''} />
+        </div>
+        ${fieldError('alternatePhone')}
+      </label>
+    `;
+  }
+
+  function renderCheckoutAddressTypeField(draft = {}) {
+    const selectedType = normalizeAddressType(draft.addressType) || 'Home';
+    return `
+      <div class="shopify-field shopify-field--wide">
+        <span>Address label</span>
+        <div class="account-address-type-options" role="radiogroup" aria-label="Address label" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px;">
+          ${ADDRESS_TYPE_OPTIONS.map((option) => `
+            <label style="display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border:1px solid #d7c7b8;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;background:${selectedType === option.value ? '#fff7ed' : '#ffffff'};border-color:${selectedType === option.value ? '#ae5431' : '#d7c7b8'};">
+              <input type="radio" name="addressType" value="${escapeHtml(option.value)}" ${selectedType === option.value ? 'checked' : ''} />
+              <span>${escapeHtml(option.label)}</span>
+            </label>
+          `).join('')}
+        </div>
+      </div>
     `;
   }
 
@@ -8569,6 +8657,8 @@ const estimatedDelivery = deliveryDate.toLocaleDateString('en-GB', {
               ${renderCheckoutSelect({ name: 'state', label: regionLabel, value: draft.state || regionOptions[0], options: regionOptions })}
               ${renderCheckoutField({ name: 'postalCode', label: postalLabel, value: draft.postalCode, placeholder: postalLabel, autocomplete: 'postal-code', inputmode: country === 'India' ? 'numeric' : 'text', maxlength: country === 'India' ? 6 : 10 })}
               ${renderCheckoutPhoneField(draft)}
+              ${renderCheckoutAlternatePhoneField(draft)}
+              ${renderCheckoutAddressTypeField(draft)}
             </div>
             <label class="shopify-check"><input name="saveInformation" type="checkbox" ${draft.saveInformation ? 'checked' : ''} /><span>Save this information for next time</span></label>
           </section>
