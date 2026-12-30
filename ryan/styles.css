@@ -5013,6 +5013,160 @@ button {
   color: #4A423D;
 }
 
+.ryan-inf-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ryan-inf-stat {
+  background: #FAF7F2;
+  border: 1px solid #EAE2D6;
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ryan-inf-stat span {
+  font-size: 11px;
+  color: #756D69;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.ryan-inf-stat strong {
+  font-size: 18px;
+  color: #2D2622;
+}
+
+/* Footer (Reciprocated from House Merch) */
+.merch-footer {
+  background: #1C1817;
+  color: #FFFFFF;
+  padding: 48px 24px 24px;
+}
+
+.merch-footer__inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+  gap: 48px;
+}
+
+.merch-footer__brand img {
+  margin-bottom: 12px;
+  filter: brightness(10);
+}
+
+.merch-footer__brand p {
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.65);
+  margin: 0;
+  line-height: 1.6;
+}
+
+.merch-footer__contact {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.merch-footer__contact a {
+  color: rgba(255, 255, 255, 0.82);
+  text-decoration: none;
+}
+
+.merch-footer__contact a:hover {
+  color: #FFFFFF;
+  text-decoration: underline;
+}
+
+.merch-footer__links {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 24px;
+}
+
+.footer-col h4 {
+  font-size: 13px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin: 0 0 12px;
+  color: #FFFFFF;
+}
+
+.footer-col a {
+  display: block;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.65);
+  text-decoration: none;
+  margin-bottom: 8px;
+  transition: color 0.2s ease;
+}
+
+.footer-col a:hover {
+  color: #FFFFFF;
+}
+
+.merch-footer__bottom {
+  max-width: 1200px;
+  margin: 32px auto 0;
+  padding-top: 24px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  text-align: center;
+}
+
+.merch-footer__bottom p {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.45);
+  margin: 0;
+}
+
+@media (max-width: 768px) {
+  .merch-footer__inner {
+    grid-template-columns: 1fr;
+    gap: 32px;
+  }
+}
+
+@media (max-width: 480px) {
+  .merch-footer__links {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.ryan-policy-body {
+  font-size: 13px;
+  line-height: 1.7;
+  color: #3D3530;
+}
+
+.ryan-policy-body h2,
+.ryan-policy-body h3 {
+  color: #AE5431;
+  margin: 14px 0 6px;
+  font-size: 15px;
+}
+
+.ryan-policy-body p {
+  margin: 0 0 10px;
+}
+
+.ryan-policy-body ul,
+.ryan-policy-body ol {
+  margin: 0 0 12px 20px;
+  padding: 0;
+}
+
+.ryan-policy-body li {
+  margin-bottom: 4px;
+}
+
 .h2-orders-empty,
 .h2-orders-loading {
   text-align: center;
