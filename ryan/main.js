@@ -1982,9 +1982,9 @@ function renderCheckoutPage() {
 
         <div class="shopify-checkout-policies">
           By placing your order, you agree to our 
-          <a href="/pages/contact.html" target="_blank">Terms of Service</a>, 
-          <a href="/pages/contact.html" target="_blank">Privacy Policy</a>, and 
-          <a href="/pages/contact.html" target="_blank">Warranty Policy</a>.
+          <a href="#policy-terms" data-ryan-policy="terms">Terms of Service</a>, 
+          <a href="#policy-privacy" data-ryan-policy="privacy">Privacy Policy</a>, and 
+          <a href="#policy-refund" data-ryan-policy="refund">Warranty Policy</a>.
         </div>
       </form>
 
@@ -2281,6 +2281,14 @@ function bindCheckoutPageEvents() {
     });
   }
 
+  container.querySelectorAll('[data-ryan-policy]').forEach((link) => {
+    link.addEventListener('click', (e) => {
+      e.preventDefault();
+      const key = link.getAttribute('data-ryan-policy');
+      if (key) openRyanPolicyModal(key);
+    });
+  });
+
   // Form Submit -> Initiate Razorpay Checkout
   const form = container.querySelector('#shopifyCheckoutForm');
   if (form) {
@@ -2426,11 +2434,14 @@ async function startRazorpayCheckout(customer, submitBtn, errorMsg) {
       isGuest: !currentAuthUser || Boolean(currentAuthUser.isGuest)
     };
 
+    const authToken = currentAuthToken || localStorage.getItem('h2_auth_token') || '';
+    const checkoutHeaders = { 'Content-Type': 'application/json' };
+    if (authToken) checkoutHeaders['Authorization'] = `Bearer ${authToken}`;
     const checkoutItems = await buildMerchCheckoutItems(currentCart);
     const orderRes = await fetch('/api/merch/checkout', {
       method: 'POST',
       credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
+      headers: checkoutHeaders,
       body: JSON.stringify({
         items: checkoutItems,
         landingPage: 'ryan',
@@ -2483,10 +2494,13 @@ async function startRazorpayCheckout(customer, submitBtn, errorMsg) {
         if (submitBtn) submitBtn.innerHTML = '<span>Verifying payment...</span>';
 
         try {
+          const verifyToken = currentAuthToken || localStorage.getItem('h2_auth_token') || '';
+          const verifyHeaders = { 'Content-Type': 'application/json' };
+          if (verifyToken) verifyHeaders['Authorization'] = `Bearer ${verifyToken}`;
           const verifyRes = await fetch('/api/merch/verify-payment', {
             method: 'POST',
             credentials: 'include',
-            headers: { 'Content-Type': 'application/json' },
+            headers: verifyHeaders,
             body: JSON.stringify({
               razorpay_order_id: response.razorpay_order_id,
               razorpay_payment_id: response.razorpay_payment_id,
@@ -3267,7 +3281,7 @@ async function initAuthSystem() {
   if (accountInfluencerDashboardBtn) {
     accountInfluencerDashboardBtn.addEventListener('click', () => {
       if (accountDropdownMenu) accountDropdownMenu.hidden = true;
-      window.location.href = '/merch/wellness-products/?action=influencer-dashboard#account-influencer';
+      openInfluencerDashboardModal();
     });
   }
 
@@ -3845,8 +3859,10 @@ async function handleSignOut() {
     await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
   } catch (err) {}
   localStorage.removeItem('h2_auth_token');
+  localStorage.removeItem('h2_customer_details');
   currentAuthToken = null;
   currentAuthUser = null;
+  saveCart([]);
   updateAuthHeaderUI();
   showAuthToast('You have been signed out.');
   const checkoutPage = document.getElementById('checkoutPage');
@@ -3855,12 +3871,50 @@ async function handleSignOut() {
   }
 }
 
+async function openRyanPolicyModal(policyKey) {
+  const modal = document.getElementById('myOrdersModal');
+  const backdrop = document.getElementById('myOrdersBackdrop');
+  const listEl = document.getElementById('myOrdersList');
+  const titleEl = document.getElementById('myOrdersTitle');
+  const subtitleEl = document.getElementById('myOrdersSubtitle');
+  if (!modal || !backdrop || !listEl) return;
+
+  const policyMap = {
+    terms: { title: 'Terms of Service', url: '/terms/' },
+    privacy: { title: 'Privacy Policy', url: '/privacy/' },
+    refund: { title: 'Return & Warranty Policy', url: '/refund/' },
+  };
+  const cfg = policyMap[policyKey] || policyMap.terms;
+
+  if (titleEl) titleEl.textContent = cfg.title;
+  if (subtitleEl) subtitleEl.textContent = 'H2 House of Health policy guidelines';
+  modal.hidden = false;
+  backdrop.hidden = false;
+  document.body.style.overflow = 'hidden';
+  listEl.innerHTML = '<div class="h2-orders-loading">Loading policy...</div>';
+
+  try {
+    const res = await fetch(cfg.url, { credentials: 'same-origin' });
+    const html = await res.text();
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const content = doc.querySelector('.content') || doc.body;
+    content.querySelectorAll('.nav-links, h1').forEach((el) => el.remove());
+    listEl.innerHTML = `<div class="ryan-policy-body">${content.innerHTML}</div>`;
+  } catch (err) {
+    listEl.innerHTML = '<div class="h2-orders-empty">Unable to load policy details right now.</div>';
+  }
+}
+
 async function openMyOrdersModal() {
   const modal = document.getElementById('myOrdersModal');
   const backdrop = document.getElementById('myOrdersBackdrop');
   const listEl = document.getElementById('myOrdersList');
+  const titleEl = document.getElementById('myOrdersTitle');
+  const subtitleEl = document.getElementById('myOrdersSubtitle');
   if (!modal || !backdrop || !listEl) return;
 
+  if (titleEl) titleEl.textContent = 'My Orders';
+  if (subtitleEl) subtitleEl.textContent = 'Your Ryan Fernando × H2 purchase orders and receipts.';
   modal.hidden = false;
   backdrop.hidden = false;
   document.body.style.overflow = 'hidden';
@@ -4005,6 +4059,94 @@ async function openMyOrdersModal() {
     }
   } catch (err) {
     listEl.innerHTML = '<div class="h2-orders-empty">Unable to fetch orders. Please sign in again.</div>';
+  }
+}
+
+async function openInfluencerDashboardModal() {
+  const modal = document.getElementById('myOrdersModal');
+  const backdrop = document.getElementById('myOrdersBackdrop');
+  const listEl = document.getElementById('myOrdersList');
+  const titleEl = document.getElementById('myOrdersTitle');
+  const subtitleEl = document.getElementById('myOrdersSubtitle');
+  if (!modal || !backdrop || !listEl) return;
+
+  if (titleEl) titleEl.textContent = 'Influencer Dashboard';
+  if (subtitleEl) subtitleEl.textContent = 'Your Ryan Fernando × H2 creator performance and referrals.';
+  modal.hidden = false;
+  backdrop.hidden = false;
+  document.body.style.overflow = 'hidden';
+  listEl.innerHTML = '<div class="h2-orders-loading">Loading your influencer dashboard...</div>';
+
+  try {
+    const res = await fetch('/api/merch/influencer-dashboard?page=1&pageSize=100', {
+      credentials: 'include',
+      headers: currentAuthToken ? { 'Authorization': `Bearer ${currentAuthToken}` } : {}
+    });
+    const data = await res.json();
+    if (!res.ok || !data) {
+      listEl.innerHTML = `<div class="h2-orders-empty">${escapeHtml(data?.message || 'Influencer dashboard is not available for this account.')}</div>`;
+      return;
+    }
+
+    const summary = data.summary || {};
+    const formatPaise = (paise) => formatRs(Math.round(Number(paise || 0) / 100));
+    const orders = Array.isArray(data.orders) ? data.orders : (Array.isArray(data.sales) ? data.sales : []);
+    const coupons = Array.isArray(data.coupons) ? data.coupons : [];
+
+    listEl.innerHTML = `
+      <div class="ryan-inf-grid">
+        <div class="ryan-inf-stat">
+          <span>Orders Referred</span>
+          <strong>${escapeHtml(String(summary.totalOrdersReferred ?? orders.length ?? 0))}</strong>
+        </div>
+        <div class="ryan-inf-stat">
+          <span>Total Sales</span>
+          <strong>₹${formatPaise(summary.totalSalesGenerated)}</strong>
+        </div>
+        <div class="ryan-inf-stat">
+          <span>Commission Earned</span>
+          <strong>₹${formatPaise(summary.totalCommissionEarned)}</strong>
+        </div>
+        <div class="ryan-inf-stat">
+          <span>Pending Payout</span>
+          <strong>₹${formatPaise(summary.commissionPending)}</strong>
+        </div>
+      </div>
+      ${coupons.length ? `
+        <div class="h2-order-card" style="margin-top:12px;">
+          <div class="h2-order-id" style="margin-bottom:6px;">Active Coupons</div>
+          <div class="h2-order-items" style="margin-bottom:0;">
+            ${coupons.map((c) => `<code>${escapeHtml(c.code || '')}</code>`).join(' · ')}
+          </div>
+        </div>
+      ` : ''}
+      <div style="display:flex;justify-content:space-between;align-items:center;margin:14px 0 8px;">
+        <strong style="font-size:13px;color:#2D2622;">Referred Orders (${orders.length})</strong>
+        <a class="h2-order-action-btn" href="/api/merch/influencer-dashboard/report" target="_blank" rel="noopener">Download CSV</a>
+      </div>
+      ${orders.length ? orders.slice(0, 25).map((o) => {
+        const dt = o.createdAt ? new Date(o.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'Recent';
+        const amt = formatPaise(o.orderAmount ?? o.totalAmount ?? 0);
+        const comm = formatPaise(o.commissionEarned ?? o.commissionAmountPaise ?? 0);
+        return `
+          <div class="h2-order-card">
+            <div class="h2-order-head">
+              <div>
+                <div class="h2-order-id">${escapeHtml(o.orderNumber || `Order #${o.id || o.orderId || ''}`)}</div>
+                <div class="h2-order-date">${dt}${o.couponCode ? ` · ${escapeHtml(o.couponCode)}` : ''}</div>
+              </div>
+              <span class="h2-order-status-badge paid">${escapeHtml(String(o.paymentStatus || o.status || 'Paid').replace(/_/g, ' '))}</span>
+            </div>
+            <div class="h2-order-total">
+              <span>Order: ₹${amt}</span>
+              <span>Commission: ₹${comm}</span>
+            </div>
+          </div>
+        `;
+      }).join('') : '<div class="h2-orders-empty">No referred orders yet.</div>'}
+    `;
+  } catch (err) {
+    listEl.innerHTML = '<div class="h2-orders-empty">Unable to load influencer dashboard. Please sign in again.</div>';
   }
 }
 
