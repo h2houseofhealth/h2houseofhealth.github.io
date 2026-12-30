@@ -8786,13 +8786,16 @@ app.post('/api/guest/checkout', async (req, res) => {
       }
 
       // Check slot availability
+      const slotLookupNames = getServiceLookupNames(service.name);
+      const slotPlaceholders = slotLookupNames.map(() => '?').join(', ');
       const slotCheck = db
         .prepare(
           `SELECT COUNT(*) as total FROM bookings
-           WHERE LOWER(TRIM(service_name)) = LOWER(TRIM(?)) AND booking_date = ? AND booking_time = ? 
-           AND status IN ('booked', 'confirmed') AND payment_status = 'paid'`
+           WHERE LOWER(TRIM(service_name, ' ' || char(9) || char(10) || char(13))) IN (${slotPlaceholders})
+             AND booking_date = ? AND booking_time = ? 
+             AND status IN ('booked', 'confirmed') AND payment_status = 'paid'`
         )
-        .get(service.name, bookingDate, normalizedTime);
+        .get(...slotLookupNames, bookingDate, normalizedTime);
 
       if (Number(slotCheck.total || 0) >= getSlotCapacityForServiceName(service.name)) {
         errors.push(`Slot full for ${service.name} on ${bookingDate} at ${normalizedTime}`);
@@ -14054,7 +14057,12 @@ function requireDoctor(req, res, next) {
 
 function getSlotCapacityStatus(serviceName, bookingDate, bookingTime, excludeBookingId = null) {
   const maxPerSlot = getSlotCapacityForServiceName(serviceName);
-  const params = [serviceName, bookingDate, bookingTime];
+  const lookupNames = getServiceLookupNames(serviceName);
+  if (!lookupNames.length) {
+    return { maxPerSlot, activeTotal: 0, holdTotal: 0, reached: false };
+  }
+  const placeholders = lookupNames.map(() => '?').join(', ');
+  const params = [...lookupNames, bookingDate, bookingTime];
   let excludeClause = '';
   if (excludeBookingId) {
     excludeClause = 'AND id <> ?';
@@ -14066,7 +14074,7 @@ function getSlotCapacityStatus(serviceName, bookingDate, bookingTime, excludeBoo
           SUM(CASE WHEN ${activeBookingSql()} THEN 1 ELSE 0 END) AS activeTotal,
           SUM(CASE WHEN ${holdBookingSql()} THEN 1 ELSE 0 END) AS holdTotal
        FROM bookings
-       WHERE LOWER(TRIM(service_name)) = LOWER(TRIM(?))
+       WHERE LOWER(TRIM(service_name, ' ' || char(9) || char(10) || char(13))) IN (${placeholders})
          AND booking_date = ?
          AND booking_time = ?
          AND status IN ('pending', 'booked', 'confirmed')
@@ -14367,7 +14375,7 @@ function findHydrogenDuplicateTimeSlotConflict(userId, slots, excludeBookingIds 
        AND booking_date = ?
        AND booking_time = ?
        AND (status = 'completed' OR ${activeBookingSql()})
-       AND LOWER(TRIM(service_name)) IN (${placeholders})
+       AND LOWER(TRIM(service_name, ' ' || char(9) || char(10) || char(13))) IN (${placeholders})
        ${exclusion.clause}
      LIMIT 1`
   );
@@ -16364,6 +16372,16 @@ function getServiceByName(name) {
     return SERVICE_CATALOG.find((service) => String(service.name || '').trim().toLowerCase() === 'demo session') || null;
   }
   return null;
+}
+
+function getServiceLookupNames(name) {
+  const service = getServiceByName(name);
+  const canonical = String(service?.name || name || '').trim().toLowerCase();
+  if (!canonical) return [];
+  if (canonical === 'demo session') {
+    return ['demo session', 'experience session', 'demo hydrogen session'];
+  }
+  return [canonical];
 }
 
 function ensureGuestBookingOwnerUser() {
